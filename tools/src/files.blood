@@ -1,0 +1,115 @@
+namespace files
+
+/// `std.sys.Fs.read`, with a message for whoever runs the tool.
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { tools.Error } {
+    std.sys.Fs.read(path) catch {
+        e => fail failure(e)
+    }
+}
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { tools.Error } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path: at, kind } => fail failure(std.sys.IoError { path: at, kind })
+        std.Malformed { .. } => fail tools.Error { message: "$path is not UTF-8" }
+    }
+}
+
+/// Without waiting for the disk, as `std.sys.Fs.write` does.
+pub fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { tools.Error } {
+    try {
+        let fd = std.sys.Fs.open(path, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch {
+        e => fail failure(e)
+    }
+}
+
+/// A file that a tool makes, named without its folder.
+pub struct File {
+    pub name: str
+    pub bytes: Vec<u8>
+}
+
+pub fn write_all(folder: str, made: [File]) needs { std.sys.Fs } fails { tools.Error } {
+    for file in made { write(std.path.join(folder, file.name), file.bytes)? }
+}
+
+/// A file of lines, such as edits or a script.
+pub fn lines(name: str, lines: [str]) -> File {
+    let text = std.bytes.Bytes.new()
+    for line in lines {
+        text.push_str(line)
+        text.push_byte('\n')
+    }
+    File { name: name.clone(), bytes: text.into_vec() }
+}
+
+/// The folder of a path, and the name in it.
+pub fn split(path: str) -> (str, str) {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '/' { at -= 1 }
+    let folder = if at == 0 { "." } else if at == 1 { "/" } else { path[0..at - 1].clone() }
+    (folder, path[at..path.len()].clone())
+}
+
+/// Everything from the standard input.
+pub fn input() -> str needs { std.sys.Stdio } fails { tools.Error } {
+    let bytes = std.bytes.Bytes.new()
+    try {
+        while std.sys.Stdio.read_in(mut bytes)? > 0 {}
+        bytes.to_str()?
+    } catch {
+        std.sys.IoError { path, kind } => fail failure(std.sys.IoError { path, kind })
+        std.Malformed { .. } => fail tools.Error { message: "the input is not UTF-8" }
+    }
+}
+
+/// A whole number from an argument or a file.
+pub fn number(text: str) -> i64 fails { tools.Error } {
+    std.num.parse_i64(text) catch { _ => fail tools.Error { message: "'$text' is not a number" } }
+}
+
+/// To the standard output.
+pub fn print(bytes: [u8]) needs { std.sys.Stdio } fails { tools.Error } {
+    std.sys.Stdio.write_out(bytes) catch {
+        e => fail failure(e)
+    }
+}
+
+pub fn failure(e: std.sys.IoError) -> tools.Error {
+    tools.Error { message: "$e" }
+}
+
+/// Writes an IWAD once for all runs of the scenarios, because hundreds of them are nearly the same. With
+/// `TEST_MAPS`, `out` becomes a link to a file in that folder, which is named by its content.
+pub fn keep(out: str, data: [u8]) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let store = std.sys.Env.var("TEST_MAPS") ?? ""
+    if store == "" {
+        write(out, data)?
+        return
+    }
+    let hash = std.crypto.Sha256.new()
+    hash.update(data)
+    try {
+        std.sys.Fs.make_dir_all(store)?
+        let kept = std.path.join(std.sys.Fs.resolve(store)?, std.enc.hex_32(hash.finish()))
+        let now = std.os.Timespec { sec: 0, nsec: std.os.UTIME_NOW }
+        let known = std.sys.Fs.exists(kept)?
+        // First, because the scenarios delete maps that nobody has used for days.
+        if known { std.os.utimens(kept, std.os.FileTimes { access: now, modified: now }, 0)? }
+        // Compared as a whole, so that a damaged file is never used.
+        if !known || std.sys.Fs.read(kept)? != data {
+            let new = "$kept.${std.sys.Process.pid()}"
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .Truncate, 0o444)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, data)?
+            std.sys.Fs.rename(new, kept)?
+        }
+        if std.sys.Fs.exists(out)? { std.sys.Fs.remove(out)? }
+        std.os.symlink(kept, out)?
+    } catch {
+        std.sys.IoError { path, kind } => fail failure(std.sys.IoError { path, kind })
+        std.os.Errno { code } => fail tools.Error { message: "cannot keep $out: error $code" }
+    }
+}

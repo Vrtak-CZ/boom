@@ -1,0 +1,46 @@
+namespace ui
+
+/// Columns that move together, each of two pixels.
+priv const WIPE_COLUMNS: u64 = 160
+/// v1.9 draws a random number for each pixel of the width, but uses only the first half.
+pub const WIPE_DRAWS: u64 = 320
+
+/// Replaces an old screen by a new one, whose columns the old one slides down to show.
+pub struct Wipe {
+    priv old: Vec<u8>
+    priv new: Vec<u8>
+    /// How far each column has come. Below 0 it waits.
+    priv places: Vec<i32>
+}
+
+pub fn Wipe.new(move old: Vec<u8>, move new: Vec<u8>, draws: [i32]) -> Wipe requires draws.len() == WIPE_DRAWS {
+    let places: Vec<i32> = [-(draws[0] % 16)]
+    for i in 1..WIPE_COLUMNS {
+        places.push(std.num.clamp(places[i - 1] + draws[i] % 3 - 1, -15, 0))
+    }
+    Wipe { old, new, places }
+}
+
+/// Moves the columns on by a picture. Whether that left all of them as they were, which ends the wipe.
+pub fn Wipe.move_on(mut p: Wipe) -> bool {
+    let over = true
+    for place in mut p.places {
+        if place == draw.HEIGHT.to_i32() { continue }
+        over = false
+        let step = if place < 0 { 1 } else if place < 16 { place + 1 } else { 8 }
+        place = std.num.min(place + step, draw.HEIGHT.to_i32())
+    }
+    over
+}
+
+/// The screen between the two.
+pub fn Wipe.screen(p: Wipe) -> Vec<u8> {
+    let screen: Vec<u8> = Vec.with_capacity(draw.WIDTH * draw.HEIGHT)
+    for row in 0..draw.HEIGHT {
+        for x in 0..draw.WIDTH {
+            let place = std.num.max(p.places[x / 2], 0).to_u64()
+            screen.push(if row < place { p.new[row * draw.WIDTH + x] } else { p.old[(row - place) * draw.WIDTH + x] })
+        }
+    }
+    screen
+}

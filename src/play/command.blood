@@ -1,0 +1,14 @@
+namespace play
+
+/// What one player does in one tic, from the controls or a demo.
+@derive(Copy, Eq, Show, play.Kept)
+pub struct Command {
+    pub forward: i8 = 0
+    /// To the right.
+    pub side: i8 = 0
+    /// To the left, in 65536ths of a full turn.
+    pub turn: i16 = 0
+    /// As in a demo: 1 attack, 2 use, 4 change to the weapon in bits 3 to 5. With 128 the lowest
+    /// two bits mean 1 pause and 2 save.
+    pub buttons: u8 = 0
+}

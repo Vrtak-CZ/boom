@@ -1,0 +1,487 @@
+namespace ui
+
+// docs/behaviour/intermission.md describes all of this.
+
+/// The pause before each part of the results and after the last one, in tics.
+priv const PART_PAUSE: u64 = 35
+priv const MAP_TICS: u64 = 140
+priv const LAST_WAIT: u64 = 10
+
+/// In seconds, by episode and map, and by the map of DOOM II.
+priv const PAR: [[i32; 9]; 3] = [
+    [30, 75, 120, 90, 165, 180, 180, 30, 165]
+    [90, 90, 90, 120, 90, 360, 240, 30, 170]
+    [90, 45, 90, 150, 90, 90, 165, 30, 135]
+]
+priv const DOOM2_PAR: [i32; 32] = [
+    30, 90, 120, 120, 90, 150, 120, 120, 270, 90
+    210, 150, 150, 150, 210, 150, 420, 150, 210, 150
+    240, 150, 180, 150, 150, 300, 330, 420, 300, 180
+    120, 30
+]
+
+/// Where the maps lie on the picture of their episode.
+priv const PLACES: [[(i64, i64); 9]; 3] = [
+    [(185, 164), (148, 143), (69, 122), (209, 102), (116, 89), (166, 55), (71, 56), (135, 29), (71, 24)]
+    [(254, 25), (97, 50), (188, 64), (128, 78), (214, 92), (133, 130), (208, 136), (148, 140), (235, 158)]
+    [(156, 168), (48, 154), (174, 95), (265, 75), (130, 48), (279, 23), (198, 48), (140, 25), (281, 136)]
+]
+
+/// Where the moving pictures of each episode are. Those of the second one depend on the next map.
+priv const MOVING: [[(i64, i64); 10]; 3] = [
+    [(224, 104), (184, 160), (112, 136), (72, 112), (88, 96), (64, 48), (192, 40), (136, 16), (80, 16), (64, 24)]
+    [(128, 136), (128, 136), (128, 136), (128, 136), (128, 136), (128, 136), (128, 136), (192, 144), (128, 136), (0, 0)]
+    [(104, 168), (40, 136), (160, 96), (104, 80), (120, 32), (40, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+]
+priv const MOVING_SETS: [u64; 3] = [10, 9, 6]
+
+/// Numbers with this value stand for none.
+priv const NO_NUMBER: i32 = 1994
+/// The longest time that shows as numbers, in seconds.
+priv const LONGEST_TIME: i32 = 3599
+/// The numbers of a deathmatch stop here.
+priv const MOST_FRAGS: i32 = 99
+
+@derive(Copy, Eq)
+priv enum Stage { Results, Map, Last }
+
+@derive(Copy, Eq)
+priv enum Results { One, Several, Deathmatch }
+
+/// Numbers of the results that count together towards their goals.
+priv struct Part {
+    priv numbers: Vec<i32>
+    priv goals: Vec<i32>
+    priv step: i32
+    priv sound: play.Sound = .Barexp
+}
+
+/// What shows between two levels.
+pub struct Intermission {
+    pub on: bool = false
+    /// The map that follows. After the last one of DOOM II it only names the heading.
+    pub next: u64 = 1
+    priv doom2: bool = false
+    priv episode: u64 = 1
+    /// The map that ended.
+    priv ended: u64 = 1
+    /// The tics it has run.
+    pub tic: u64 = 0
+    priv stage: Stage = .Results
+    /// Tics left of the pause before a part, of the map or of the last wait.
+    priv left: u64 = PART_PAUSE
+    priv results: Results = .One
+    priv parts: Vec<Part> = []
+    /// The part that counts, or the number of parts if all are done.
+    priv part: u64 = 0
+    /// The tic in which each set of moving pictures shows its first one.
+    priv moving: Vec<u64> = []
+    /// Whether the moving pictures have to start again.
+    priv restarts: bool = false
+    /// The arrow on the next map, and the frags of several players. Both stay until the next intermission.
+    priv arrow: bool = false
+    priv shows_frags: bool = false
+    /// Whether a press has filled in all numbers. Only then the totals of a deathmatch have no limit.
+    priv filled: bool = false
+    /// The time and the par that the last results of one player showed before these.
+    priv times: Vec<i32> = [0, 0]
+}
+
+pub fn Intermission.new() -> Intermission { Intermission {} }
+
+/// Begins after a level, with the totals that it left in the game.
+pub fn Intermission.start(mut i: Intermission, g: play.Game, episode: u64, ended: u64, next: u64) {
+    let results: Results = if g.rules != .Cooperative { .Deathmatch } else if g.multiplayer { .Several } else { .One }
+    let shows_frags = i.shows_frags
+    if results == .Several {
+        let sum = if shows_frags { 1 } else { 0 }
+        for player in 0u64..4 { sum += frags_of(g, player) }
+        shows_frags = sum != 0
+    }
+    let times = if i.results == .One && i.tic > 0 { i.parts[3].numbers.clone() } else { i.times.clone() }
+    i = Intermission {
+        on: true
+        next
+        doom2: g.doom2
+        episode
+        ended
+        results
+        parts: parts(g, results, shows_frags, par_of(g, episode, ended))
+        restarts: true
+        arrow: i.arrow
+        shows_frags
+        times
+    }
+}
+
+/// A demo of the title sequence ends, and with it a game of several players. For one more tic their results show
+/// as those of one player, with the numbers of player 1 and the last times, and stand still.
+pub fn Intermission.end_demo(mut i: Intermission, g: play.Game) {
+    if i.results == .One || i.stage != .Results { return }
+    let made = parts(g, .One, false, par_of(g, i.episode, i.ended))
+    for at in 0u64..3 { made[at].numbers[0] = if i.results == .Several { i.parts[at].numbers[0] } else { 0 } }
+    made[3].numbers = i.times.clone()
+    i.results = .One
+    i.parts = move made
+    i.left = PART_PAUSE
+}
+
+/// Whether the next level is due.
+pub fn Intermission.is_over(i: Intermission) -> bool { i.on && i.stage == .Last && i.left == 0 }
+
+priv fn parts(g: play.Game, results: Results, shows_frags: bool, par: i32) -> Vec<Part> {
+    if results == .Deathmatch {
+        let goals: Vec<i32> = []
+        for killer in 0u64..4 {
+            for victim in 0u64..4 {
+                goals.push(if g.playing[killer] && g.playing[victim] { g.players[killer].frags[victim] } else { 0 })
+            }
+        }
+        return [Part { numbers: [0i32; 16].to_vec(), goals, step: 1 }]
+    }
+    let players: Vec<u64> = if results == .One { [g.viewpoint] } else { [0, 1, 2, 3] }
+    // The numbers of a single player do not show before they count.
+    let first = if results == .One { -1 } else { 0 }
+    let made: Vec<Part> = []
+    let kills = [percent(g.players[i].kills, g.level.kills) for i in players]
+    let items = [percent(g.players[i].items, g.level.items) for i in players]
+    let secrets = [percent(g.players[i].secrets, g.level.secrets) for i in players]
+    for goals in [kills, items, secrets] {
+        made.push(Part { numbers: [first for _ in players], goals: goals.clone(), step: 2 })
+    }
+    if results == .One {
+        made.push(Part { numbers: [-1, -1], goals: [g.level.time / 35, par], step: 3 })
+    } else if shows_frags {
+        made.push(Part { numbers: [0, 0, 0, 0], goals: [frags_of(g, i) for i in players], step: 1, sound: .Pldeth })
+    }
+    made
+}
+
+priv fn par_of(g: play.Game, episode: u64, map: u64) -> i32 {
+    if !g.doom2 { return PAR[episode - 1][map - 1] }
+    // A later map has no name either, which stops the program.
+    if map <= DOOM2_PAR.len() { DOOM2_PAR[map - 1] } else { 0 }
+}
+
+priv fn percent(count: i32, total: i32) -> i32 { count * 100 / std.num.max(total, 1) }
+
+/// Those against others in the game less those against oneself.
+priv fn frags_of(g: play.Game, player: u64) -> i32 {
+    if !g.playing[player] { return 0 }
+    let sum = 0
+    for other in 0u64..4 {
+        if !g.playing[other] { continue }
+        let frags = g.players[player].frags[other]
+        sum += if other == player { -frags } else { frags }
+    }
+    sum
+}
+
+/// Runs a tic. What it wants to be heard goes to `Game.sounds`, and `move_pictures` has to follow once that played.
+pub fn Intermission.turn(mut i: Intermission, mut g: play.Game, commands: [play.Command; 4]) {
+    i.tic += 1
+    let pressed = presses(mut g, commands)
+    match i.stage {
+        .Results => i.count(mut g, pressed)
+        .Map => {
+            i.left -= 1
+            i.arrow = i.left % 32 < 20
+            if pressed || i.left == 0 { i.wait() }
+        }
+        .Last => if i.left > 0 { i.left -= 1 }
+    }
+}
+
+/// Whether a button for attack or use goes down. Also a pause has the bit of attack.
+priv fn presses(mut g: play.Game, commands: [play.Command; 4]) -> bool {
+    let pressed = false
+    for i in 0u64..4 {
+        if !g.playing[i] { continue }
+        let attack = commands[i].buttons & 1 != 0
+        let use = commands[i].buttons & 2 != 0
+        if attack && !g.players[i].attack_down || use && !g.players[i].use_down { pressed = true }
+        g.players[i].attack_down = attack
+        g.players[i].use_down = use
+    }
+    pressed
+}
+
+priv fn Intermission.count(mut i: Intermission, mut g: play.Game, pressed: bool) {
+    if i.part == i.parts.len() && i.left == 0 {
+        if !pressed { return }
+        play.start_sound(mut g, if i.results == .Deathmatch { .Slop } else { .Sgcock }, .None)
+        if i.doom2 {
+            i.wait()
+        } else {
+            i.stage = .Map
+            i.left = MAP_TICS
+            i.restarts = true
+        }
+        return
+    }
+    if pressed {
+        for part in mut i.parts { part.numbers = part.goals.clone() }
+        i.filled = true
+        i.part = i.parts.len()
+        i.left = 0
+        play.start_sound(mut g, .Barexp, .None)
+        return
+    }
+    if i.left > 0 {
+        i.left -= 1
+        return
+    }
+    if i.tic % 4 == 0 { play.start_sound(mut g, .Pistol, .None) }
+    if !count_on(mut i.parts[i.part], i.results == .Deathmatch) { return }
+    play.start_sound(mut g, i.parts[i.part].sound, .None)
+    i.part += 1
+    i.left = PART_PAUSE
+}
+
+/// Moves the numbers on. Whether the part ends.
+priv fn count_on(mut p: Part, deathmatch: bool) -> bool {
+    let over = true
+    for at in 0..p.numbers.len() {
+        let number = p.numbers[at]
+        let goal = p.goals[at]
+        if deathmatch {
+            // It ends only in the tic after the last change, and never for a goal that is out of reach.
+            if number == goal { continue }
+            over = false
+            p.numbers[at] = std.num.clamp(if number < goal { number + 1 } else { number - 1 }, -MOST_FRAGS, MOST_FRAGS)
+        } else {
+            p.numbers[at] = std.num.min(number + p.step, goal)
+            if p.numbers[at] < goal { over = false }
+        }
+    }
+    over
+}
+
+priv fn Intermission.wait(mut i: Intermission) {
+    i.stage = .Last
+    i.left = LAST_WAIT
+    i.arrow = true
+}
+
+/// Starts the moving pictures if a stage has begun that wants it. Each draws a random number for its first tic.
+pub fn Intermission.move_pictures(mut i: Intermission, mut random: u8) {
+    if !std.mem.replace(mut i.restarts, false) || i.doom2 { return }
+    i.moving.clear()
+    for set in 0..MOVING_SETS[i.episode - 1] {
+        let delay: u64 = 0
+        if i.episode != 2 {
+            random = random.wrapping_add(1)
+            delay = math.RANDOM[random.to_u64()].to_u64() % picture_tics(i.episode, set)
+        }
+        i.moving.push(i.tic + 1 + delay)
+    }
+}
+
+/// How long each of a set's moving pictures shows.
+priv fn picture_tics(episode: u64, set: u64) -> u64 { if episode == 3 && set == 5 { 8 } else { 11 } }
+
+/// Draws the whole screen after a tic.
+pub fn draw_intermission(mut screen: Vec<u8>, i: Intermission, g: play.Game, w: wad.Wad) fails { Error } {
+    draw_at(mut screen, w, if i.doom2 { "INTERPIC" } else { "WIMAP${i.episode - 1}" }, 0, 0)?
+    if !i.doom2 { i.draw_moving(mut screen, w)? }
+    if i.stage == .Results {
+        let name = level_picture(i, i.ended)
+        draw_centred(mut screen, w, name, 2)?
+        let (_, height) = size(w, name)?
+        draw_centred(mut screen, w, "WIF", 2 + 5 * height / 4)?
+        match i.results {
+            .One => i.draw_one(mut screen, w)?
+            .Several => i.draw_several(mut screen, g, w)?
+            .Deathmatch => i.draw_deathmatch(mut screen, g, w)?
+        }
+        return
+    }
+    if !i.doom2 { i.draw_map(mut screen, g, w)? }
+    if i.doom2 && i.next == 31 { return }
+    let name = level_picture(i, i.next)
+    let (_, height) = size(w, name)?
+    draw_centred(mut screen, w, "WIENTER", 2)?
+    draw_centred(mut screen, w, name, 2 + 5 * height / 4)?
+}
+
+/// The picture with the name of a map.
+priv fn level_picture(i: Intermission, map: u64) -> str {
+    if i.doom2 { "CWILV${two_digits(map - 1)}" } else { "WILV${i.episode - 1}${map - 1}" }
+}
+
+priv fn two_digits(number: u64) -> str { if number < 10 { "0$number" } else { "$number" } }
+
+priv fn Intermission.draw_moving(i: Intermission, mut screen: Vec<u8>, w: wad.Wad) fails { Error } {
+    for set in 0..i.moving.len() {
+        if i.tic < i.moving[set] { continue }
+        let picture = (i.tic - i.moving[set]) / picture_tics(i.episode, set)
+        let shown = set
+        if i.episode == 2 {
+            // The last two sets belong to the secret level.
+            if i.next != std.num.min(set, 7) + 2 { continue }
+            if set == 7 && i.stage == .Results { continue }
+            picture = if set == 7 { std.num.min(picture, 2) } else { 0 }
+            if set == 8 { shown = 4 }
+        } else {
+            picture = picture % 3
+        }
+        let (x, y) = MOVING[i.episode - 1][set]
+        draw_at(mut screen, w, "WIA${i.episode - 1}${two_digits(shown)}0$picture", x, y)?
+    }
+}
+
+priv fn Intermission.draw_one(i: Intermission, mut screen: Vec<u8>, w: wad.Wad) fails { Error } {
+    let (_, digit) = size(w, "WINUM0")?
+    let y: i64 = 50
+    let names = ["WIOSTK", "WIOSTI", "WISCRT2"]
+    for row in 0..names.len() {
+        draw_at(mut screen, w, names[row], 50, y)?
+        draw_percent(mut screen, w, 270, y, i.parts[row].numbers[0])?
+        y += 3 * digit / 2
+    }
+    draw_at(mut screen, w, "WITIME", 16, 168)?
+    draw_time(mut screen, w, 144, 168, i.parts[3].numbers[0])?
+    draw_at(mut screen, w, "WIPAR", 176, 168)?
+    draw_time(mut screen, w, 304, 168, i.parts[3].numbers[1])?
+}
+
+priv fn Intermission.draw_several(i: Intermission, mut screen: Vec<u8>, g: play.Game, w: wad.Wad) fails { Error } {
+    let (face, _) = size(w, "STFST01")?
+    let left = 32 + face / 2 + if i.shows_frags { 0 } else { 32 }
+    let items = if w.find(b"WIOBJ\0\0\0").is_some() { "WIOBJ" } else { "WIOSTI" }
+    let names = ["WIOSTK", items, "WIOSTS", "WIFRGS"]
+    for column in 0..i.parts.len() {
+        let (width, _) = size(w, names[column])?
+        draw_at(mut screen, w, names[column], left + 64 * (column.to_i64() + 1) - width, 50)?
+    }
+    let (_, heading) = size(w, "WIOSTK")?
+    let (percent, _) = size(w, "WIPCNT")?
+    let y = 50 + heading
+    for player in 0u64..4 {
+        if !g.playing[player] { continue }
+        let (width, _) = size(w, "STPB$player")?
+        draw_at(mut screen, w, "STPB$player", left - width, y)?
+        if player == g.viewpoint { draw_at(mut screen, w, "STFST01", left - width, y)? }
+        for column in 0u64..3 {
+            draw_percent(mut screen, w, left + 64 * (column.to_i64() + 1) - percent, y + 10, i.parts[column].numbers[player])?
+        }
+        if i.shows_frags { draw_count(mut screen, w, left + 256, y + 10, i.parts[3].numbers[player], .None)? }
+        y += 33
+    }
+}
+
+priv fn Intermission.draw_deathmatch(i: Intermission, mut screen: Vec<u8>, g: play.Game, w: wad.Wad) fails { Error } {
+    let (total, _) = size(w, "WIMSTT")?
+    draw_at(mut screen, w, "WIMSTT", 269 - total / 2, 45)?
+    draw_at(mut screen, w, "WIKILRS", 10, 100)?
+    draw_at(mut screen, w, "WIVCTMS", 5, 50)?
+    let (digit, _) = size(w, "WINUM0")?
+    // The totals do not count.
+    let counted = i.tic > PART_PAUSE
+    for player in 0u64..4 {
+        if !g.playing[player] { continue }
+        let at = player.to_i64()
+        let y = 68 + 33 * at
+        let (width, _) = size(w, "STPB$player")?
+        for name in ["STPB$player", "STFDEAD0"] {
+            if name != "STFDEAD0" || player == g.viewpoint { draw_at(mut screen, w, name, 82 + 40 * at - width / 2, 35)? }
+        }
+        for name in ["STPB$player", "STFST01"] {
+            if name != "STFST01" || player == g.viewpoint { draw_at(mut screen, w, name, 42 - width / 2, y)? }
+        }
+        for victim in 0u64..4 {
+            if !g.playing[victim] { continue }
+            draw_count(mut screen, w, 82 + 40 * victim.to_i64() + digit, y + 10, i.parts[0].numbers[player * 4 + victim], .Some(2))?
+        }
+        let frags = frags_of(g, player)
+        let total = if i.filled { frags } else if counted { std.num.clamp(frags, -MOST_FRAGS, MOST_FRAGS) } else { 0 }
+        draw_count(mut screen, w, 269 + digit, y + 10, total, .Some(2))?
+    }
+}
+
+/// Marks the finished maps and points to the next one.
+priv fn Intermission.draw_map(i: Intermission, mut screen: Vec<u8>, g: play.Game, w: wad.Wad) fails { Error } {
+    let places = PLACES[i.episode - 1]
+    let finished = if i.ended == 9 { i.next - 1 } else { i.ended }
+    for map in 0..finished { draw_fitting(mut screen, w, ["WISPLAT"], places[map])? }
+    if g.players[g.viewpoint].secret_level { draw_fitting(mut screen, w, ["WISPLAT"], places[8])? }
+    if i.arrow { draw_fitting(mut screen, w, ["WIURH0", "WIURH1"], places[i.next - 1])? }
+}
+
+/// Draws the first of these pictures that lies on the screen, if any.
+priv fn draw_fitting(mut screen: Vec<u8>, w: wad.Wad, names: [str], place: (i64, i64)) fails { Error } {
+    let (x, y) = place
+    for name in names {
+        let data = picture_bytes(w, name)?
+        let left = x - std.bytes.load_i16_le(data, 4).to_i64()
+        let top = y - std.bytes.load_i16_le(data, 6).to_i64()
+        let (width, height) = size(w, name)?
+        if left >= 0 && top >= 0 && left + width < draw.WIDTH.to_i64() && top + height < draw.HEIGHT.to_i64() {
+            draw_at(mut screen, w, name, x, y)?
+            return
+        }
+    }
+}
+
+priv fn draw_percent(mut screen: Vec<u8>, w: wad.Wad, x: i64, y: i64, number: i32) fails { Error } {
+    if number < 0 { return }
+    draw_at(mut screen, w, "WIPCNT", x, y)?
+    draw_count(mut screen, w, x, y, number, .None)?
+}
+
+/// Draws a number that ends at `x`, with all its digits or with exactly `digits` of them.
+priv fn draw_count(mut screen: Vec<u8>, w: wad.Wad, x: i64, y: i64, number: i32, digits: Option<u64>) fails { Error } {
+    if number == NO_NUMBER { return }
+    let (width, _) = size(w, "WINUM0")?
+    let left = x
+    let rest = std.i32.abs(number)
+    let drawn: u64 = 0
+    while if digits is .Some(count) { drawn < count } else { drawn == 0 || rest > 0 } {
+        left -= width
+        draw_at(mut screen, w, "WINUM${rest % 10}", left, y)?
+        rest = rest / 10
+        drawn += 1
+    }
+    if number < 0 && w.find(b"WIMINUS\0").is_some() {
+        draw_at(mut screen, w, "WIMINUS", left - 8, y)?
+    }
+}
+
+/// Draws a time in seconds that ends at `x`.
+priv fn draw_time(mut screen: Vec<u8>, w: wad.Wad, x: i64, y: i64, time: i32) fails { Error } {
+    if time < 0 { return }
+    if time > LONGEST_TIME {
+        let (width, _) = size(w, "WISUCKS")?
+        draw_at(mut screen, w, "WISUCKS", x - width, y)?
+        return
+    }
+    let (digit, _) = size(w, "WINUM0")?
+    let (colon, _) = size(w, "WICOLON")?
+    draw_count(mut screen, w, x, y, time % 60, .Some(2))?
+    let left = x - 2 * digit - colon
+    draw_at(mut screen, w, "WICOLON", left, y)?
+    if time >= 60 { draw_count(mut screen, w, left, y, time / 60, .Some(2))? }
+}
+
+priv fn draw_centred(mut screen: Vec<u8>, w: wad.Wad, name: str, y: i64) fails { Error } {
+    let (width, _) = size(w, name)?
+    draw_at(mut screen, w, name, (draw.WIDTH.to_i64() - width) / 2, y)?
+}
+
+priv fn draw_at(mut screen: Vec<u8>, w: wad.Wad, name: str, x: i64, y: i64) fails { Error } {
+    let lump = find(w, name)?
+    draw.picture(mut screen, picture_bytes(w, name)?, x, y) catch { _ => fail .BadPicture(lump) }
+}
+
+/// The width and the height of a picture.
+priv fn size(w: wad.Wad, name: str) -> (i64, i64) fails { Error } {
+    let size = size_of(w, find(w, name)?)?
+    (size.width.to_i64(), size.height.to_i64())
+}
+
+priv fn picture_bytes(w: wad.Wad, name: str) -> [u8] from { w } fails { Error } {
+    let lump = find(w, name)?
+    let data = w.bytes(lump) catch { _ => fail .BadPicture(lump) }
+    if data.len() < 8 { fail .BadPicture(lump) }
+    data
+}

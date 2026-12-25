@@ -1,0 +1,9 @@
+Package {
+    name: "boom"
+    entry: "boom.main"
+    ffi: Ffi {
+        symbols: ["SDL_*"]
+        linux: Link { libs: ["SDL2"] }
+        macos: Link { libs: ["SDL2"], ld_flags: ["-L/opt/homebrew/lib"] }
+    }
+}

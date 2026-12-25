@@ -1,0 +1,189 @@
+namespace boom
+
+/// Everything on the screen, and what its parts remember from step to step.
+priv struct Screen {
+    /// Its screen is the page of this step.
+    priv renderer: draw.Renderer
+    /// The pages of the step before the last one and of the last one. As in v1.9 three take turns, and what nothing
+    /// covers still shows what its page had three steps ago.
+    priv earlier: [Vec<u8>; 2] = [draw.blank_screen(), draw.blank_screen()]
+    /// The settings of the 3D view, and whether its window is new: a key has changed them since the last step,
+    /// or that step showed no level. A file can have a size below 3, which the keys only leave.
+    priv size: i32
+    priv low_detail: bool
+    priv resized: bool = true
+    /// Whether a level, an intermission, a part of the finale or a picture of the title sequence has started since the last step.
+    priv started: bool = true
+    /// `Automap.covers` after the last step, and whether that showed a menu.
+    priv covered: bool = false
+    priv menu: bool = false
+    /// Whether the last step and the one before it showed a page of help.
+    priv help: bool = false
+    priv earlier_help: bool = false
+    priv bar: ui.Bar
+    priv face: ui.Face = ui.Face.new()
+    priv colours: ui.Colours = ui.Colours.new()
+    priv border: ui.Border = ui.Border.new()
+    priv line: ui.Line = ui.Line.new()
+    priv letters: ui.Letters
+}
+
+priv fn new_screen(w: wad.Wad, settings: Settings) -> Screen fails { Error } {
+    let size = number_of(settings, .ScreenBlocks)
+    let low_detail = number_of(settings, .DetailLevel) != 0
+    let bar = ui.Bar.new(w) catch { e => fail Error { message: "$e" } }
+    let letters = ui.Letters.new(w) catch { e => fail Error { message: "$e" } }
+    let s = Screen { renderer: draw.Renderer.new(drawn_size(size), low_detail), size, low_detail, bar, letters }
+    s.line.setting = number_of(settings, .ShowMessages)
+    s.colours.gamma = number_of(settings, .Gamma)
+    s
+}
+
+/// The size of the view for a setting. v1.9 plays with some below 1 too, but what it shows then is broken.
+priv fn drawn_size(size: i32) -> u64 { std.num.max(size, 1).to_u64() }
+
+/// A level starts. The settings, the picture of the last level and the time of a face stay.
+priv fn enter_level(mut s: Screen, g: play.Game) {
+    s.started = true
+    s.renderer.enter(g.level)
+    s.face.start(g.players[g.viewpoint])
+    s.line.start()
+}
+
+/// Changes the settings of the picture, which a message can tell.
+priv fn change_view(mut s: Screen, wish: ui.Wish, w: wad.Wad) fails { Error } {
+    match wish {
+        .Resize { larger } => {
+            if larger && s.size < draw.LARGEST_VIEW.to_i32() { s.size += 1 }
+            if !larger && s.size > draw.SMALLEST_VIEW.to_i32() { s.size -= 1 }
+        }
+        .Detail => {
+            s.low_detail = !s.low_detail
+            s.line.tell(.Detail(s.low_detail))
+        }
+        .Brighten => {
+            let playpal = lump(w, "PLAYPAL")?
+            s.colours.brighten(playpal) catch { e => fail Error { message: "PLAYPAL: $e" } }
+            s.line.tell(.Gamma(s.colours.shown_gamma()))
+            return
+        }
+        _ => return
+    }
+    // Also at the smallest and the largest size, where a key changes nothing.
+    s.resized = true
+}
+
+/// Goes on to the next page, which is the oldest one.
+priv fn turn(mut s: Screen) {
+    let last = std.mem.replace(mut s.earlier[1], std.mem.take(mut s.renderer.screen))
+    s.renderer.screen = std.mem.replace(mut s.earlier[0], last)
+}
+
+/// v1.9 draws the map, the pictures without a level and wipes somewhere else first, and then copies them to all
+/// pages. The 3D view, texts and menus go straight to one.
+priv fn fill_pages(mut s: Screen) {
+    for i in 0..s.earlier.len() { s.earlier[i] = s.renderer.screen.clone() }
+}
+
+/// Draws a picture of the title sequence.
+priv fn draw_title(mut s: Screen, g: play.Game, w: wad.Wad, name: str, map_open: bool) fails { Error } {
+    let data = lump(w, name)?
+    draw.picture(mut s.renderer.screen, data, 0, 0) catch { e => fail Error { message: "$name: $e" } }
+    finish_page(mut s, g, w, map_open)?
+}
+
+/// Does what is left to do for a picture without a level.
+priv fn finish_page(mut s: Screen, g: play.Game, w: wad.Wad, map_open: bool) fails { Error } {
+    let playpal = lump(w, "PLAYPAL")?
+    s.colours.plain(playpal) catch { e => fail Error { message: "PLAYPAL: $e" } }
+    // The sign of a pause goes by the view, whose size a key can change here. The next level needs its border anew.
+    s.renderer.resize(drawn_size(s.size), s.low_detail)
+    s.resized = true
+    fill_pages(mut s)
+    draw_pause(mut s, g, w, map_open)?
+}
+
+/// Draws the sign of a pause, if there is one.
+priv fn draw_pause(mut s: Screen, g: play.Game, w: wad.Wad, map_open: bool) fails { Error } {
+    if !g.paused { return }
+    let top = if map_open { 0 } else { s.renderer.view.top }
+    ui.draw_pause(mut s.renderer.screen, w, top) catch { e => fail Error { message: "$e" } }
+}
+
+/// Draws the intermission or the finale.
+priv fn draw_between(mut s: Screen, art: draw.Art, g: play.Game, a: App) fails { Error } {
+    try {
+        if a.finale.on {
+            ui.draw_finale(mut s.renderer.screen, a.finale, s.letters, art)?
+        } else {
+            ui.draw_intermission(mut s.renderer.screen, a.intermission, g, art.wad)?
+        }
+    } catch { e => fail Error { message: "$e" } }
+    finish_page(mut s, g, art.wad, false)?
+}
+
+/// Draws the picture of a level, by the order of a step in `docs/behaviour/screen.md`. Calls `finished`
+/// for each stage that shows, up to the status bar, in the order of the trace, with its name and its pixels.
+priv fn draw_screen(
+    mut s: Screen, g: play.Game, art: draw.Art, map: ui.Automap, clear: bool, finished: (str, [u8]) -> (),
+) fails { Error } {
+    // Also if the map showed the bar in the last step.
+    if s.renderer.view.size == draw.LARGEST_VIEW && drawn_size(s.size) < draw.LARGEST_VIEW { s.bar.stale = true }
+    if s.resized { s.renderer.resize(drawn_size(s.size), s.low_detail) }
+    if s.started { s.border.start() }
+    s.border.draw_top(mut s.renderer.screen, s.renderer.view)
+    if s.resized {
+        s.border.fit(art.wad, s.renderer.view, g.doom2) catch { e => fail Error { message: "$e" } }
+    }
+    let height = s.letters.height(art.wad) catch { e => fail Error { message: "$e" } }
+    s.border.erase_message(mut s.renderer.screen, height)
+    if s.started {
+        s.colours.start()
+        s.bar.start()
+    }
+    if !map.open && s.covered { s.border.renew() }
+    s.resized = false
+    s.started = false
+    s.covered = map.covers
+    if map.open {
+        ui.draw_map(mut s.renderer.screen, map, g, s.renderer.seen, art.wad) catch {
+            e => fail Error { message: "$e" }
+        }
+    }
+    let playpal = lump(art.wad, "PLAYPAL")?
+    s.colours.follow(playpal, g.players[g.viewpoint]) catch {
+        e => fail Error { message: "PLAYPAL: $e" }
+    }
+
+    let has_bar = map.open || drawn_size(s.size) < draw.LARGEST_VIEW
+    if has_bar {
+        // It draws only what has changed since the last step.
+        for at in draw.STATUS_BAR_TOP * draw.WIDTH..s.renderer.screen.len() { s.renderer.screen[at] = s.earlier[1][at] }
+        s.bar.draw(mut s.renderer.screen, art.wad, g, s.face) catch { e => fail Error { message: "$e" } }
+    }
+    // A wall below the view can cover it.
+    let bar = if has_bar { s.renderer.screen[draw.STATUS_BAR_TOP * draw.WIDTH..].to_vec() } else { [] }
+    if !map.open {
+        if clear { s.renderer.clear() }
+        draw.draw_view(mut s.renderer, g, art) { stage, picture => finished(stage, picture.window()) } catch {
+            e => fail Error { message: e.text() }
+        }
+    }
+    if has_bar { finished("bar", bar) }
+    if map.open { fill_pages(mut s) }
+    try {
+        s.letters.draw_message(mut s.renderer.screen, art.wad, s.line)?
+        if map.open { s.letters.draw_title(mut s.renderer.screen, art.wad, g)? }
+    } catch { e => fail Error { message: "$e" } }
+    if !map.open { s.border.draw(mut s.renderer.screen, s.renderer.view) }
+    draw_pause(mut s, g, art.wad, map.open)?
+}
+
+/// Before a picture: draws again what a menu may have covered in the last one, or will cover in this one.
+priv fn follow(mut s: Screen, menu: ui.Menu) {
+    if menu.open || s.menu { s.border.renew() }
+    if s.earlier_help && !s.help { s.bar.stale = true }
+    s.menu = menu.open
+    s.earlier_help = s.help
+    s.help = menu.shows_help()
+}

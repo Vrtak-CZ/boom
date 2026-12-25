@@ -1,0 +1,101 @@
+namespace display
+
+/// The size of the game's picture, on which all comparisons take place.
+pub const WIDTH: u64 = 320
+pub const HEIGHT: u64 = 200
+/// The bytes of one row, with red, green and blue.
+pub const ROW: u64 = WIDTH * 3
+
+/// An X server without a screen, so that nobody sees or feels what the checks do.
+pub linear struct Display {
+    priv server: std.sys.IoChild
+    priv name: str
+}
+
+pub fn Display.open() -> Display needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    // It chooses a free number and prints it when it is ready. Else it would reset itself whenever its last client
+    // leaves, such as the search for the window, and hang up on Boom if that comes in the same moment.
+    let server = programs.start(programs.Call { words: ["Xvfb", "-noreset", "-displayfd", "1", "-screen", "0", "1280x1024x24"], err: .Null })?
+    errdefer programs.stop(move server)
+    let number = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(number).ends_with("\n") {
+        let got = server.read_stdout_within(mut number, 10_000_000_000) catch { e => fail files.failure(e) }
+        if got == 0 { fail tools.Error { message: "Xvfb does not start" } }
+    }
+    Display { server, name: ":${std.text.from_utf8_lossy(number).trim()}" }
+}
+
+pub fn Display.close(move d: Display) needs { std.sys.Process } {
+    let Display { server, name: _ } = move d
+    programs.stop(move server)
+}
+
+/// Starts Boom in a window. Its messages go to a file, and also its output if `out` is one.
+pub fn Display.boom(d: Display, args: [str], environment: [str], out: std.sys.Stream, err: str) -> std.sys.IoChild
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { tools.Error }
+{
+    programs.start(programs.Call {
+        words: programs.words([programs.boom()?], args)
+        environment: programs.words(["DISPLAY=${d.name}", "SDL_VIDEODRIVER=x11"], environment)
+        out: out.clone()
+        err: .File { path: err.clone(), append: false }
+    })?
+}
+
+/// The window of Boom on a display.
+pub struct Window {
+    priv display: str
+    pub number: str
+}
+
+/// Waits for the window of a program that has just started.
+pub fn Display.window(d: Display, mut boom: std.sys.IoChild) -> Window needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let start = std.sys.Clock.now()
+    while !programs.ended(mut boom)? && std.sys.Clock.now() - start < find_window.PATIENCE {
+        if find_window.search(d.name)? is .Some(number) { return Window { display: d.name.clone(), number } }
+        programs.pause(50)
+    }
+    fail tools.Error { message: "no window" }
+}
+
+/// Runs `xdotool` with these words.
+pub fn Window.drive(w: Window, words: str) needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let _ = programs.output(programs.Call { words: programs.words(["xdotool"], tools.words(words)), environment: ["DISPLAY=${w.display}"] })?
+}
+
+/// The number of the window behind all others, which can take the focus from Boom.
+pub fn Window.root(w: Window) -> str needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let found = programs.output(programs.Call { words: ["xdotool", "search", "--maxdepth", "0", ""], environment: ["DISPLAY=${w.display}"] })?
+    std.text.from_utf8_lossy(found).trim()
+}
+
+/// Asks the window to close, as its title bar does.
+pub fn Window.close(w: Window) needs { std.sys.Fs, std.sys.Unix } fails { tools.Error } {
+    let number = std.num.parse_u64(w.number) catch { _ => fail tools.Error { message: "no window ${w.number}" } }
+    close.ask(w.display, number.to_u32()) catch { _ => fail tools.Error { message: "the window is gone" } }
+}
+
+/// Takes a picture of the window into a file.
+pub fn Window.shoot(w: Window, file: str) needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let call = programs.Call { words: ["import", "-window", w.number.clone(), file.clone()], environment: ["DISPLAY=${w.display}"], limit: 5 }
+    if programs.run(call)?.status != 0 { fail tools.Error { message: "the window is gone" } }
+}
+
+/// Takes a picture of the window into a file and returns its colours in the size of the game, 3 bytes each.
+pub fn Window.picture(w: Window, file: str) -> Vec<u8> needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    w.shoot(file)?
+    let picture = programs.output(programs.Call { words: ["convert", file.clone(), "-sample", "320x200!", "-depth", "8", "rgb:-"] })?
+    if picture.len() != HEIGHT * ROW { fail tools.Error { message: "a picture of ${picture.len()} bytes" } }
+    picture
+}
+
+/// Whether two pictures are the same from one row to before another.
+pub fn same(a: [u8], b: [u8], from: u64, to: u64) -> bool {
+    a[from * ROW..to * ROW] == b[from * ROW..to * ROW]
+}
+
+/// Copies the last shot to where the caller wants it, in the format that the name says.
+pub fn save(shot: str, file: str) needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let _ = programs.output(programs.Call { words: ["convert", shot.clone(), file.clone()] })?
+}

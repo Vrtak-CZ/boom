@@ -1,0 +1,97 @@
+namespace play
+
+// What the maps of build/tools scenarios do not show. The numbers are those of docs/behaviour/monsters.md.
+
+/// A player and a monster 200 units to the north, who looks at the player.
+priv fn face_to_face(number: u16) -> Game fails { Error } {
+    let g = new_game([thing(1), thing(number)])?
+    open_north(mut g, 0, 128)
+    g.mobjs[1].y += 200 * UNIT
+    g.mobjs[1].angle = 3 << 30
+    g.mobjs[1].looks_for = 0
+    g.sounds.clear()
+    g
+}
+
+test "a search tries two players at most and goes on after them the next time" {
+    let g = face_to_face(3001)?
+    g.playing = [true; 4]
+    for player in 1u64..4 { g.players[player].mobj = .Some(BODY) }
+    // Players 2 and 3 are dead, so the first search ends before player 4.
+    g.players[1].health = 0
+    g.players[2].health = 0
+    g.mobjs[1].looks_for = 1
+    assert !find_player(mut g, TARGET, true) && g.mobjs[1].looks_for == 3
+    assert find_player(mut g, TARGET, true) && g.mobjs[1].looks_for == 3 && g.mobjs[1].target == .Some(BODY)
+}
+
+test "a monster that would look for the second player first misses a single one once" {
+    let g = face_to_face(3001)?
+    g.mobjs[1].looks_for = 1
+    look_around(mut g, TARGET)
+    assert g.mobjs[1].state == .Some(.TrooStnd) && g.mobjs[1].looks_for == 0
+    look_around(mut g, TARGET)
+    assert g.mobjs[1].state == .Some(.TrooRun1)
+}
+
+test "a player behind a monster is noticed from 64 units on" {
+    for (away, seen) in [(64i32, true), (65, false)] {
+        let g = face_to_face(3001)?
+        g.mobjs[1].y = g.mobjs[0].y + away * UNIT
+        g.mobjs[1].angle = 1 << 30
+        assert find_player(mut g, TARGET, false) == seen
+    }
+}
+
+// The steps in front of doors that are locked, hidden, or none.
+test "a monster takes a locked door for a step but opens nothing" {
+    for (special, flags, steps) in [
+        (32i32, 0i32, true), (33, 0, true), (34, 0, true), (31, 0, false), (26, 0, false), (32, SECRET_LINE, false)
+    ] {
+        let g = face_to_face(3001)?
+        g.level.sectors[1].ceiling = 0
+        g.level.lines[1].special = special
+        g.level.lines[1].flags = TWO_SIDED | flags
+        g.mobjs[1].y = 32 * UNIT
+        g.mobjs[1].flags.solid = false
+        g.mobjs[0].flags.solid = false
+        g.mobjs[1].move_dir = .Some(.North)
+        while true {
+            let y = g.mobjs[1].y
+            let stepped = take_step(mut g, TARGET)
+            if g.mobjs[1].y != y { continue }
+            assert stepped == steps && g.mobjs[1].move_dir is .None && g.doors.is_empty()
+            break
+        }
+    }
+}
+
+// Only skulls that a pain elemental has let out chase while they charge.
+test "a skull whose charge ends in a step goes by the step that it takes then" {
+    let g = face_to_face(3006)?
+    // It touches the player in the south, looks around and steps away from the player's height.
+    g.mobjs[1].y = g.mobjs[0].y + 38 * UNIT
+    g.mobjs[1].flags.skull_fly = true
+    g.mobjs[1].z = 20 * UNIT
+    g.mobjs[1].move_dir = .Some(.South)
+    g.mobjs[1].reaction = 8
+    let stepped = take_step(mut g, TARGET)
+    // The first step has failed, but the second one makes it count.
+    assert stepped && !g.mobjs[1].flags.skull_fly && g.mobjs[1].flags.in_float && g.mobjs[1].z == 16 * UNIT
+}
+
+test "a skull whose charge ends in a step looks for a way to its new target" {
+    let g = new_game([thing(1), thing(3006), thing(2035)])?
+    open_north(mut g, 0, 128)
+    g.mobjs[1].y = g.mobjs[0].y + 38 * UNIT
+    g.mobjs[2].x = g.mobjs[0].x - 200 * UNIT
+    g.mobjs[1].angle = 3 << 30
+    g.mobjs[1].looks_for = 0
+    g.mobjs[1].flags.skull_fly = true
+    g.mobjs[1].target = .Some(MobjId { index: 2 })
+    g.mobjs[1].move_dir = .Some(.South)
+    g.mobjs[1].move_count = 1
+    g.mobjs[1].reaction = 0
+    chase(mut g, TARGET)
+    assert g.mobjs[1].target == .Some(BODY) && g.mobjs[1].x > g.mobjs[0].x
+}

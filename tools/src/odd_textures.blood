@@ -1,0 +1,178 @@
+namespace odd_textures
+
+pub const HELP: str = """
+Writes a PWAD with textures, floors and colour maps that v1.9 takes and no real file has.
+
+    build/tools odd-textures IWAD >FILE
+
+IWAD is the one it is for, whose texture names stay in the list because its maps use them.
+"""
+
+/// `count` pixels from `row` on, each one more than the last.
+@derive(Copy)
+priv struct Post {
+    priv row: u8
+    priv count: u8
+    priv value: u64
+}
+
+/// A list of posts for each column. `gap` bytes that nothing uses come before them. Textures
+/// ignore the picture's own origin.
+priv fn picture(columns: [Vec<Post>], gap: u64 = 0) -> Vec<u8> {
+    let data = maps.words([columns.len().to_i64(), 100, 7, 9])
+    let posts: Vec<u8> = Vec.filled(gap, 0x5A)
+    for column in columns {
+        data.push_u32_le((8 + 4 * columns.len() + posts.len()).to_u32())
+        for post in column { push_post(mut posts, post) }
+        posts.push(0xFF)
+    }
+    data.push_bytes(posts)
+    data
+}
+
+/// The pixels are between two unused bytes.
+priv fn push_post(mut data: Vec<u8>, post: Post) {
+    data.push_bytes([post.row, post.count, 0xA0])
+    for i in 0..post.count.to_u64() { data.push(((post.value + i) % 251).to_u8()) }
+    data.push(0xA1)
+}
+
+/// This many columns with one post each, whose first pixel grows by `step`.
+priv fn full(columns: u64, height: u8, step: u64, gap: u64 = 0) -> Vec<u8> {
+    picture([[Post { row: 0, count: height, value: step * i }] for i in 0..columns], gap)
+}
+
+// The places of the pictures in this list. No lump is called NOWHERE, and no texture uses it.
+priv const PICTURES: [str; 8] = ["full", "POSTS", "FAR", "THREE", "NOHEIGHT", "NOWIDTH", "NOWHERE", "WIDE"]
+priv const FULL: i64 = 0
+priv const POSTS: i64 = 1
+priv const FAR: i64 = 2
+priv const THREE: i64 = 3
+priv const NOHEIGHT: i64 = 4
+priv const NOWIDTH: i64 = 5
+priv const WIDE: i64 = 7
+
+/// The pictures are their x, y and place in the list.
+priv fn texture(label: str, width: i64, height: i64, pictures: [(i64, i64, i64)]) -> Vec<u8> {
+    let data = wad.name(label).to_vec()
+    data.push_bytes(maps.words([1, 0, width, height, 1, 0, pictures.len().to_i64()]))
+    for (index, x, y) in pictures { data.push_bytes(maps.words([x, y, index, 1, 0])) }
+    data
+}
+
+priv fn texture_list(textures: [Vec<u8>]) -> Vec<u8> {
+    let data: Vec<u8> = []
+    data.push_u32_le(textures.len().to_u32())
+    let at = 4 + 4 * textures.len()
+    for texture in textures {
+        data.push_u32_le(at.to_u32())
+        at += texture.len()
+    }
+    for texture in textures { data.push_bytes(texture) }
+    data
+}
+
+priv fn number(data: [u8], at: i64) -> i64 fails { tools.Error } {
+    std.bytes.load_i32_le(wad.part(data, at, 4)?, 0).to_i64()
+}
+
+priv fn texture_names(iwad: [u8]) -> Vec<str> fails { tools.Error } {
+    let names: Vec<str> = []
+    for entry in wad.open(iwad)? {
+        if entry.name != wad.name("TEXTURE1") && entry.name != wad.name("TEXTURE2") { continue }
+        let start = entry.start.to_i64()
+        for i in 0..number(iwad, start)? {
+            let name = wad.part(iwad, start + number(iwad, start + 4 + 4 * i)?, 8)?
+            let end = std.bytes.find_byte(name, 0, 8, 0)
+            names.push(std.text.from_utf8_slice(name[..end]) catch {
+                std.Malformed { .. } => fail tools.Error { message: "a texture's name is not UTF-8" }
+            })
+        }
+    }
+    names
+}
+
+priv fn odd() -> Vec<Vec<u8>> {
+    let many: Vec<(i64, i64, i64)> = Vec.filled(255, (FULL, 0, 0))
+    let more: Vec<(i64, i64, i64)> = Vec.filled(256, (FULL, 0, 0))
+    many.push((THREE, -1, 0))
+    more.push((THREE, -1, 0))
+    let result = [
+        // The columns past 16 are never drawn, but the 128 bytes of column 15 reach into them.
+        texture("AAA", 24, 72, [(FULL, 0, 0), (POSTS, 13, 0), (THREE, 17, 60)])
+        // One picture: its rows and its place from top to bottom do not matter.
+        texture("ONE", 4, 16, [(POSTS, 0, 50)])
+        texture("ONEFAR", 4, 128, [(FAR, 0, 0)])
+        texture("TWOFAR", 4, 128, [(FAR, 0, 0), (POSTS, 0, 20)])
+        // Above the top, below the bottom, and past both edges.
+        texture("EDGES", 7, 40, [(FULL, -5, -30), (POSTS, 0, -8), (POSTS, 3, -200), (FULL, 5, 25)])
+        texture("TALL", 5, 200, [(FULL, 0, 120), (FULL, 0, -20)])
+        texture("FLAT", 2, 0, [(FULL, 0, 0), (FULL, 1, 0)])
+        // Column 3 has no picture, so later ones are not assembled.
+        texture("HOLE", 9, 64, [(THREE, 0, 0), (THREE, 0, 3), (THREE, 4, 0), (POSTS, 5, 0)])
+        texture("HOLEAT0", 4, 64, [(THREE, 1, 0), (FULL, 2, 0)])
+        texture("NOTHING", 3, 64, [])
+        // As large as an assembled block can be.
+        texture("LARGEST", 512, 128, [(WIDE, 0, 0), (WIDE, 0, 1)])
+        // Sizes that make no sense, and more pictures on a column than 8 bits can count.
+        texture("SIZES", 2, 32, [(NOHEIGHT, 1, 0), (NOWIDTH, 0, 0), (THREE, 0, 9)])
+        texture("UPSIDE", 2, -3, [(FULL, 0, 0)])
+        texture("P256", 2, 16, many)
+        texture("P257", 2, 16, more)
+        // A name can come twice, in any case. One that starts with `-` finds the first texture.
+        texture("aaa", 1, 1, [(FULL, -3, 0)])
+        texture("-DASH", 1, 1, [(FULL, -4, 0)])
+    ]
+    // Ranges with other textures in them, one inside another, and two that overlap.
+    for label in ["SFALL1", "X", "FIREBLU1", "FIREBLU2"] { result.push(texture(label, 1, 1, [(FULL, -5, 0)])) }
+    for label in ["SFALL4", "BLODGR1", "WFALL1", "BLODGR4"] { result.push(texture(label, 1, 1, [(FULL, -6, 0)])) }
+    result.push(texture("WFALL4", 1, 1, [(FULL, -7, 0)]))
+    result
+}
+
+pub fn make(iwad: [u8]) -> Vec<u8> fails { tools.Error } {
+    let w = wad.Writer.new("PWAD")
+    // The count is too high, and the last name ends with its first zero.
+    let names: Vec<u8> = [50, 0, 0, 0]
+    for name in PICTURES { names.push_bytes(wad.name(name)) }
+    w.add("PNAMES", names.view_of()[..names.len() - 3])
+    w.add("FULL", full(24, 100, 9))
+    // No post at all, one that starts below the top, and several with gaps between them.
+    w.add("POSTS", picture([
+        []
+        [Post { row: 5, count: 9, value: 1 }]
+        []
+        [Post { row: 2, count: 2, value: 7 }, Post { row: 6, count: 5, value: 9 }, Post { row: 15, count: 90, value: 40 }]
+    ]))
+    // Columns below 65,536 bytes into the lump, at 65,533 with the pixels at 65,536, and above.
+    w.add("FAR", full(4, 100, 5, 65404))
+    w.add("THREE", full(3, 50, 30))
+    // 32 columns, of which only the first has a start.
+    let no_height = maps.words([32, 0, 0, 0, 12, 0])
+    push_post(mut no_height, Post { row: 0, count: 100, value: 3 })
+    no_height.push(0xFF)
+    w.add("NOHEIGHT", no_height)
+    let no_width = picture([[Post { row: 0, count: 100, value: 3 }]])
+    no_width.put_u16_le(0, (-3i16).to_u16())
+    w.add("NOWIDTH", no_width)
+    w.add("WIDE", picture([[Post { row: (i % 128).to_u8(), count: 1, value: i }] for i in 0..512]))
+    w.add("TEXTURE1", texture_list(odd()))
+    // The last 4 bytes, which nothing uses, are missing.
+    let kept = texture_list([texture(label, 1, 1, [(FULL, 0, 0)]) for label in texture_names(iwad)?])
+    w.add("TEXTURE2", kept.view_of()[..std.num.max(kept.len(), 4) - 4])
+    // Three bytes too long.
+    w.add("COLORMAP", [(i * i / 7).to_u8() for i in 0..35 * 256 + 3u64])
+    // The floors go on to here, so all lumps above are floors too. This range covers most of them.
+    w.add("NUKAGE3", [i.to_u8() for i in 0..4096u64])
+    w.add("F_SKY1", Vec.zeroed_u8(4097))
+    w.add("SHORT", Vec.zeroed_u8(4095))
+    // Only the IWAD decides which game it is.
+    w.add("MAP01", [])
+    w.add("F_END", [])
+    w.finish()
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { tools.Error } {
+    if args.len() != 1 { fail tools.usage(HELP) }
+    files.print(make(files.read(args[0])?)?)?
+}

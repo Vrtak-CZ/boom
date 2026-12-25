@@ -1,0 +1,498 @@
+namespace trace
+
+/// The lump list of `docs/trace.md`.
+pub fn lumps(w: wad.Wad) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for index in 0..w.lumps.len() {
+        let lump: view wad.Lump = w.lumps[index]
+        out.push_str("lump $index ")
+        push_name(mut out, lump.name)
+        out.push_str(" ${lump.size} ")
+        if (try w.bytes(index)).ok() is .Some(bytes) {
+            out.push_hex(std.hash.fnv1a(bytes), 16, .Lower)
+        } else {
+            out.push_byte('-')
+        }
+        out.push_byte('\n')
+    }
+    let seen: Set<u64> = Set.new()
+    for lump in w.lumps {
+        if seen.insert(std.bytes.load_u64_le(lump.name, 0)) && w.find(lump.name) is .Some(index) {
+            out.push_str("lookup ")
+            push_name(mut out, lump.name)
+            out.push_str(" $index\n")
+        }
+    }
+    out.push_str("end\n")
+    out
+}
+
+/// A rectangle of the screen that counts as 0 in `full`.
+@derive(Copy)
+pub struct Mask {
+    pub x: u64
+    pub y: u64
+    pub width: u64
+    pub height: u64
+}
+
+pub fn masked(screen: Vec<u8>, masks: Vec<Mask>) -> Vec<u8> {
+    let left = screen.clone()
+    for mask in masks {
+        for y in mask.y..mask.y + mask.height {
+            for x in mask.x..mask.x + mask.width { left[y * draw.WIDTH + x] = 0 }
+        }
+    }
+    left
+}
+
+/// The header of a run of the game. `map` is the one asked for, or empty if it starts with the title
+/// sequence, `input` is `demo` or `script`, and `config` has the settings.
+pub fn game(
+    w: wad.Wad, g: play.Game, map: str, input: str, bytes: [u8], options: str, config: str,
+    masks: Vec<Mask>, records: str,
+) -> std.bytes.Bytes {
+    let out = files(w)
+    push_hash(mut out, "input $input", bytes)
+    let rules = match g.rules {
+        .Cooperative => if g.playing[1] { "coop" } else { "single" }
+        .Deathmatch => "deathmatch"
+        .AltDeath => "altdeath"
+    }
+    let players: Vec<str> = []
+    for i in 0u64..4 {
+        if g.playing[i] { players.push("${i + 1}") }
+    }
+    let game = if map == "" { "-" } else { "$map skill=${g.skill} rules=$rules players=${std.text.join(players, ",")}" }
+    push_settings(mut out, game, options, config, masks, records)
+    out
+}
+
+/// What the sounds and the music did in a tic, as far as `records` names them.
+pub fn push_sounds(mut out: std.bytes.Bytes, records: Vec<str>, tic: u64, changes: [sound.Change]) {
+    for change in changes {
+        let record = if change is .Track(_) { "track" } else { "sound" }
+        if !records.contains(record) { continue }
+        match change {
+            .Start { channel, sound: name, source, volume, separation } => {
+                let from = match source {
+                    .None => "-"
+                    .Mobj(id) => "object:${id.index}"
+                    .Sector(id) => "sector:${id.index}"
+                    .Switch(_) => "origin"
+                }
+                out.push_str("sound $tic start $channel ${sound.lump_name(name)} $from $volume $separation\n")
+            }
+            .Update { channel, volume, separation } => {
+                out.push_str("sound $tic update $channel $volume $separation\n")
+            }
+            .Stop { channel } => out.push_str("sound $tic stop $channel\n")
+            .Track(.Start { name, loops }) => {
+                out.push_str("track $tic start ")
+                push_name(mut out, name)
+                out.push_str(if loops { " loop\n" } else { " once\n" })
+            }
+            .Track(.Stop) => out.push_str("track $tic stop\n")
+            .Track(.Pause) => out.push_str("track $tic pause\n")
+            .Track(.Resume) => out.push_str("track $tic resume\n")
+            .Track(.Volume { setting }) => out.push_str("track $tic volume $setting\n")
+        }
+    }
+}
+
+/// The trace of one track, without a game. Records are `music` and `opl`, or one of them.
+pub fn music(w: wad.Wad, name: str, m: sound.Music, move opl: sound.Opl, config: str, records: Vec<str>) -> std.bytes.Bytes {
+    let with_music = records.contains("music")
+    let with_opl = records.contains("opl")
+    let out = files(w)
+    out.push_str("input music ${std.text.ascii_upper_str(name)}\n")
+    push_settings(mut out, "-", "-", config, [], std.text.join(records, ","))
+    if with_opl { push_writes(mut out, 0, opl.writes) }
+    opl.start(m)
+    if m.division is .Some(ticks) && with_music { out.push_str("music 0 division $ticks\n") }
+    for event in m.events {
+        if with_music { push_event(mut out, event) }
+        opl.writes.clear()
+        opl.event(event.kind)
+        if event.kind is .End { opl.stop() }
+        if with_opl { push_writes(mut out, event.time, opl.writes) }
+    }
+    out.push_str("end\n")
+    out
+}
+
+priv fn push_event(mut out: std.bytes.Bytes, event: sound.Event) {
+    out.push_str("music ${event.time} ")
+    out.push_str(match event.kind {
+        .Tempo(microseconds) => "tempo $microseconds"
+        .On { channel, note, velocity } => "$channel on $note $velocity"
+        .Off { channel, note } => "$channel off $note"
+        .Bend { channel, low, high } => "$channel bend ${high.to_u16() << 7 | low.to_u16()}"
+        .Patch { channel, number } => "$channel patch $number"
+        .Control { channel, number, value } => "$channel control $number $value"
+        .End => "end"
+    })
+    out.push_byte('\n')
+}
+
+priv fn push_writes(mut out: std.bytes.Bytes, time: u32, writes: [sound.Write]) {
+    for write in writes { out.push_str("opl $time ${write.register} ${write.value}\n") }
+}
+
+/// The geometry of the loaded level.
+pub fn geometry(w: wad.Wad, g: play.Game) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let l: view play.Level = g.level
+    for i in 0..l.vertices.len() {
+        let v: view play.Vertex = l.vertices[i]
+        out.push_str("vertex $i x=${v.x} y=${v.y}\n")
+    }
+    for i in 0..l.sides.len() {
+        let side: view play.Side = l.sides[i]
+        out.push_str("side $i x=${side.x} y=${side.y} upper=")
+        push_texture(mut out, g, side.upper)
+        out.push_str(" middle=")
+        push_texture(mut out, g, side.middle)
+        out.push_str(" lower=")
+        push_texture(mut out, g, side.lower)
+        let exists = side.sector.index.to_u64() < l.sectors.len()
+        out.push_str(" sector=${sector_or(if exists { .Some(side.sector) } else { .None }, "none")}\n")
+    }
+    for i in 0..l.lines.len() {
+        let line: view play.Line = l.lines[i]
+        let slope = match line.slope {
+            .Flat => "flat"
+            .Upright => "upright"
+            .Rising => "rising"
+            .Falling => "falling"
+        }
+        out.push_str("line $i from=${line.from.index} to=${line.to.index} dx=${line.dx} dy=${line.dy}")
+        out.push_str(" slope=$slope box=${bounds(line.bounds)}")
+        out.push_str(" flags=${line.flags} special=${line.special} tag=${line.tag}")
+        let back = if line.back is .Some(side) { "${side.index}" } else { "-" }
+        out.push_str(" front=${line.front.index} back=$back frontsector=${line.front_sector.index}")
+        out.push_str(" backsector=${sector_or(line.back_sector, "-")}\n")
+    }
+    for i in 0..l.sectors.len() {
+        let sector: view play.Sector = l.sectors[i]
+        out.push_str("sector $i floor=${sector.floor} ceiling=${sector.ceiling} floortex=")
+        push_name(mut out, w.lumps[sector.floor_flat.lump.to_u64()].name)
+        out.push_str(" ceiltex=")
+        push_name(mut out, w.lumps[sector.ceiling_flat.lump.to_u64()].name)
+        out.push_str(" light=${sector.light} special=${sector.special} tag=${sector.tag}")
+        out.push_str(" soundx=${sector.sound_x} soundy=${sector.sound_y}")
+        out.push_str(" blocks=${bounds(sector.blocks)} lines=")
+        push_lines(mut out, sector.lines)
+    }
+    for i in 0..l.segs.len() {
+        let seg: view play.Seg = l.segs[i]
+        let two_sided = l.lines[seg.line.index.to_u64()].flags & play.TWO_SIDED != 0
+        let back = sector_or(seg.back_sector, if two_sided { "none" } else { "-" })
+        out.push_str("seg $i from=${seg.from.index} to=${seg.to.index} angle=${seg.angle}")
+        out.push_str(" offset=${seg.offset} side=${seg.side.index} line=${seg.line.index}")
+        out.push_str(" frontsector=${seg.front_sector.index} backsector=$back\n")
+    }
+    for i in 0..l.subsectors.len() {
+        let s: view play.Subsector = l.subsectors[i]
+        out.push_str("subsector $i first=${s.first} count=${s.count} sector=${s.sector.index}\n")
+    }
+    for i in 0..l.nodes.len() {
+        let node: view play.Node = l.nodes[i]
+        out.push_str("node $i x=${node.x} y=${node.y} dx=${node.dx} dy=${node.dy}")
+        out.push_str(" rightbox=${bounds(node.bounds[0])} leftbox=${bounds(node.bounds[1])}")
+        out.push_str(" right=${child(node.children[0])} left=${child(node.children[1])}\n")
+    }
+    let map: view play.Blockmap = l.blockmap
+    out.push_str("blockmap x=${map.x} y=${map.y} width=${map.width} height=${map.height}\n")
+    for i in 0..map.blocks.len() {
+        out.push_str("block $i lines=")
+        push_lines(mut out, map.blocks[i])
+    }
+    push_hash(mut out, "reject ${l.reject.len()}", l.reject)
+    out.push_str("end\n")
+    out
+}
+
+/// The texture list of `docs/behaviour/drawing-probes.md`.
+pub fn textures(a: draw.Art) -> std.bytes.Bytes fails { draw.ArtError } {
+    let out = std.bytes.Bytes.new()
+    for i in 0..a.textures.len() {
+        let texture: view draw.Texture = a.textures[i]
+        out.push_str("texture $i ")
+        push_name(mut out, a.names[i])
+        out.push_str(" width=${texture.source.width} height=${texture.source.height}")
+        let found = if play.find_texture(a.names, a.names[i]) is .Some(id) { id.index } else { 0 }
+        out.push_str(" columns=${texture.columns.len()} found=$found pictures=")
+        let pictures: view Vec<wad.Placed> = texture.source.pictures
+        if pictures.len() == 0 { out.push_byte('-') }
+        for j in 0..pictures.len() {
+            if j > 0 { out.push_byte(',') }
+            push_name(mut out, a.wad.lumps[pictures[j].lump].name)
+            out.push_str(":${pictures[j].x}:${pictures[j].y}")
+        }
+        out.push_byte('\n')
+    }
+    for i in 0..a.textures.len() {
+        for x in 0..a.textures[i].columns.len() {
+            let column: view draw.Column = a.textures[i].columns[x]
+            out.push_str("column $i $x from=")
+            if column.picture is .Some(lump) {
+                push_name(mut out, a.wad.lumps[lump].name)
+            } else {
+                out.push_str("assembled")
+            }
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_bytes(a.column(play.TextureId { index: i.to_u32() }, x))
+            while bytes.len() < draw.COLUMN_HEIGHT { bytes.push_byte(0) }
+            push_hash(mut out, " at=${column.at}", bytes)
+        }
+    }
+    for i in 0..a.floors {
+        let lump = a.first_floor + i
+        out.push_str("floor $i ")
+        push_name(mut out, a.wad.lumps[lump].name)
+        let found = if a.wad.find(a.wad.lumps[lump].name) is .Some(last) { last } else { lump }
+        out.push_str(" size=${a.wad.lumps[lump].size}")
+        let label = " found=${found - a.first_floor}"
+        if a.wad.lumps[lump].size < draw.FLOOR_SIZE.to_i64() {
+            out.push_str("$label -\n")
+        } else {
+            let data = a.wad.bytes(lump) catch { _ => fail .BadFloor(lump) }
+            push_hash(mut out, label, data[0..draw.FLOOR_SIZE])
+        }
+    }
+    for i in 0..a.colormaps { push_hash(mut out, "colormap $i", a.colormap(i)) }
+    push_animations(mut out, "floor", a.floor_animations)
+    push_animations(mut out, "wall", a.wall_animations)
+    for map in start_maps(a.wad) {
+        let floor = a.sky_floor.lump.to_i64() - a.first_floor.to_i64()
+        out.push_str("sky $map floor=$floor wall=${a.sky(map)?.index}\n")
+    }
+    out.push_str("end\n")
+    out
+}
+
+/// The maps on which a game can start, as far as they are there. The IWAD decides between those of
+/// DOOM II, one episode and three.
+priv fn start_maps(w: wad.Wad) -> Vec<str> {
+    let maps: Vec<str> = []
+    if w.iwad_has(b"MAP01\0\0\0") {
+        for map in 1..=35 { maps.push(if map < 10 { "MAP0$map" } else { "MAP$map" }) }
+    } else {
+        let episodes: u64 = if w.iwad_has(b"E3M1\0\0\0\0") { 3 } else { 1 }
+        for episode in 1..=episodes {
+            for map in 1..=9 { maps.push("E${episode}M$map") }
+        }
+    }
+    maps.filter { map => w.find(std.bytes.of_str(map)).is_some() }
+}
+
+priv fn push_animations(mut out: std.bytes.Bytes, kind: str, animations: [draw.Animation]) {
+    for a in animations {
+        out.push_str("animation $kind first=${a.first} last=${a.last} tics=${draw.ANIMATION_TICS} shown=")
+        for number in a.first..=a.last {
+            if number > a.first { out.push_byte(',') }
+            out.push_u64(draw.shown(animations, number, 0))
+        }
+        out.push_byte('\n')
+    }
+}
+
+priv fn bounds(b: play.Bounds) -> str { "${b.top},${b.bottom},${b.left},${b.right}" }
+
+priv fn child(c: play.Child) -> str {
+    match c {
+        .Node(index) => "node:$index"
+        .Subsector(index) => "subsector:$index"
+    }
+}
+
+priv fn sector_or(sector: Option<play.SectorId>, missing: str) -> str {
+    if sector is .Some(id) { "${id.index}" } else { "$missing" }
+}
+
+/// `-` for the first texture too, which v1.9 cannot tell from none.
+priv fn push_texture(mut out: std.bytes.Bytes, g: play.Game, id: play.TextureId) {
+    if id.index == 0 { out.push_byte('-') } else { push_name(mut out, g.textures[id.index.to_u64()]) }
+}
+
+/// A list of lines, which ends its record.
+priv fn push_lines(mut out: std.bytes.Bytes, lines: [play.LineId]) {
+    if lines.len() == 0 { out.push_byte('-') }
+    for i in 0..lines.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_u64(lines[i].index.to_u64())
+    }
+    out.push_byte('\n')
+}
+
+/// The start of every trace.
+priv fn files(w: wad.Wad) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("boom-trace 1\n")
+    for index in 0..w.files.len() {
+        push_hash(mut out, if index == 0 { "iwad" } else { "pwad" }, w.files[index])
+    }
+    out
+}
+
+/// The rest of the header.
+priv fn push_settings(
+    mut out: std.bytes.Bytes, game: str, options: str, config: str, masks: Vec<Mask>, records: str,
+) {
+    out.push_str("game $game\noptions $options\n")
+    out.push_str("config $config\n")
+    for mask in masks { out.push_str("mask ${mask.x} ${mask.y} ${mask.width} ${mask.height}\n") }
+    out.push_str("records $records\n")
+}
+
+/// A line that ends with the hash of what it stands for.
+pub fn push_hash(mut out: std.bytes.Bytes, what: str, bytes: [u8]) {
+    out.push_str("$what ")
+    out.push_hex(std.hash.fnv1a(bytes), 16, .Lower)
+    out.push_byte('\n')
+}
+
+priv fn push_name(mut out: std.bytes.Bytes, name: [u8; 8]) {
+    if name[0] == 0 { out.push_byte('-') }
+    for c in name {
+        if c != 0 { out.push_byte(c) }
+    }
+}
+
+/// The list of `docs/trace.md`, "States and kinds".
+pub fn states() -> std.bytes.Bytes {
+    let count = play.STATES.len()
+    let sorted: Vec<u64> = [i for i in 0..count]
+    sorted.sort_by { a, b => compare(a, b) }
+    let numbers: Vec<u64> = [0 for _ in 0..count]
+    for i in 0..count { numbers[sorted[i]] = i }
+
+    let out = std.bytes.Bytes.new()
+    for i in 0..count {
+        let twins = i > 0 && compare(sorted[i - 1], sorted[i]) is .Equal
+            || i + 1 < count && compare(sorted[i], sorted[i + 1]) is .Equal
+        out.push_str("state $i ${state_name(play.STATES[sorted[i]])}")
+        push_state(mut out, "then", play.STATES[sorted[i]].next, numbers)
+        out.push_str(if twins { " twins=1\n" } else { " twins=0\n" })
+    }
+
+    let kinds: Vec<u64> = [i for i in 0..play.KINDS.len()]
+    kinds.sort_by { a, b => kind_name(play.KINDS[a]).cmp(kind_name(play.KINDS[b])) }
+    for i in kinds {
+        let kind = play.KINDS[i]
+        out.push_str("kind ${kind_name(kind)} radius=${kind.radius} height=${kind.height} flags=")
+        push_flags(mut out, kind.flags)
+        out.push_str(" health=${kind.health} wait=${kind.reaction}")
+        push_state(mut out, "spawn", kind.spawn, numbers)
+        push_state(mut out, "wake", kind.see, numbers)
+        push_state(mut out, "hurt", kind.pain, numbers)
+        push_state(mut out, "near", kind.melee, numbers)
+        push_state(mut out, "far", kind.missile, numbers)
+        push_state(mut out, "death", kind.death, numbers)
+        push_state(mut out, "gibbed", kind.xdeath, numbers)
+        push_state(mut out, "raised", kind.raise, numbers)
+        out.push_byte('\n')
+    }
+
+    for i in 0..play.WEAPONS.len() {
+        let weapon = play.WEAPONS[i]
+        out.push_str("gun ${weapon_name(std.arena.Ordinal.of(i))}")
+        push_state(mut out, "raise", .Some(weapon.up), numbers)
+        push_state(mut out, "lower", .Some(weapon.down), numbers)
+        push_state(mut out, "ready", .Some(weapon.ready), numbers)
+        push_state(mut out, "attack", .Some(weapon.attack), numbers)
+        push_state(mut out, "flash", weapon.flash, numbers)
+        out.push_byte('\n')
+    }
+    out.push_str("end\n")
+    out
+}
+
+/// Compares what two states print, then what the states after them print, and so on.
+priv fn compare(a: u64, b: u64) -> Ordering {
+    let left = a
+    let right = b
+    // States that print the same for this many steps do so forever.
+    for _ in 0..play.STATES.len() {
+        let order = state_name(play.STATES[left]).cmp(state_name(play.STATES[right]))
+        if !(order is .Equal) { return order }
+        match (play.STATES[left].next, play.STATES[right].next) {
+            (.Some(x), .Some(y)) => {
+                left = x.index()
+                right = y.index()
+            }
+            (.Some(_), .None) => return .Greater
+            (.None, .Some(_)) => return .Less
+            (.None, .None) => return .Equal
+        }
+    }
+    .Equal
+}
+
+/// The sprite, the frame, `*` if always bright, and the length.
+priv fn state_name(state: play.State) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(state.sprite)
+    out.push_byte('A' + state.frame)
+    if state.bright { out.push_byte('*') }
+    out.push_i64(state.tics.to_i64())
+    out.to_str() ?? ""
+}
+
+priv fn push_state(mut out: std.bytes.Bytes, field: str, state: Option<play.StateId>, numbers: [u64]) {
+    match state {
+        .Some(id) => out.push_str(" $field=${numbers[id.index()]}")
+        .None => out.push_str(" $field=-")
+    }
+}
+
+/// The editor number, or the sprite the kind starts with.
+priv fn kind_name(kind: play.KindInfo) -> str {
+    if kind.number is .Some(number) { return "$number" }
+    let .Some(spawn) = kind.spawn else { return "-" }
+    state_name(play.STATES[spawn.index()])[0..4].clone()
+}
+
+priv fn weapon_name(weapon: play.Weapon) -> str {
+    match weapon {
+        .Fist => "fist"
+        .Pistol => "pistol"
+        .Shotgun => "shotgun"
+        .Chaingun => "chaingun"
+        .Missile => "rocket"
+        .Plasma => "plasma"
+        .Bfg => "bfg"
+        .Chainsaw => "chainsaw"
+        .Supershotgun => "supershotgun"
+    }
+}
+
+priv fn push_flags(mut out: std.bytes.Bytes, flags: play.Flags) {
+    let names: Vec<str> = []
+    if flags.special { names.push("touch") }
+    if flags.solid { names.push("solid") }
+    if flags.shootable { names.push("hittable") }
+    if flags.no_sector { names.push("unseen") }
+    if flags.no_blockmap { names.push("untouchable") }
+    if flags.ambush { names.push("deaf") }
+    if flags.just_hit { names.push("provoked") }
+    if flags.just_attacked { names.push("attacked") }
+    if flags.spawn_ceiling { names.push("hang") }
+    if flags.no_gravity { names.push("weightless") }
+    if flags.dropoff { names.push("ledges") }
+    if flags.pickup { names.push("collects") }
+    if flags.no_clip { names.push("noclip") }
+    if flags.float { names.push("floats") }
+    if flags.missile { names.push("projectile") }
+    if flags.dropped { names.push("dropped") }
+    if flags.shadow { names.push("shadow") }
+    if flags.no_blood { names.push("bloodless") }
+    if flags.corpse { names.push("corpse") }
+    if flags.in_float { names.push("adjusting") }
+    if flags.count_kill { names.push("kill") }
+    if flags.count_item { names.push("item") }
+    if flags.skull_fly { names.push("charging") }
+    if flags.nodeathmatch { names.push("nodeathmatch") }
+    out.push_str(if names.is_empty() { "-" } else { std.text.join(names, ",") })
+}

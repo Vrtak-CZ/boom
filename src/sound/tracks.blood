@@ -1,0 +1,91 @@
+namespace sound
+
+/// What becomes of the music.
+@derive(Copy, Eq)
+pub enum TrackChange {
+    /// The name of the lump, and whether it starts again at its end.
+    Start { name: [u8; 8], loops: bool }
+    Stop
+    Pause
+    Resume
+    Volume { setting: i32 }
+}
+
+/// The tracks of DOOM II, by map. No map after 32 is in the game. If an added file has one, the reference
+/// plays these.
+priv const MAP_TRACKS: [[u8; 8]; 35] = [
+    b"D_RUNNIN", b"D_STALKS", b"D_COUNTD", b"D_BETWEE", b"D_DOOM\0\0", b"D_THE_DA", b"D_SHAWN\0", b"D_DDTBLU"
+    b"D_IN_CIT", b"D_DEAD\0\0", b"D_STLKS2", b"D_THEDA2", b"D_DOOM2\0", b"D_DDTBL2", b"D_RUNNI2", b"D_DEAD2\0"
+    b"D_STLKS3", b"D_ROMERO", b"D_SHAWN2", b"D_MESSAG", b"D_COUNT2", b"D_DDTBL3", b"D_AMPIE\0", b"D_THEDA3"
+    b"D_ADRIAN", b"D_MESSG2", b"D_ROMER2", b"D_TENSE\0", b"D_SHAWN3", b"D_OPENIN", b"D_EVIL\0\0", b"D_ULTIMA"
+    b"D_READ_M", b"D_DM2TTL", b"D_DM2INT"
+]
+
+/// The track of a level. None for a map that v1.9 cannot start.
+priv fn track_of(map: str) -> Option<[u8; 8]> {
+    if !map.starts_with("MAP") { return .Some(['D', '_', map.byte(0), map.byte(1), map.byte(2), map.byte(3), 0, 0]) }
+    let number = std.num.parse_u64(map[3..]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if number < 1 || number > MAP_TRACKS.len() { .None } else { .Some(MAP_TRACKS[number - 1]) }
+}
+
+priv fn track_name(name: [u8; 8]) -> str { (std.text.from_utf8_slice(name) ?? "").replace("\0", "") }
+
+/// Plays a track in place of the one before. The same one goes on as it is.
+pub fn Channels.play_track(mut c: Channels, w: wad.Wad, name: [u8; 8], loops: bool) fails { LumpError } {
+    if c.track == .Some(name) { return }
+    if c.track is .Some(_) { c.changes.push(.Track(.Stop)) }
+    c.track = .None
+    if w.find(name) is .None {
+        fail .MissingTrack(track_name(name))
+    }
+    c.track = .Some(name)
+    c.changes.push(.Track(.Start { name, loops }))
+}
+
+/// A level starts, which forgets a pause without a word.
+pub fn Channels.play_level_track(mut c: Channels, w: wad.Wad, map: str) fails { LumpError } {
+    c.track_paused = false
+    let .Some(name) = track_of(map) else { fail .NoTrack }
+    c.play_track(w, name, true)?
+}
+
+/// Plays the track with a number of the music cheat, over and over. Returns whether there can be such a track. The
+/// list is that of DOOM II in every game, so a WAD file of DOOM lacks most of them.
+pub fn Channels.play_numbered_track(mut c: Channels, w: wad.Wad, number: i32) -> bool fails { LumpError } {
+    if number > MAP_TRACKS.len().to_i32() { return false }
+    let name: [u8; 8] = match number {
+        0 => b"D_INTROA"
+        -1 => b"D_VICTOR"
+        -2 => b"D_BUNNY\0"
+        -3 => intro(w)
+        -4 => b"D_INTER\0"
+        _ if number > 0 => MAP_TRACKS[number.to_u64() - 1]
+        _ => {
+            // From `D_E3M9` down to `D_E1M1`.
+            let level = number + 31
+            if level < 0 { fail .NoTrack }
+            ['D', '_', 'E', '1' + (level / 9).to_u8(), 'M', '1' + (level % 9).to_u8(), 0, 0]
+        }
+    }
+    c.play_track(w, name, true)?
+    true
+}
+
+/// The track of DOOM's title picture.
+pub fn intro(w: wad.Wad) -> [u8; 8] { if w.find(b"D_INTROA").is_some() { b"D_INTROA" } else { b"D_INTRO\0" } }
+
+/// Makes the music one step louder or softer, up to the ends.
+pub fn Channels.change_track_volume(mut c: Channels, louder: bool) {
+    let setting = math.slide(c.track_setting, louder, 15)
+    if setting == c.track_setting { return }
+    c.track_setting = setting
+    // Of a larger number only this part counts, see `full_volume`.
+    c.changes.push(.Track(.Volume { setting: setting.wrapping_mul(8) / 8 }))
+}
+
+/// The game has been paused or goes on.
+pub fn Channels.pause_track(mut c: Channels, paused: bool) {
+    if c.track is .None || c.track_paused == paused { return }
+    c.track_paused = paused
+    c.changes.push(.Track(if paused { .Pause } else { .Resume }))
+}

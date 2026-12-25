@@ -1,0 +1,47 @@
+namespace sdl
+
+priv fn tic_of(pairs: Vec<(i16, i16)>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for (left, right) in pairs {
+        out.push_u16_le(left.to_u16())
+        out.push_u16_le(right.to_u16())
+    }
+    out.into_vec()
+}
+
+test "a queue that is a tic too long gets back to its length within two seconds, and a short one too" {
+    let tic = tic_of(Vec.filled(1260, (0i16, 0i16)))
+    // Two tics wait where one should. The device takes one while the next is made.
+    let waiting = 2 * tic.len()
+    for _ in 0..70 { waiting = waiting + fitting(waiting, tic).len() - tic.len() }
+    assert waiting < tic.len() * 3 / 2
+    waiting = 0
+    for _ in 0..35 { waiting = waiting + fitting(waiting, tic).len() - tic.len() }
+    assert waiting >= tic.len() / 2
+    // Nothing is lost or added in between.
+    assert fitting(tic.len() * 3 / 2 - 4, tic) == tic
+    assert fitting(tic.len() / 2, tic) == tic
+}
+
+test "a long queue loses the pairs that differ least from those before them, and a short one repeats them" {
+    // Steps of 100 on the right, but for one of 3 in each group. On the left another one is the smallest.
+    let pairs: Vec<(i16, i16)> = []
+    let fewer: Vec<(i16, i16)> = []
+    let more: Vec<(i16, i16)> = []
+    for at in 0i32..1260 {
+        let flat = at % 60 == 17
+        let left = (at % 60 / 40).to_i16()
+        let right = (at % 60 * 100 - if flat { 97 } else { 0 }).to_i16()
+        pairs.push((left, right))
+        more.push((left, right))
+        if flat { more.push((left, right)) } else { fewer.push((left, right)) }
+    }
+    assert fitting(3 * 5040, tic_of(pairs)) == tic_of(fewer)
+    assert fitting(0, tic_of(pairs)) == tic_of(more)
+}
+
+test "nothing goes into the queue while four tics wait" {
+    let tic = tic_of(Vec.filled(1260, (1i16, 1i16)))
+    assert fitting(4 * 5040, tic) == []
+    assert fitting(4 * 5040 - 1, tic) != []
+}

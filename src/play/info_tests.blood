@@ -1,0 +1,11 @@
+namespace play
+
+// A weapon's states for coming up and going down print alike, so `build/tools compare states` cannot
+// tell them apart. Only their actions do.
+test "each weapon comes up, goes down and gets ready in the right state" {
+    for weapon in WEAPONS {
+        assert STATES[weapon.up.index()].action == .Weapon(.Raise)
+        assert STATES[weapon.down.index()].action == .Weapon(.Lower)
+        assert STATES[weapon.ready.index()].action == .Weapon(.WeaponReady)
+    }
+}

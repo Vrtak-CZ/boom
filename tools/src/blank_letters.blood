@@ -1,0 +1,29 @@
+namespace blank_letters
+
+pub const HELP: str = """
+Writes an IWAD again with letters of which nothing shows. They keep their sizes, so only the wording of
+texts disappears.
+
+    build/tools blank-letters doom1.wad >FILE
+"""
+
+pub fn make(move data: Vec<u8>) -> Vec<u8> fails { tools.Error } {
+    for entry in wad.open(data)? {
+        if std.bytes.starts_with(entry.name, b"STCFN") {
+            let start = entry.start.to_i64()
+            let width = std.bytes.load_u16_le(wad.part(data, start, 2)?, 0).to_u32()
+            // All columns share one without pixels, right after the table of columns.
+            let empty = 8 + 4 * width
+            let _ = wad.part(data, start, empty.to_i64() + 1)?
+            let at = start.to_u64()
+            for column in 0..width.to_u64() { data.put_u32_le(at + 8 + 4 * column, empty) }
+            data[at + empty.to_u64()] = 255
+        }
+    }
+    data
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { tools.Error } {
+    if args.len() != 1 { fail tools.usage(HELP) }
+    files.print(make(files.read(args[0])?)?)?
+}

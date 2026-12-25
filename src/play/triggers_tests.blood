@@ -1,0 +1,156 @@
+namespace play
+
+// What build/tools scenarios cannot reach before monsters walk, players shoot and objects die.
+
+/// A new game whose first line has a special, tag 0 like the room, and a switch. Something stands in it
+/// besides the player.
+priv fn new_line_game(special: i32, other: u16) -> Game fails { Error } {
+    let g = new_game([thing(1), thing(other)])?
+    // The room's wall has texture 1, and 0 would also stand for no texture.
+    g.switches = [TextureId { index: 1 }, TextureId { index: 2 }]
+    g.level.lines[0].special = special
+    g.sounds.clear()
+    g
+}
+
+priv const FIRST_LINE: LineId = LineId { index: 0 }
+priv const PLAYER_BODY: MobjId = MobjId { index: 0 }
+priv const OTHER_BODY: MobjId = MobjId { index: 1 }
+
+/// Whether the switch on the first line is on.
+priv fn is_on(g: Game) -> bool { g.level.sides[g.level.lines[0].front.index.to_u64()].middle.index == 2 }
+
+test "every shot at an opening line flips its switch, even if the door is busy" {
+    let g = new_line_game(46, 3004)?
+    shoot_line(mut g, OTHER_BODY, FIRST_LINE)
+    assert g.doors.len() == 1 && g.doors[0].kind == .Open && is_on(g)
+    // The door comes first. The first switch has no place.
+    assert g.sounds.len() == 2
+    assert g.sounds[1] == .Start { sound: .Swtchn, source: .None, path: .None }
+    shoot_line(mut g, PLAYER_BODY, FIRST_LINE)
+    assert g.doors.len() == 1 && !is_on(g) && g.level.lines[0].special == 46
+    // Only the first shot waits, and the switch goes back to what it was then.
+    hold(mut g, 0, 34)
+    assert g.level.waiting[0] is .Some(_) && g.level.waiting[1] is .None
+    hold(mut g, 0, 1)
+    assert g.level.waiting[0] is .None && !is_on(g)
+}
+
+test "only players trigger the other lines that react to shots" {
+    let g = new_line_game(24, 3004)?
+    shoot_line(mut g, OTHER_BODY, FIRST_LINE)
+    assert g.floors.is_empty() && g.level.lines[0].special == 24
+    shoot_line(mut g, PLAYER_BODY, FIRST_LINE)
+    assert g.floors.len() == 1 && g.floors[0].goal == 128 * UNIT && g.level.lines[0].special == 0 && is_on(g)
+
+    g = new_line_game(47, 3004)?
+    shoot_line(mut g, OTHER_BODY, FIRST_LINE)
+    assert g.lifts.is_empty() && g.level.lines[0].special == 47
+    shoot_line(mut g, PLAYER_BODY, FIRST_LINE)
+    assert g.lifts.len() == 1 && g.lifts[0].kind == .RaiseNext && g.level.lines[0].special == 0 && is_on(g)
+}
+
+/// What is left of a special that something crosses, and the doors that it started.
+priv fn crossed_by(special: i32, other: u16, kind: Kind) -> (i32, u64) fails { Error } {
+    let g = new_line_game(special, other)?
+    g.mobjs[1].kind = kind
+    cross_line(mut g, OTHER_BODY, FIRST_LINE, false)
+    (g.level.lines[0].special, g.doors.len())
+}
+
+test "monsters and barrels cross few lines, and missiles none" {
+    assert crossed_by(4, 3004, .Possessed)? == (0, 1)
+    assert crossed_by(4, 2035, .Barrel)? == (0, 1)
+    for missile in [Kind.Rocket, .Plasma, .Bfg, .Troopshot, .Headshot, .Bruisershot] {
+        assert crossed_by(4, 3004, missile)? == (4, 0)
+    }
+    assert crossed_by(2, 3004, .Possessed)? == (2, 0)
+    assert crossed_by(90, 3004, .Possessed)? == (90, 0)
+}
+
+test "monsters open plain doors that are not secret, and never close them" {
+    let g = new_line_game(1, 3004)?
+    g.level.lines[0].back_sector = .Some(SectorId { index: 0 })
+    g.level.lines[0].flags = SECRET_LINE
+    use_line(mut g, OTHER_BODY, FIRST_LINE)
+    assert g.doors.is_empty()
+    g.level.lines[0].flags = 0
+    use_line(mut g, OTHER_BODY, FIRST_LINE)
+    assert g.doors.len() == 1 && g.doors[0].motion == .Up
+    use_line(mut g, OTHER_BODY, FIRST_LINE)
+    assert g.doors[0].motion == .Up
+    use_line(mut g, PLAYER_BODY, FIRST_LINE)
+    assert g.doors[0].motion == .Down
+    use_line(mut g, OTHER_BODY, FIRST_LINE)
+    assert g.doors[0].motion == .Up && g.doors.len() == 1
+    g.level.lines[0].special = 31
+    use_line(mut g, OTHER_BODY, FIRST_LINE)
+    assert g.doors.len() == 1 && g.level.lines[0].special == 31
+}
+
+test "monsters turn a moving floor's special only back" {
+    let g = new_line_game(1, 3004)?
+    g.level.lines[0].back_sector = .Some(SectorId { index: 0 })
+    let change = Option.Some(Surface { flat: g.level.sectors[0].floor_flat, special: 9 })
+    add_floor(mut g, Floor { sector: SectorId { index: 0 }, up: true, speed: UNIT, goal: 8 * UNIT, surface: change })
+    let specials: Vec<i32> = []
+    for user in [OTHER_BODY, PLAYER_BODY, OTHER_BODY, OTHER_BODY] {
+        use_line(mut g, user, FIRST_LINE)
+        if g.floors[0].surface is .Some(surface) { specials.push(surface.special) }
+    }
+    assert specials == [9, -1, 1, 1] && g.doors.is_empty() && g.sounds.is_empty()
+}
+
+test "a ceiling crushes corpses and dropped items, but stops at a barrel" {
+    let g = new_game([thing(1), thing(2035), thing(2007), thing(3004)])?
+    // Only the barrel is in the way, and nobody picks up the clip.
+    g.mobjs[0].flags.shootable = false
+    g.mobjs[0].flags.pickup = false
+    g.mobjs[2].flags.dropped = true
+    // The corpse alone is solid, so nothing blocks its own place.
+    g.mobjs[3].health = 0
+    for i in 0u64..4 { g.mobjs[i].flags.solid = i == 3 }
+    let room = SectorId { index: 0 }
+    assert move_ceiling(mut g, room, false, 126 << 16, 0, .Never) == .Blocked
+    assert g.level.sectors[0].ceiling == 128 << 16
+    assert g.mobjs[2].removed
+    assert g.mobjs[3].state == .Some(.Gibs) && g.mobjs[3].height == 0 && g.mobjs[3].radius == 0
+    assert !g.mobjs[3].flags.solid
+    g.mobjs[1].flags.shootable = false
+    assert move_ceiling(mut g, room, false, 126 << 16, 0, .Never) == .Moved
+    assert g.level.sectors[0].ceiling == 2 << 16
+}
+
+test "monsters turn a lift's wait and a ceiling's speed only back" {
+    let room = SectorId { index: 0 }
+    for special in [87i32, 73] {
+        let g = new_line_game(special, 3004)?
+        cross_line(mut g, PLAYER_BODY, FIRST_LINE, false)
+        g.level.lines[0].special = 1
+        g.level.lines[0].back_sector = .Some(room)
+        let values: Vec<i32> = []
+        for user in [OTHER_BODY, PLAYER_BODY, OTHER_BODY, OTHER_BODY] {
+            use_line(mut g, user, FIRST_LINE)
+            values.push(if special == 87 { g.lifts[0].wait } else { g.ceilings[0].speed })
+        }
+        assert values == [if special == 87 { 105 } else { 65536 }, -1, 1, 1] && g.doors.is_empty()
+    }
+}
+
+/// Whether the second of two barrels, for which the first one is in the way, arrives, and that one's health then.
+priv fn arrives_on_barrel(map: str, missile: bool) -> (bool, i32) fails { Error } {
+    let g = new_game([thing(1), thing(2035), thing(2035), thing(14)])?
+    // The player stands elsewhere.
+    g.mobjs[0].flags.shootable = false
+    g.level.name = map.clone()
+    g.mobjs[2].flags.missile = missile
+    g.mobjs[2].angle = 1
+    teleport(mut g, MobjId { index: 2 }, 0)
+    (g.mobjs[2].angle != 1, g.mobjs[1].health)
+}
+
+test "only on the last map of DOOM II something else than a player kills what is in its way" {
+    assert arrives_on_barrel("MAP29", false)? == (false, 20)
+    assert arrives_on_barrel("MAP30", false)? == (true, -9980)
+    assert arrives_on_barrel("MAP30", true)? == (false, 20)
+}

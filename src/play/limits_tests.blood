@@ -1,0 +1,91 @@
+namespace play
+
+// The rules are those of "More than 128 hits in one trace" in docs/behaviour/limits.md. These are the cases in which
+// the reference hangs, crashes or uses a place in memory, so nothing can be compared.
+
+/// Looks for walls along a trace through this many lines, all in the north of the room. Returns how many it finds.
+priv fn trace_through(mut g: Game, count: u64) -> u64 {
+    let middle = LineId { index: 1 }
+    g.level.blockmap.blocks[0].clear()
+    for _ in 0..count {
+        let id = LineId { index: g.level.lines.len().to_u32() }
+        g.level.lines.push(Line { special: 0, ..g.level.lines[middle.index.to_u64()] })
+        g.level.blockmap.blocks[0].push(id)
+    }
+    trace_hits(mut g, Vector { x: 32 * UNIT, y: 32 * UNIT, dx: 0, dy: 64 * UNIT }, false).len()
+}
+
+test "a trace with more than 189 hits stops the game" {
+    let g = new_game([thing(1)])?
+    assert trace_through(mut g, 189) == 189 && g.refused == ""
+    // Nothing acts on any of them, which could stop the game for another reason.
+    assert trace_through(mut g, 190) == 0
+    assert g.refused == "a shot or a move has more than 189 lines and objects in its way"
+}
+
+test "a start that a trace has overwritten stops the game when a player needs it" {
+    for (hits, damaged) in [(143u64, 0u64), (144, 1), (147, 4)] {
+        let g = new_game([thing(1), thing(2), thing(3), thing(4)])?
+        assert trace_through(mut g, hits) == hits
+        for player in 0u64..4 {
+            g.refused = ""
+            let _ = player_start(mut g, player)
+            assert (g.refused != "") == (player < damaged)
+        }
+    }
+}
+
+test "a line without a second side stops a shot after 131 hits" {
+    let g = new_game([thing(1)])?
+    let line = LineId { index: 0 }
+    assert trace_through(mut g, 130) == 130
+    let _ = window(mut g, line, 0, UNIT)
+    assert g.refused == ""
+    assert trace_through(mut g, 131) == 131
+    let _ = window(mut g, line, 0, UNIT)
+    assert g.refused == "a shot reaches a line without a second side after a trace with more than 130 hits"
+}
+
+/// Two barrels in a map of two columns, of which a trace leaves one. The second one stands first in the list of
+/// the block in the east.
+priv fn narrowed() -> Game fails { Error } {
+    let g = new_game([thing(1)])?
+    g.level.blockmap = Blockmap { width: 2, height: 2, blocks: [[], [], [], []], mobjs: [.None, .None, .None, .None] }
+    spawn_mobj(mut g, 160 * UNIT, 32 * UNIT, .Barrel)
+    spawn_mobj(mut g, 200 * UNIT, 32 * UNIT, .Barrel)
+    g.level.blockmap.width = 1
+    g
+}
+
+test "an object that becomes its own successor stops the game" {
+    let g = narrowed()?
+    let barrel = MobjId { index: 2 }
+    unlink(mut g, barrel)
+    assert g.level.blockmap.mobjs[1] == .Some(barrel)
+    // The second row of the only column has the list of the block in the east now.
+    g.mobjs[2].x = 32 * UNIT
+    g.mobjs[2].y = 160 * UNIT
+    link(mut g, barrel)
+    assert g.mobjs[2].block_next == .Some(barrel)
+    let _ = test_place(mut g, BODY, 32 * UNIT, 240 * UNIT)
+    assert g.refused == "a trace has changed the map's blocks, and an object is in one of them twice"
+}
+
+test "a crusher over an object that follows itself stops the game, although it adds blood" {
+    let g = new_game([thing(1)])?
+    g.level.time = 4
+    g.players[0].god = true
+    g.mobjs[0].block_next = .Some(BODY)
+    let room = SectorId { index: 0 }
+    let _ = move_ceiling(mut g, room, false, 100 * UNIT, 0, .Through)
+    assert g.refused == "a trace has changed the map's blocks, and an object is in one of them twice"
+}
+
+test "a block that the map never had stops the game" {
+    let g = narrowed()?
+    g.level.blockmap.height = 5
+    let _ = test_place(mut g, BODY, 32 * UNIT, 400 * UNIT)
+    assert g.refused == ""
+    let _ = test_place(mut g, BODY, 32 * UNIT, 560 * UNIT)
+    assert g.refused == "a trace has changed the size of the map, and something is in a block that it never had"
+}

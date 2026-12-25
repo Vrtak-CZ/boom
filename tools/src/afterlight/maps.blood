@@ -1,0 +1,322 @@
+// One convex subsector per 128-unit tile. North is up, player starts facing east.
+namespace afterlight
+
+// . deck, + raised, ~ coolant, : open sky, D hatch, B blue hatch, k key.
+// X exit on the east wall, ? secret exit. Lowercase letters place things.
+pub const LEVELS: [(str, str); 9] = [
+    ("Landfall", """
+        ###h#####..
+        #.::G##..a.
+        @.s:g.D..tX
+        #.:::##..c.
+        ###a#####..
+        """),
+    ("Spillway", """
+        #.++g.#ht.X
+        #.##.G###.#
+        @.s.~~t.::#
+        #.##~~##::#
+        #w..g.##a.#
+        """),
+    ("Blue shift", """
+        #k.g##.a.?
+        #.####.###
+        #t..##g##h
+        @.s::..B.tX
+        #..::cG##.
+        ###a###
+        """),
+    ("Switchyard", """
+        ##a.T###..X
+        ##.#g###t##
+        #::#:###.##
+        @.m:t..D..#
+        #::#:###.##
+        ##.#g###r##
+        ##h..###c.#
+        """),
+    ("Rising tide", """
+        ###k.h##a..
+        ###t#.##.#X
+        #.::#g##t##
+        #.~~#G##.##
+        @s..r..B..#
+        #.~~#.##.##
+        #.::#c##r.#
+        """),
+    ("Dry dock", """
+        #a+Gt..#h##
+        #.####.#.##
+        #.g:..r..c#
+        @.m:#~~##.#
+        #..:#~~##D#
+        #g##..t##.#
+        #h##c..r..X
+        """),
+    ("Undertow", """
+        #.g.T####k#
+        #.##.###+t#
+        #.##t.##+.#
+        @.m..::r..#
+        #.##c::##.#
+        #h##.##ag.#
+        ####B######
+        ##a..r..t.X
+        """),
+    ("Last light", """
+        ###l::c::R##
+        ##.:##:##:.#
+        #.:t##:##t:#
+        @.m.a.:b:..X
+        #.:T##:##T:#
+        ##.:##:##:.#
+        ###R::h::l##
+        """),
+    ("Night ferry", """
+        ###h:::a###
+        ##G:###:G##
+        #.r:###:r.#
+        @.m:#c#:..X
+        #.::#t#::.#
+        ##.:...:.##
+        ###l:::R###
+        """),
+]
+
+/// The number of the thing that a letter places, or 0.
+priv fn thing(tile: u8) -> i64 {
+    match tile {
+        'g' | 'G' => 3004
+        't' | 'T' => 3001
+        'r' => 3002
+        'b' => 3003
+        's' => 2001
+        'm' => 2002
+        'h' => 2012
+        'a' => 2018
+        'c' => 2048
+        'k' => 5
+        'w' => 2005
+        'l' => 2003
+        'R' => 2046
+        _ => 0
+    }
+}
+
+@derive(Copy)
+priv struct Cell {
+    priv x: i64
+    priv y: i64
+    priv tile: u8
+    priv index: i64
+}
+
+priv fn cells(layout: str) -> Vec<Cell> {
+    let rows = layout.trim().lines()
+    let result: Vec<Cell> = []
+    for y in 0..rows.len() {
+        let row = std.bytes.of_str(rows[rows.len() - 1 - y].trim())
+        for x in 0..row.len() {
+            if row[x] != '#' { result.push(Cell { x: x.to_i64(), y: y.to_i64(), tile: row[x], index: result.len().to_i64() }) }
+        }
+    }
+    result
+}
+
+/// Appends numbers of 16 bits.
+priv fn put(mut out: std.bytes.Bytes, numbers: [i64]) {
+    for number in numbers { out.push_u16_le(number.to_u16()) }
+}
+
+/// The top, bottom, left and right of some cells.
+priv fn bounds(cells: [Cell]) -> [i64; 4] {
+    let result = [cells[0].y, cells[0].y, cells[0].x, cells[0].x]
+    for cell in cells {
+        result[0] = std.num.max(result[0], cell.y)
+        result[1] = std.num.min(result[1], cell.y)
+        result[2] = std.num.min(result[2], cell.x)
+        result[3] = std.num.max(result[3], cell.x)
+    }
+    [128 * result[0] + 128, 128 * result[1], 128 * result[2], 128 * result[3] + 128]
+}
+
+/// Stores children before parents. Right of a vertical partition is east. The answer is the number of the
+/// node or subsector.
+priv fn split(cells: [Cell], mut nodes: std.bytes.Bytes) -> i64 {
+    if cells.len() == 1 { return 0x8000 | cells[0].index }
+    let box = bounds(cells)
+    let vertical = box[3] - box[2] >= box[0] - box[1]
+    let places: Vec<i64> = []
+    for cell in cells {
+        let place = if vertical { cell.x } else { cell.y }
+        if !places.contains(place) { places.push(place) }
+    }
+    places.sort()
+    let cut = places[places.len() / 2]
+    let low = [cell for cell in cells if (if vertical { cell.x } else { cell.y }) < cut]
+    let high = [cell for cell in cells if (if vertical { cell.x } else { cell.y }) >= cut]
+    let (front, back) = if vertical { (high, low) } else { (low, high) }
+    let first = split(front, mut nodes)
+    let second = split(back, mut nodes)
+    put(mut nodes, if vertical { [cut * 128, 0, 0, 128] } else { [0, cut * 128, 128, 0] })
+    put(mut nodes, bounds(front))
+    put(mut nodes, bounds(back))
+    put(mut nodes, [first, second])
+    nodes.len().to_i64() / 28 - 1
+}
+
+priv fn blockmap(cells: [Cell], lines: [Edge]) -> std.bytes.Bytes {
+    let box = bounds(cells)
+    let width = box[3] / 128 + 2
+    let height = box[0] / 128 + 2
+    let blocks: Vec<Vec<i64>> = [[] for _ in 0..width * height]
+    for i in 0..lines.len() {
+        let (a, b) = (lines[i].start, lines[i].end)
+        // Include both sides of each grid edge and both endpoints.
+        for x in std.num.min(a.0, b.0)..std.num.max(a.0, b.0) + 2 {
+            for y in std.num.min(a.1, b.1)..std.num.max(a.1, b.1) + 2 { blocks[(y * width + x).to_u64()].push(i.to_i64()) }
+        }
+    }
+    let result = std.bytes.Bytes.new()
+    put(mut result, [-128, -128, width, height])
+    let at = 4 + blocks.len().to_i64()
+    for block in blocks {
+        put(mut result, [at])
+        at += block.len().to_i64() + 2
+    }
+    for block in blocks {
+        put(mut result, [0])
+        put(mut result, block)
+        put(mut result, [-1])
+    }
+    result
+}
+
+/// A side of a tile, from corner to corner.
+@derive(Copy, Eq)
+priv struct Edge {
+    priv start: (i64, i64)
+    priv end: (i64, i64)
+}
+
+priv fn find(edges: [Edge], start: (i64, i64), end: (i64, i64)) -> Option<u64> {
+    for i in 0..edges.len() { if edges[i].start == start && edges[i].end == end { return .Some(i) } }
+    .None
+}
+
+/// Appends a side and answers with its number.
+priv fn side(mut sides: std.bytes.Bytes, sector: i64, upper: str, lower: str, middle: str) -> i64 {
+    put(mut sides, [0, 0])
+    sides.push_bytes(wad.name(upper))
+    sides.push_bytes(wad.name(lower))
+    sides.push_bytes(wad.name(middle))
+    put(mut sides, [sector])
+    sides.len().to_i64() / 30 - 1
+}
+
+/// Adds the lumps of a map after the one with its name. Maps count from 1.
+pub fn add_map(mut out: wad.Writer, number: i64, layout: str) {
+    let cells = cells(layout)
+    let vertices: Vec<(i64, i64)> = []
+    let edges: Vec<Edge> = []
+    let (sectors, sides, lines) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let (segs, things, nodes) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for cell in cells {
+        let (x, y, tile) = (cell.x, cell.y, cell.tile)
+        let cx = 128 * x + 64
+        let cy = 128 * y + 64
+        if tile == '@' {
+            for (dx, dy, kind) in [(0i64, 0i64, 1i64), (-40, 0, 2), (0, 40, 3), (0, -40, 4)] {
+                put(mut things, [cx + dx, cy + dy, 0, kind, 7])
+                put(mut things, [cx + dx, cy + dy, 0, 11, 7])
+            }
+        }
+        if thing(tile) != 0 {
+            // Extra sentries on hard, crawlers from medium up.
+            let skills: i64 = if tile is 'G' | 'T' { 4 } else if tile == 'r' { 6 } else { 7 }
+            put(mut things, [cx, cy + if tile is 's' | 'm' { 26 } else { 0 }, 180, thing(tile), skills])
+        }
+        if tile == 's' { put(mut things, [cx + 36, cy - 26, 0, 2049, 7]) }
+        let sky = tile is ':' | '~'
+        let door = tile is 'D' | 'B'
+        let lamp = tile is '@' | 'X' | '?' || (x + y + number) % 5 == 0
+        put(mut sectors, [if tile == '~' { -12 } else if tile == '+' { 16 } else { 0 }, if door { 0 } else if sky { 192 } else { 128 }])
+        sectors.push_bytes(wad.name(if tile == '~' { "NUKAGE1" } else if door || tile == '+' { "GRID" } else { "DECK" }))
+        sectors.push_bytes(wad.name(if sky { "F_SKY1" } else if lamp { "LAMP" } else { "ROOF" }))
+        let light = if sky { 224 } else if lamp { 208 } else if door { 144 } else { 176 - 16 * ((number - 1) % 3) }
+        put(mut sectors, [light, if tile == '~' { 7 } else if tile == '?' { 9 } else { 0 }, 0])
+
+        let corners = [(x, y + 1), (x + 1, y + 1), (x + 1, y), (x, y)]
+        let beside = [(x, y + 1), (x + 1, y), (x, y - 1), (x - 1, y)]
+        for i in 0..4 {
+            let a = corners[i]
+            let b = corners[(i + 1) % 4]
+            for point in [a, b] { if !vertices.contains(point) { vertices.push(point) } }
+            let other = neighbour(cells, beside[i])
+            // A door must be on the back of its trigger. Every other shared
+            // edge faces the first cell visited, with one seg per side.
+            let behind = door && other is .Some(_)
+            let reverse = behind || find(edges, b, a) is .Some(_)
+            let (start, end) = if reverse { (b, a) } else { (a, b) }
+            let line = find(edges, start, end) ?? edges.len()
+            if line == edges.len() {
+                edges.push(Edge { start, end })
+                let special: i64 = 0
+                let front: i64 = 0
+                let back: i64 = -1
+                if other is .Some(q) {
+                    let (near, far) = if behind { (q, cell) } else { (cell, q) }
+                    let upper = "HULL"
+                    if far.tile == 'B' {
+                        upper = "LOCK"
+                        special = 26
+                    } else if far.tile == 'D' {
+                        upper = "HATCH"
+                        special = 1
+                    }
+                    front = side(mut sides, near.index, upper, "BAND", "-")
+                    back = side(mut sides, far.index, "HULL", "BAND", "-")
+                } else {
+                    let walls = ["HULL", "VENT", "BAND", "RUST", "POWER"]
+                    let wall = walls[((x + 3 * y + i.to_i64() + number) % 5).to_u64()].clone()
+                    if i == 1 && tile is 'X' | '?' {
+                        wall = if tile == 'X' { "SW1EXIT" } else { "SW1COMP" }
+                        special = if tile == 'X' { 11 } else { 51 }
+                    }
+                    front = side(mut sides, cell.index, "-", "-", wall)
+                }
+                let flags: i64 = if back == -1 { 1 } else { 4 }
+                put(mut lines, [vertex(vertices, start), vertex(vertices, end), flags, special, 0, front, back])
+            }
+            let angle = (4 - i.to_i64()) % 4 * 16384
+            put(mut segs, [vertex(vertices, a), vertex(vertices, b), angle, line.to_i64(), if reverse { 1 } else { 0 }, 0])
+        }
+    }
+    let _ = split(cells, mut nodes)
+    let places = std.bytes.Bytes.new()
+    for (x, y) in vertices { put(mut places, [x * 128, y * 128]) }
+    let subsectors = std.bytes.Bytes.new()
+    for cell in cells { put(mut subsectors, [4, cell.index * 4]) }
+    let reject: Vec<u8> = [0u8 for _ in 0..(cells.len() * cells.len() + 7) / 8]
+    out.add("THINGS", things)
+    out.add("LINEDEFS", lines)
+    out.add("SIDEDEFS", sides)
+    out.add("VERTEXES", places)
+    out.add("SEGS", segs)
+    out.add("SSECTORS", subsectors)
+    out.add("NODES", nodes)
+    out.add("SECTORS", sectors)
+    out.add("REJECT", reject)
+    out.add("BLOCKMAP", blockmap(cells, edges))
+}
+
+priv fn vertex(vertices: [(i64, i64)], point: (i64, i64)) -> i64 {
+    let i: i64 = 0
+    while vertices[i.to_u64()] != point { i += 1 }
+    i
+}
+
+priv fn neighbour(cells: [Cell], at: (i64, i64)) -> Option<Cell> {
+    for cell in cells { if cell.x == at.0 && cell.y == at.1 { return .Some(cell) } }
+    .None
+}

@@ -1,0 +1,548 @@
+namespace draw
+
+// docs/behaviour/drawing-walls.md describes all of this.
+
+priv const ANGLE_180: u32 = 0x80000000
+
+/// Pieces in a picture. v1.9 leaves out all further ones.
+priv const MOST_PIECES: u64 = 256
+/// Column numbers that v1.9 has room for in a picture.
+priv const MOST_COLUMNS: u64 = 20480
+/// The highest count of covered stretches, see `cover`, with which v1.9 goes on after a subsector.
+priv const MOST_STRETCHES: u64 = 32
+
+/// Flags of a line that change where its textures start.
+priv const UPPER_FROM_TOP: i32 = 8
+priv const LOWER_FROM_BOTTOM: i32 = 16
+
+/// A part of a seg in an unbroken range of columns, drawn at once.
+pub struct Piece {
+    pub seg: u32
+    pub first: u64
+    pub last: u64
+    /// From the eye to the wall's line, square to it.
+    pub distance: i32
+    /// At the first column, then the change per column. That is 0 if there is only one.
+    pub scale: i32
+    pub step: i32
+    /// Worked out for the last column, which the steps need not reach.
+    pub last_scale: i32
+    /// Where the wall's nearest point to the eye lies in the texture.
+    pub offset: i32
+    /// 0 to 15.
+    pub light: i32
+    /// Whether rows above or below belong to a ceiling or floor.
+    pub ceiling: bool
+    pub floor: bool
+    pub top: Edge
+    pub bottom: Edge
+    /// The lower edge of the upper part, and the upper edge of the lower part.
+    pub high: Edge
+    pub low: Edge
+    pub upper: Option<Part>
+    pub middle: Option<Part>
+    pub lower: Option<Part>
+    /// A see-through wall, which is drawn with the objects, and its light, 0 to 15.
+    pub through: Option<Part>
+    pub through_light: i32
+    /// It hides the lower rows of objects that reach below the first height, and the upper rows of those
+    /// that reach above the second.
+    pub hides_below: Option<i32>
+    pub hides_above: Option<i32>
+    /// Where its columns start in `Renderer.spans`, `Renderer.through_columns` and `Renderer.limits`.
+    pub first_span: u64
+    pub first_through: u64
+    pub first_limit: u64
+}
+
+/// A line on the screen, in 1/4096 rows: at a piece's first column, then the change per column.
+@derive(Copy)
+pub struct Edge {
+    pub at: i32
+    pub step: i32
+}
+
+/// A texture, as the side holds it, and its row at the height of the eye.
+@derive(Copy)
+pub struct Part {
+    pub texture: play.TextureId
+    pub place: i32
+}
+
+@derive(Copy, Eq)
+pub enum Tier { Upper, Middle, Lower }
+
+/// A column of pixels of a wall.
+@derive(Copy)
+pub struct Span {
+    pub tier: Tier
+    pub x: u64
+    /// The first and last row.
+    pub top: i32
+    pub bottom: i32
+    /// The one shown now.
+    pub texture: play.TextureId
+    pub column: u64
+    /// The texture's row at the height of the eye, and the rows for each row of the screen.
+    pub place: i32
+    pub step: u32
+    /// In `COLORMAP`.
+    pub table: u8
+}
+
+/// What drawing a wall needs to know about the sector on one side.
+@derive(Copy)
+priv struct Space {
+    priv floor: i32
+    priv ceiling: i32
+    priv floor_flat: play.FlatId
+    priv ceiling_flat: play.FlatId
+    priv light: i32
+}
+
+/// A seg that faces the eye.
+@derive(Copy)
+priv struct Wall {
+    priv seg: u32
+    /// The direction of its first end.
+    priv angle: u32
+    priv front: Space
+    priv back: Option<Space>
+    /// Hides everything behind it.
+    priv solid: bool
+}
+
+/// Draws the walls, from the nearest to the farthest.
+pub fn draw_walls(mut r: Renderer, g: play.Game, art: Art, eye: Eye) fails { ViewError } {
+    r.pieces.clear()
+    r.spans.clear()
+    r.through_columns.clear()
+    r.limits.clear()
+    r.stored = 0
+    r.sprites.clear()
+    for sector in mut r.reached { sector = false }
+    r.stretches = 2
+    r.areas.clear()
+    r.rows.clear()
+    for x in 0..r.view.columns {
+        r.covered[x] = false
+        r.above[x] = -1
+        r.below[x] = r.view.height.to_i16()
+    }
+    let count = g.level.nodes.len().to_u32()
+    walk(mut r, g, art, eye, if count == 0 { .Subsector(0) } else { .Node(count - 1) })?
+    if r.stored > MOST_COLUMNS { fail .TooManyColumns }
+    let end = (HEIGHT - r.view.top).to_i32()
+    for span in r.spans {
+        if span.top < 0 || span.bottom >= end { fail .OutsideScreen }
+        paint(mut r.screen, r.view, art, span)
+    }
+}
+
+/// Goes through a part of the level, the side of each node on which the eye is first.
+priv fn walk(mut r: Renderer, g: play.Game, art: Art, eye: Eye, part: play.Child) fails { ViewError } {
+    let l: view play.Level = g.level
+    match part {
+        .Node(index) => {
+            let node: view play.Node = l.nodes[index.to_u64()]
+            let near: u64 = if play.is_left(node, eye.x, eye.y) { 1 } else { 0 }
+            walk(mut r, g, art, eye, node.children[near])?
+            if is_open(r, eye, node.bounds[1 - near]) { walk(mut r, g, art, eye, node.children[1 - near])? }
+        }
+        .Subsector(index) => {
+            let s: view play.Subsector = l.subsectors[index.to_u64()]
+            // The sector of the first seg counts for all of them.
+            let front = space(l.sectors[s.sector.index.to_u64()])
+            r.floor_area = .None
+            r.ceiling_area = .None
+            if front.floor < eye.z {
+                r.floor_area = .Some(find_area(mut r, art, front.floor, front.floor_flat, front.light)?)
+            }
+            if front.ceiling > eye.z || front.ceiling_flat == art.sky_floor {
+                r.ceiling_area = .Some(find_area(mut r, art, front.ceiling, front.ceiling_flat, front.light)?)
+            }
+            collect_sprites(mut r, g, art, eye, s.sector)?
+            for seg in s.first..s.first + s.count { draw_seg(mut r, l, art, eye, front, seg)? }
+            if r.stretches > MOST_STRETCHES { fail .TooManyStretches }
+        }
+    }
+}
+
+/// Whether something in a box could still be seen.
+@overflow(wrap)
+priv fn is_open(r: Renderer, eye: Eye, box: play.Bounds) -> bool {
+    let is_above = eye.y >= box.top
+    let is_below = !is_above && eye.y <= box.bottom
+    let is_left = eye.x <= box.left
+    let is_right = !is_left && eye.x >= box.right
+    if !is_above && !is_below && !is_left && !is_right { return true }
+    // The two corners that enclose the box, seen from the eye.
+    let x1 = if is_above || !is_below && is_right { box.right } else { box.left }
+    let y1: i32 = if is_right || !is_above && !is_left && is_below { box.bottom } else { box.top }
+    let x2 = if is_below || !is_above && is_right { box.right } else { box.left }
+    let y2: i32 = if is_left || is_below && !is_right { box.bottom } else { box.top }
+    let from = math.angle(eye.x, eye.y, x1, y1)
+    let to = math.angle(eye.x, eye.y, x2, y2)
+    if from - to >= ANGLE_180 { return true }
+    let .Some((first, end)) = columns_between(r.view, eye, from, to) else { return false }
+    for x in first..end {
+        if !r.covered[x] { return true }
+    }
+    false
+}
+
+/// The columns between two directions less than 180 degrees apart, from left to right: the first,
+/// and the one after the last.
+@overflow(wrap)
+priv fn columns_between(v: View, eye: Eye, from: u32, to: u32) -> Option<(u64, u64)> {
+    let edge = v.column_angles[0]
+    let left = from - eye.angle
+    let right = to - eye.angle
+    let outside = left + edge
+    if outside > 2 * edge {
+        if outside - 2 * edge >= from - to { return .None }
+        left = edge
+    }
+    outside = edge - right
+    if outside > 2 * edge {
+        if outside - 2 * edge >= from - to { return .None }
+        right = 0 - edge
+    }
+    let first = v.angle_columns[entry(left + ANGLE_90)]
+    let end = v.angle_columns[entry(right + ANGLE_90)]
+    if first == end { .None } else { .Some((first, end)) }
+}
+
+@overflow(wrap)
+priv fn draw_seg(mut r: Renderer, l: play.Level, art: Art, eye: Eye, front: Space, id: u32) fails { ViewError } {
+    let seg: view play.Seg = l.segs[id.to_u64()]
+    let from: view play.Vertex = l.vertices[seg.from.index.to_u64()]
+    let to: view play.Vertex = l.vertices[seg.to.index.to_u64()]
+    let angle = math.angle(eye.x, eye.y, from.x, from.y)
+    let end_angle = math.angle(eye.x, eye.y, to.x, to.y)
+    if angle - end_angle >= ANGLE_180 { return }
+    let .Some((first, end)) = columns_between(r.view, eye, angle, end_angle) else { return }
+
+    let back: Option<Space> = if seg.back_sector is .Some(sector) {
+        .Some(space(l.sectors[sector.index.to_u64()]))
+    } else if l.lines[seg.line.index.to_u64()].flags & play.TWO_SIDED != 0 {
+        // There is no such sector. This is what one version of DOS has in memory there.
+        let flat = play.FlatId { lump: art.first_floor.to_u32() }
+        .Some(Space { floor: 1675863, ceiling: 7341812, floor_flat: flat, ceiling_flat: flat, light: 0 })
+    } else { .None }
+    let solid = if back is .Some(b) {
+        if b.floor == front.floor && b.ceiling == front.ceiling && b.floor_flat == front.floor_flat
+            && b.ceiling_flat == front.ceiling_flat && b.light == front.light
+            && b.ceiling > front.floor && b.floor < front.ceiling
+            && l.sides[seg.side.index.to_u64()].middle.index == 0 { return }
+        b.ceiling <= front.floor || b.floor >= front.ceiling
+    } else { true }
+
+    let wall = Wall { seg: id, angle, front, back, solid }
+    let x = first
+    while x < end {
+        if r.covered[x] {
+            x += 1
+            continue
+        }
+        let start = x
+        while x < end && !r.covered[x] { x += 1 }
+        if r.pieces.len() < MOST_PIECES { draw_piece(mut r, l, art, eye, wall, start, x - 1)? }
+    }
+    if solid { cover(mut r, first, end) }
+}
+
+/// Covers the columns from `first` to the one before `end`, and counts the unbroken stretches as v1.9
+/// does: the count stays too high by one whenever two or more of them become one.
+priv fn cover(mut r: Renderer, first: u64, end: u64) {
+    // Those that this one overlaps or adjoins. Beyond each edge of the view lies an endless one.
+    let touched: u64 = if first == 0 || r.covered[first - 1] { 1 } else { 0 }
+    for x in first..end {
+        if r.covered[x] && x > 0 && !r.covered[x - 1] { touched += 1 }
+    }
+    let joins_next = end == r.view.columns || r.covered[end]
+    if joins_next && !r.covered[end - 1] { touched += 1 }
+    if touched == 0 { r.stretches += 1 }
+    if touched > 2 { r.stretches -= touched - 2 }
+    for x in first..end { r.covered[x] = true }
+}
+
+priv fn space(s: play.Sector) -> Space {
+    Space {
+        floor: s.floor
+        ceiling: s.ceiling
+        floor_flat: s.floor_flat
+        ceiling_flat: s.ceiling_flat
+        light: s.light
+    }
+}
+
+@overflow(wrap)
+priv fn draw_piece(mut r: Renderer, l: play.Level, art: Art, eye: Eye, wall: Wall, first: u64, last: u64) fails { ViewError } {
+    let seg: view play.Seg = l.segs[wall.seg.to_u64()]
+    let line: view play.Line = l.lines[seg.line.index.to_u64()]
+    let side: view play.Side = l.sides[seg.side.index.to_u64()]
+    let from: view play.Vertex = l.vertices[seg.from.index.to_u64()]
+    let to: view play.Vertex = l.vertices[seg.to.index.to_u64()]
+    r.seen[seg.line.index.to_u64()] = true
+
+    let normal = seg.angle + ANGLE_90
+    let turned = normal - wall.angle
+    let slant = std.num.min(math.magnitude(turned.to_i32()).to_u32(), ANGLE_90)
+    let range = wall_distance(eye.x, eye.y, from.x, from.y)
+    let distance = math.multiply(range, math.SINE[entry(ANGLE_90 - slant)])
+    let along = math.multiply(range, math.SINE[entry(slant)])
+    let offset = (if turned < ANGLE_180 { -along } else { along }) + side.x + seg.offset
+
+    // Measured in DOS, see "A wall seen from its edge" in `docs/behaviour/dos.md`.
+    let on_edge = turned == ANGLE_90 || turned == ANGLE_90.wrapping_neg()
+    let scale = scale_at(r.view, eye, normal, distance, on_edge, first)
+    let last_scale = scale_at(r.view, eye, normal, distance, on_edge, last)
+    let step = if last == first { 0 } else { (last_scale - scale) / (last - first).to_i32() }
+    let middle_row = (r.view.height / 2).to_i32() << 12
+
+    // Edges and textures count heights from the eye.
+    let front: view Space = wall.front
+    let top = front.ceiling - eye.z
+    let bottom = front.floor - eye.z
+    let high = Edge { at: 0, step: 0 }
+    let low = Edge { at: 0, step: 0 }
+    let upper: Option<Part> = .None
+    let middle: Option<Part> = .None
+    let lower: Option<Part> = .None
+    let through: Option<Part> = .None
+    let ceiling = true
+    let floor = true
+    // A one-sided wall hides everything, and a closed opening whole columns.
+    let closed_below = true
+    let closed_above = true
+    let hides_below: Option<i32> = .Some(std.i32.MAX)
+    let hides_above: Option<i32> = .Some(std.i32.MIN)
+    // The sector of this seg counts for a see-through wall, not that of the subsector.
+    let own: view play.Sector = l.sectors[seg.front_sector.index.to_u64()]
+    if wall.back is .Some(back) {
+        // An upper wall between two skies stays open.
+        if front.ceiling_flat == art.sky_floor && back.ceiling_flat == art.sky_floor { top = back.ceiling - eye.z }
+        let back_top = back.ceiling - eye.z
+        let back_bottom = back.floor - eye.z
+        high = edge(middle_row, back_top, scale, step)
+        low = edge(middle_row, back_bottom, scale, step)
+        if back_top < top {
+            let from_top = line.flags & UPPER_FROM_TOP != 0
+            upper = part(side, side.upper, if from_top { top } else { back_top + height(art, side.upper) })
+        }
+        if back_bottom > bottom {
+            lower = part(side, side.lower, if line.flags & LOWER_FROM_BOTTOM != 0 { top } else { back_bottom })
+        }
+        if side.middle.index != 0 {
+            let top = if line.flags & LOWER_FROM_BOTTOM != 0 {
+                std.num.max(own.floor, back.floor) + height(art, shown_wall(l, art, side.middle))
+            } else { std.num.min(own.ceiling, back.ceiling) }
+            through = part(side, side.middle, top - eye.z)
+        }
+        closed_below = back.ceiling <= front.floor
+        closed_above = back.floor >= front.ceiling
+        if !closed_below {
+            if front.floor > back.floor { hides_below = .Some(front.floor) }
+            else if back.floor <= eye.z && through.is_none() { hides_below = .None }
+        }
+        if !closed_above {
+            if front.ceiling < back.ceiling { hides_above = .Some(front.ceiling) }
+            else if back.ceiling >= eye.z && through.is_none() { hides_above = .None }
+        }
+        ceiling = wall.solid || back_top != top || back.ceiling_flat != front.ceiling_flat || back.light != front.light
+        floor = wall.solid || back_bottom != bottom || back.floor_flat != front.floor_flat || back.light != front.light
+    } else {
+        let from_bottom = line.flags & LOWER_FROM_BOTTOM != 0
+        middle = part(side, side.middle, if from_bottom { bottom + height(art, side.middle) } else { top })
+    }
+    if front.floor >= eye.z { floor = false }
+    if front.ceiling <= eye.z && front.ceiling_flat != art.sky_floor { ceiling = false }
+
+    let direction = if from.y == to.y { -1 } else if from.x == to.x { 1 } else { 0 }
+    let piece = Piece {
+        seg: wall.seg
+        first
+        last
+        distance
+        scale
+        step
+        last_scale
+        offset
+        light: light_level(((front.light >> 4) + eye.glare + direction) << 4).to_i32()
+        ceiling
+        floor
+        top: edge(middle_row, top, scale, step)
+        bottom: edge(middle_row, bottom, scale, step)
+        high
+        low
+        upper
+        middle
+        lower
+        through
+        through_light: light_level(((own.light >> 4) + eye.glare + direction) << 4).to_i32()
+        hides_below
+        hides_above
+        first_span: r.spans.len()
+        first_through: r.through_columns.len()
+        first_limit: r.limits.len()
+    }
+    let above = r.ceiling_area
+    if ceiling { r.ceiling_area = area_for(mut r, above, first, last)? }
+    let below = r.floor_area
+    if floor { r.floor_area = area_for(mut r, below, first, last)? }
+    draw_columns(mut r, l, art, eye, piece, normal)
+    for x in first..=last {
+        r.limits.push(Limits {
+            above: if closed_above { r.view.height.to_i16() } else { r.above[x] }
+            below: if closed_below { -1 } else { r.below[x] }
+        })
+    }
+    if piece.through.is_some() { r.stored += last - first + 1 }
+    if piece.hides_below.is_some() && !closed_below { r.stored += last - first + 1 }
+    if piece.hides_above.is_some() && !closed_above { r.stored += last - first + 1 }
+    r.pieces.push(move piece)
+}
+
+/// Finds the pixels of a piece, column by column, and closes the rows that it hides.
+@overflow(wrap)
+priv fn draw_columns(mut r: Renderer, l: play.Level, art: Art, eye: Eye, p: Piece, normal: u32) {
+    let upper = shown_part(l, art, p.upper)
+    let middle = shown_part(l, art, p.middle)
+    let lower = shown_part(l, art, p.lower)
+    let scale = p.scale
+    let top = p.top.at
+    let bottom = p.bottom.at
+    let high = p.high.at
+    let low = p.low.at
+    for x in p.first..=p.last {
+        // A very steep wall leaves the table of tangents. After it v1.9 has the sines.
+        let steepness = entry(ANGLE_90 + eye.angle - normal + r.view.column_angles[x])
+        let tangent = if steepness < 4096 { math.TANGENT[steepness] } else { math.SINE[steepness - 4096] }
+        let column = (p.offset - math.multiply(tangent, p.distance)) >> 16
+        let table = if eye.colormap != 0 { eye.colormap } else { r.view.wall_light(p.light << 4, scale) }
+        let span = Span {
+            tier: .Middle
+            x
+            top: std.num.max(rounded_up(top), r.above[x].to_i32() + 1)
+            bottom: std.num.min(bottom >> 12, r.below[x].to_i32() - 1)
+            texture: play.TextureId { index: 0 }
+            column: 0
+            place: 0
+            step: std.u32.MAX / scale.to_u32()
+            table
+        }
+        let above = r.above[x].to_i32()
+        let below = r.below[x].to_i32()
+        let ceiling_area = r.ceiling_area
+        let floor_area = r.floor_area
+        if p.ceiling { give(mut r, ceiling_area, x, above + 1, std.num.min(span.top, below)) }
+        if p.floor { give(mut r, floor_area, x, std.num.max(span.bottom, above) + 1, below) }
+        if middle is .Some(m) {
+            add(mut r.spans, art, span, m, column)
+            r.above[x] = r.view.height.to_i16()
+            r.below[x] = -1
+        } else {
+            if upper is .Some(u) {
+                let end = std.num.min(high >> 12, r.below[x].to_i32() - 1)
+                add(mut r.spans, art, Span { tier: .Upper, bottom: end, ..span }, u, column)
+                r.above[x] = std.num.max(end, span.top - 1).to_i16()
+            } else if p.ceiling {
+                r.above[x] = (span.top - 1).to_i16()
+            }
+            if lower is .Some(w) {
+                let start = std.num.max(rounded_up(low), r.above[x].to_i32() + 1)
+                add(mut r.spans, art, Span { tier: .Lower, top: start, ..span }, w, column)
+                r.below[x] = std.num.min(start, span.bottom + 1).to_i16()
+            } else if p.floor {
+                r.below[x] = (span.bottom + 1).to_i16()
+            }
+        }
+        if p.through.is_some() { r.through_columns.push(column.to_i16()) }
+        scale += p.step
+        top += p.top.step
+        bottom += p.bottom.step
+        high += p.high.step
+        low += p.low.step
+    }
+}
+
+/// Adds a column of a texture, unless it has no rows.
+priv fn add(mut spans: Vec<Span>, art: Art, span: Span, part: Part, column: i32) {
+    if span.top > span.bottom { return }
+    let texture: view Texture = art.textures[part.texture.index.to_u64()]
+    spans.push(Span { texture: part.texture, place: part.place, column: texture.wrap(column), ..span })
+}
+
+/// A part with the texture that its animation shows now.
+priv fn shown_part(l: play.Level, art: Art, part: Option<Part>) -> Option<Part> {
+    let .Some(p) = part else { return .None }
+    .Some(Part { texture: shown_wall(l, art, p.texture), place: p.place })
+}
+
+/// What an animated texture shows now. Before the first tic of a game each shows itself.
+priv fn shown_wall(l: play.Level, art: Art, id: play.TextureId) -> play.TextureId {
+    if l.animated < 0 { return id }
+    play.TextureId { index: shown(art.wall_animations, id.index.to_u64(), l.animated).to_u32() }
+}
+
+/// The scale of a wall in a column.
+@overflow(wrap)
+priv fn scale_at(v: View, eye: Eye, normal: u32, distance: i32, on_edge: bool, x: u64) -> i32 {
+    v.wall_scale(v.column_angles[x], eye.angle + v.column_angles[x] - normal, distance, on_edge)
+}
+
+/// Where a height above the eye lies on the screen.
+@overflow(wrap)
+priv fn edge(middle_row: i32, height: i32, scale: i32, step: i32) -> Edge {
+    Edge {
+        at: middle_row - math.multiply(height >> 4, scale)
+        step: -math.multiply(step, height >> 4)
+    }
+}
+
+/// A texture on a side whose first row is at a height above the eye. There is none if the side has none.
+@overflow(wrap)
+priv fn part(side: play.Side, texture: play.TextureId, top: i32) -> Option<Part> {
+    if texture.index == 0 { .None } else { .Some(Part { texture, place: top + side.y }) }
+}
+
+priv fn height(art: Art, id: play.TextureId) -> i32 { art.textures[id.index.to_u64()].source.height << 16 }
+
+/// The first whole row at or below an edge.
+@overflow(wrap)
+priv fn rounded_up(at: i32) -> i32 { (at + 4095) >> 12 }
+
+/// Draws a column of a wall or of the sky.
+priv fn paint(mut screen: Vec<u8>, v: View, art: Art, s: Span) {
+    let strip = Strip { x: s.x, top: s.top, bottom: s.bottom, place: s.place, step: s.step }
+    paint_strip(mut screen, v, strip, art.column(s.texture, s.column), art.colormap(s.table.to_u64()), 127)
+}
+
+/// A column of pixels wherever they come from, with the meanings of `Span`.
+@derive(Copy)
+priv struct Strip {
+    priv x: u64
+    priv top: i32
+    priv bottom: i32
+    priv place: i32
+    priv step: u32
+}
+
+/// Draws a column of pixels, twice in low detail. `rows` has the bits of a row number that count. Rows
+/// can lie below the view if a limit has wrapped. As in v1.9 they cover the screen there.
+@overflow(wrap)
+priv fn paint_strip(mut screen: Vec<u8>, v: View, s: Strip, texels: [u8], colours: [u8], rows: u32) {
+    let repeat = v.width / v.columns
+    let at = (v.top + s.top.to_u64()) * WIDTH + v.left + s.x * repeat
+    let row = s.place.to_u32() + (s.top - (v.height / 2).to_i32()).to_u32() * s.step
+    for _ in s.top..=s.bottom {
+        let texel = byte_or_0(texels, (row >> 16 & rows).to_u64())
+        let colour = byte_or_0(colours, texel.to_u64())
+        for i in 0..repeat { screen[at + i] = colour }
+        at += WIDTH
+        row += s.step
+    }
+}
+
+priv fn byte_or_0(data: [u8], at: u64) -> u8 { if at < data.len() { data[at] } else { 0 } }

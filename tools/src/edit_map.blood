@@ -1,0 +1,220 @@
+namespace edit_map
+
+pub const HELP: str = """
+Writes a whole IWAD with a changed map, because the shareware version refuses added WAD files.
+
+    build/tools edit-map IWAD MAP OUT <EDITS
+
+Each line of EDITS is one change. Records count from 0 in the lumps of the original map.
+
+    thing N x=V y=V angle=V number=V options=V
+    thing N gone
+    thing new x=V y=V number=V
+    vertex new x=V y=V
+    line N flags=V special=V tag=V
+    side N uppertex=NAME lowertex=NAME middletex=NAME
+    sector N floor=V ceiling=V floortex=NAME ceiltex=NAME light=V special=V tag=V
+    lump NAME FILE
+    demo NAME TICS
+    saves NAME TIC...
+
+A condition such as `special=5` in place of N changes every record that has this value so far.
+`all` changes every record.
+Fields that are not named keep their value. A new thing has angle 0 and options 7, all skills.
+`lump` replaces a lump by a file, such as a demo. `demo` cuts a demo of one player after some tics.
+`saves` puts commands that save into a demo, in slots 0, 1 and so on, which its players give in turn.
+"""
+
+/// A field of a record: a number of 16 bits, or a name of eight letters.
+priv struct Field {
+    priv name: str
+    priv at: u64
+    priv text: bool = false
+}
+
+priv struct Kind {
+    priv name: str
+    /// How many entries after the map's name its lump is.
+    priv place: u64
+    priv size: u64
+    priv fields: Vec<Field>
+    priv records: Vec<Vec<u8>> = []
+}
+
+priv fn kinds() -> Vec<Kind> {
+    [
+        kind("thing", 1, ["x", "y", "angle", "number", "options"])
+        kind("line", 2, ["from", "to", "flags", "special", "tag", "front", "back"])
+        kind("vertex", 4, ["x", "y"])
+        kind("side", 3, ["x", "y", "uppertex", "lowertex", "middletex", "sector"])
+        kind("sector", 8, ["floor", "ceiling", "floortex", "ceiltex", "light", "special", "tag"])
+    ]
+}
+
+priv fn kind(name: str, place: u64, fields: [str]) -> Kind {
+    let result = Kind { name: name.clone(), place, size: 0, fields: [] }
+    for field in fields {
+        let text = field.ends_with("tex")
+        result.fields.push(Field { name: field.clone(), at: result.size, text })
+        result.size += if text { 8 } else { 2 }
+    }
+    result
+}
+
+priv fn bad(edit: str) -> tools.Error {
+    tools.Error { message: "bad edit: $edit" }
+}
+
+priv fn number(text: str, edit: str) -> i64 fails { tools.Error } {
+    std.num.parse_i64(text) catch { _ => fail bad(edit) }
+}
+
+/// Splits `field=value`.
+priv fn change(k: Kind, text: str, edit: str) -> (Field, str) fails { tools.Error } {
+    let equals = text.find("=") catch { NotFound { .. } => fail bad(edit) }
+    for field in k.fields {
+        if field.name == text[0..equals] {
+            return (Field { name: field.name.clone(), at: field.at, text: field.text }, text[equals + 1..text.len()].clone())
+        }
+    }
+    fail bad(edit)
+}
+
+priv fn set(mut record: Vec<u8>, field: Field, value: str, edit: str) fails { tools.Error } {
+    if field.text {
+        let name = wad.name(value)
+        for i in 0..8 { record[field.at + i] = name[i] }
+        return
+    }
+    let v = number(value, edit)?
+    if v < -32768 || v > 32767 { fail bad(edit) }
+    record[field.at] = (v & 255).to_u8()
+    record[field.at + 1] = (v >> 8 & 255).to_u8()
+}
+
+priv fn get(record: [u8], field: Field) -> i64 {
+    std.bytes.load_u16_le(record, field.at).to_i16().to_i64()
+}
+
+/// An IWAD whose map is being changed.
+pub struct Editor {
+    priv data: std.bytes.Bytes
+    priv entries: Vec<wad.Entry>
+    priv map: u64
+    priv kinds: Vec<Kind>
+}
+
+pub fn Editor.new(iwad: [u8], map: str) -> Editor fails { tools.Error } {
+    let entries = wad.directory(iwad)
+    let start = wad.find(entries, map)?
+    let all = kinds()
+    for k in mut all {
+        let lump = entries[start + k.place].bytes(iwad)
+        for i in 0..lump.len() / k.size { k.records.push(lump[i * k.size..(i + 1) * k.size].to_vec()) }
+    }
+    let data = std.bytes.Bytes.with_capacity(iwad.len() + iwad.len() / 8)
+    data.push_bytes(iwad)
+    Editor { data, entries, map: start, kinds: all }
+}
+
+/// Puts a lump behind the others. The bytes of the old one stay.
+pub fn Editor.lump(mut e: Editor, name: str, bytes: [u8]) fails { tools.Error } {
+    let index = wad.find(e.entries, name)?
+    replace(mut e, index, bytes)
+}
+
+priv fn replace(mut e: Editor, index: u64, bytes: [u8]) {
+    e.entries[index].start = e.data.len().to_i32()
+    e.entries[index].size = bytes.len().to_i32()
+    e.data.push_bytes(bytes)
+}
+
+/// One line of the edits. `lump` reads a file.
+pub fn Editor.edit(mut e: Editor, edit: str) needs { std.sys.Fs } fails { tools.Error } {
+    let words = tools.words(edit)
+    if words.len() < 3 { fail bad(edit) }
+    let target = words[1].clone()
+    if words[0] == "lump" {
+        e.lump(target, files.read(words[2])?)?
+        return
+    }
+    if words[0] == "demo" {
+        let from = e.entries[wad.find(e.entries, target)?].start.to_u64()
+        let demo = e.data.view_of()[from..from + 13 + 4 * number(words[2], edit)?.to_u64()].to_vec()
+        demo.push(0x80)
+        e.lump(target, demo)?
+        return
+    }
+    if words[0] == "saves" {
+        let demo = e.entries[wad.find(e.entries, target)?].bytes(e.data).to_vec()
+        let players: u64 = 0
+        for i in 9..13 { if demo[i] != 0 { players += 1 } }
+        for slot in 0..words.len() - 2 {
+            let tic = number(words[2 + slot], edit)?.to_u64()
+            let place = 13 + 4 * ((tic - 1) * players + slot % players)
+            for i in 0..3 { demo[place + i] = 0 }
+            demo[place + 3] = (130 + 4 * slot).to_u8()
+        }
+        e.lump(target, demo)?
+        return
+    }
+    for k in mut e.kinds {
+        if k.name == words[0] {
+            change_records(mut k, words, edit)?
+            return
+        }
+    }
+    fail bad(edit)
+}
+
+priv fn change_records(mut k: Kind, words: [str], edit: str) fails { tools.Error } {
+    let target = words[1].clone()
+    let targets: Vec<u64> = []
+    if target.contains("=") {
+        let (field, value) = change(k, target, edit)?
+        let wanted = number(value, edit)?
+        // One that is gone has no bytes.
+        for i in 0..k.records.len() {
+            if k.records[i].len() > 0 {
+                if get(k.records[i], field) == wanted { targets.push(i) }
+            }
+        }
+    } else if target == "all" {
+        for i in 0..k.records.len() { targets.push(i) }
+    } else if target == "new" {
+        targets.push(k.records.len())
+        let record: Vec<u8> = [0u8 for _ in 0..k.size]
+        if k.name == "thing" { record[8] = 7 }
+        k.records.push(record)
+    } else {
+        targets.push(number(target, edit)?.to_u64())
+    }
+    for i in targets {
+        if i >= k.records.len() || k.records[i].len() == 0 { fail bad(edit) }
+        if words[2] == "gone" {
+            k.records[i] = []
+            continue
+        }
+        for word in words[2..words.len()] {
+            let (field, value) = change(k, word, edit)?
+            set(mut k.records[i], field, value, edit)?
+        }
+    }
+}
+
+/// The whole IWAD, with the changed lumps and a new directory at its end.
+pub fn Editor.finish(move e: Editor) -> Vec<u8> {
+    for index in 0..e.kinds.len() {
+        let lump: Vec<u8> = []
+        for record in e.kinds[index].records { for byte in record { lump.push(byte) } }
+        replace(mut e, e.map + e.kinds[index].place, lump)
+    }
+    wad.close(move e.data, e.entries)
+}
+
+pub fn run(args: [str]) needs { std.os.Libc, std.sys.Host } fails { tools.Error } {
+    if args.len() != 3 { fail tools.usage(HELP) }
+    let e = Editor.new(files.read(args[0])?, args[1])?
+    for line in files.input()?.lines() { e.edit(line)? }
+    files.keep(args[2], e.finish())?
+}

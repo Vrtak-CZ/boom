@@ -1,0 +1,170 @@
+namespace bench
+
+/// A folder in which the files of a scenario run come together, and the list of its scenarios.
+pub struct Bench {
+    pub dir: str
+    pub doom1: str
+    pub freedoom1: str
+    pub freedoom2: str
+    /// One line for each scenario, with tabs between its words.
+    pub jobs: Vec<str> = []
+}
+
+/// The lines of a script or of changes to a map, written with commas between them.
+pub fn lines(text: str) -> str {
+    if text == "" { "" } else { "${text.replace(", ", "\n")}\n" }
+}
+
+/// The same line for several tics: `steps(3, 5, "cmd 1 50 0 0 0")`.
+pub fn steps(first: u64, last: u64, what: str) -> str {
+    let result = ""
+    for tic in first..=last { result.push("$tic $what\n") }
+    result
+}
+
+/// Commands of players who do nothing.
+pub fn idle(players: u64, tics: u64) -> Vec<u8> {
+    [0u8 for _ in 0..4 * players * tics]
+}
+
+pub fn repeated(part: [u8], times: u64) -> Vec<u8> {
+    let result: Vec<u8> = []
+    for _ in 0..times { for byte in part { result.push(byte) } }
+    result
+}
+
+pub fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let result: Vec<u8> = []
+    for part in parts { for byte in part { result.push(byte) } }
+    result
+}
+
+/// A demo of v1.9 without its version: skill, episode, map, deathmatch, respawn, fast, no monsters, the player whose
+/// view it is, and who plays. Then the commands, four bytes each.
+pub fn demo(header: [u8; 12], commands: [u8]) -> Vec<u8> {
+    let result: Vec<u8> = [109]
+    for byte in header { result.push(byte) }
+    for byte in commands { result.push(byte) }
+    result.push(128)
+    result
+}
+
+/// The first lines of a text.
+pub fn head(text: str, count: u64) -> str {
+    let result = ""
+    let at: u64 = 0
+    for line in text.lines() {
+        if at < count { result.push("$line\n") }
+        at += 1
+    }
+    result
+}
+
+/// The lines of a script before a tic.
+pub fn before(script: str, tic: u64) -> str {
+    let result = ""
+    for line in script.lines() { if tic_of(line) < tic { result.push("$line\n") } }
+    result
+}
+
+/// The tic with which a line starts.
+pub fn tic_of(line: str) -> u64 {
+    let words = tools.words(line)
+    if words.len() == 0 { 0 } else { std.num.parse_u64(words[0]) ?? 0 }
+}
+
+/// The part of a line after its tic.
+pub fn after_tic(line: str) -> str {
+    let words = tools.words(line)
+    std.text.join(words.slice(std.num.min(words.len(), 1), words.len()), " ")
+}
+
+/// A script with other tics.
+pub fn moved(script: str, tic: |u64| -> i64) -> str {
+    let result = ""
+    for line in script.lines() { result.push("${tic(tic_of(line))} ${after_tic(line)}\n") }
+    result
+}
+
+/// A script with a code typed in its first tic.
+pub fn code(letters: str, script: str) -> str {
+    let result = ""
+    for i in 0..letters.len() { result.push("1 down ${letters[i..i + 1]}\n") }
+    result.push(script)
+    result
+}
+
+/// The lines of a text that do not start like this.
+pub fn without(text: str, start: str) -> str {
+    let result = ""
+    for line in text.lines() { if !line.starts_with(start) { result.push("$line\n") } }
+    result
+}
+
+pub fn Bench.iwads(b: Bench) -> Vec<str> { [b.doom1.clone(), b.freedoom1.clone(), b.freedoom2.clone()] }
+
+pub fn Bench.folder(b: Bench, name: str) needs { std.sys.Fs } fails { tools.Error } {
+    std.sys.Fs.make_dir_all("${b.dir}/$name") catch { e => fail files.failure(e) }
+}
+
+/// All files are written before the first scenario runs, so none can take the name of another one.
+pub fn Bench.write(b: Bench, name: str, bytes: [u8]) needs { std.sys.Fs } fails { tools.Error } {
+    let path = "${b.dir}/$name"
+    let known = std.sys.Fs.exists(path) catch { e => fail files.failure(e) }
+    if known && files.read(path)? != bytes { fail tools.Error { message: "two different files are named $name" } }
+    files.write(path, bytes)?
+}
+
+/// Puts more lines behind those of a file that no scenario uses yet.
+pub fn Bench.append(b: Bench, name: str, text: str) needs { std.sys.Fs } fails { tools.Error } {
+    files.write("${b.dir}/$name", "${b.text(name)?}$text")?
+}
+
+/// Writes a script or a list of changes, see `lines`.
+pub fn Bench.script(b: Bench, name: str, text: str) needs { std.sys.Fs } fails { tools.Error } {
+    b.write(name, lines(text))?
+}
+
+pub fn Bench.text(b: Bench, name: str) -> str needs { std.sys.Fs } fails { tools.Error } {
+    files.read_text("${b.dir}/$name")?
+}
+
+pub fn Bench.read(b: Bench, name: str) -> Vec<u8> needs { std.sys.Fs } fails { tools.Error } {
+    files.read("${b.dir}/$name")?
+}
+
+/// Writes an IWAD with changes to one of its maps. A name without a folder is one of this bench.
+pub fn Bench.edit(b: Bench, iwad: str, map: str, out: str, edits: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let known = std.sys.Fs.exists("${b.dir}/$out") catch { e => fail files.failure(e) }
+    if known { fail tools.Error { message: "two maps are named $out" } }
+    b.keep(out, edited(files.read(iwad)?, map, edits)?)?
+}
+
+pub fn edited(iwad: [u8], map: str, edits: str) -> Vec<u8> needs { std.sys.Fs } fails { tools.Error } {
+    let e = edit_map.Editor.new(iwad, map)?
+    for line in edits.lines() { e.edit(line)? }
+    e.finish()
+}
+
+/// Writes a whole IWAD once for all runs.
+pub fn Bench.keep(b: Bench, name: str, data: [u8]) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    files.keep("${b.dir}/$name", data)?
+}
+
+/// Writes the lumps of a folder as a WAD, in the order of their names.
+pub fn Bench.pack(b: Bench, name: str) needs { std.sys.Fs } fails { tools.Error } {
+    let w = wad.Writer.new("PWAD")
+    let all = std.sys.Fs.list("${b.dir}/$name") catch { e => fail files.failure(e) }
+    for entry in all { w.add(entry.name, b.read("$name/${entry.name}")?) }
+    b.write("$name.wad", w.finish())?
+}
+
+/// Adds a scenario, whose words have spaces between them.
+pub fn Bench.start(mut b: Bench, words: str) {
+    b.jobs.push(std.text.join(tools.words(words), "\t"))
+}
+
+/// Adds a scenario in which both programs stop with an error, which can have spaces.
+pub fn Bench.start_error(mut b: Bench, message: str, words: str) {
+    b.jobs.push("compare\terror\t$message\t${std.text.join(tools.words(words), "\t")}")
+}

@@ -1,0 +1,28 @@
+namespace check
+
+pub const HELP: str = """
+Checks the sources of the game and of the tools. Every change runs this and the scenarios.
+
+    build/tools check
+"""
+
+/// One step, in the folder of a package.
+priv fn step(folder: str, words: str) needs { std.sys.Process, std.sys.Stdio } fails { tools.Error } {
+    std.sys.Stdio.eprintln("$folder: $words")
+    let command = std.sys.command("mise")
+    command.args = tools.words("exec -- $words")
+    command.cwd = folder.clone()
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    let output = std.sys.Process.run_status(command) catch { e => fail files.failure(e) }
+    if !(output.status is .Code(0)) { fail tools.Error { message: "$folder: $words failed" } }
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 0 { fail tools.usage(HELP) }
+    let root = compare.root()?
+    for folder in [root.clone(), "$root/tools"] {
+        for verb in ["check", "lint", "test"] { step(folder, "blood $verb")? }
+    }
+    copies.run(["$root/src"])?
+}

@@ -1,0 +1,58 @@
+namespace play
+
+/// Players 1 and 3 on E2M4, with fast monsters.
+priv const HEADER: [u8; 13] = [109, 3, 2, 4, 0, 0, 1, 0, 2, 1, 0, 1, 0]
+
+priv fn with_body(body: [u8]) -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(HEADER)
+    data.push_bytes(body)
+    data.into_vec()
+}
+
+priv fn error_of(data: [u8]) -> Option<DemoError> { (try demo(data)).err() }
+
+test "the header, each player's commands and the end marker are read" {
+    let d = demo(with_body([50, 0xd8, 0x80, 1, 0x81, 24, 5, 60, 0x80, 9, 9]))?
+    assert d.skill == 3 && d.episode == 2 && d.map == 4 && d.viewpoint == 2
+    assert d.rules == .Cooperative
+    assert d.fast && !d.respawn && !d.nomonsters
+    assert d.players == [0, 2]
+    assert d.commands == [
+        Command { forward: 50, side: -40, turn: -32768, buttons: 1 }
+        Command { forward: -127, side: 24, turn: 1280, buttons: 60 }
+    ]
+    assert demo(with_body([0x80]))?.commands.is_empty()
+}
+
+test "an odd header is read as v1.9 plays it" {
+    let d = demo([109, 255, 0, 0, 3, 1, 2, 0, 1, 2, 255, 0, 0, 0x80])?
+    assert d.skill == 4 && d.rules == .Deathmatch
+    assert d.respawn && d.fast && !d.nomonsters
+    assert d.players == [0, 1]
+}
+
+test "an end marker inside a tic ends the demo there" {
+    let d = demo(with_body([1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0x80, 0, 0, 0, 5, 0, 0, 0, 0x80]))?
+    assert d.commands.len() == 3
+}
+
+test "a broken demo is a named error" {
+    assert error_of(HEADER[0..12]) == .Some(.TruncatedHeader)
+    let bad: Vec<(u64, u8, DemoError)> = [
+        (0, 108, .WrongVersion(108)), (8, 1, .BadViewpoint(1)), (8, 4, .BadViewpoint(4))
+        (4, 1, .MissingPlayer), (4, 2, .MissingPlayer)
+    ]
+    for (at, value, error) in bad {
+        let data = with_body([0x80])
+        data[at] = value
+        assert error_of(data) == .Some(error)
+    }
+    let nobody = with_body([0x80])
+    nobody[9] = 0
+    nobody[11] = 0
+    assert error_of(nobody) == .Some(.NoPlayers)
+    assert error_of(with_body([])) == .Some(.NoEnd)
+    assert error_of(with_body([0, 0, 0, 0, 0, 0, 0, 0])) == .Some(.NoEnd)
+    assert error_of(with_body([0, 0, 0, 0, 0, 0, 0])) == .Some(.NoEnd)
+}

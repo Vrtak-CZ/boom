@@ -1,0 +1,144 @@
+namespace play
+
+// Items that build/tools scenarios cannot reach before players lose health, shoot and drop things.
+
+/// Lets the first player touch everything in the room.
+priv fn touch(mut g: Game) {
+    tic(mut g, [Command { forward: 1 }, Command {}, Command {}, Command {}])
+}
+
+/// The health of a player who had some and touches these items, the last one first.
+priv fn healed(health: i32, items: Vec<u16>) -> i32 fails { Error } {
+    let things: Vec<Vec<u16>> = [thing(1)]
+    for item in items { things.push(thing(item)) }
+    let g = new_game(things)?
+    g.players[0].health = health
+    g.mobjs[0].health = health
+    touch(mut g)
+    assert g.mobjs[0].health == g.players[0].health
+    g.players[0].health
+}
+
+test "medikits heal up to 100 and other items up to 200" {
+    assert healed(80, [2014, 2011, 2011])? == 101
+    assert healed(80, [2011, 2011, 2014])? == 100
+    assert healed(74, [2012])? == 99
+    assert healed(76, [2012])? == 100
+    assert healed(1, [2023])? == 100
+    assert healed(130, [2013])? == 200
+    // Nothing heals the dead.
+    assert healed(0, [2013])? == 0
+}
+
+/// The weapon that comes up when a player who has all of them touches an item.
+priv fn next_after(in_hand: Weapon, ammo: [i32; 4], item: u16) -> Option<Weapon> fails { Error } {
+    let g = new_game([thing(1), thing(item)])?
+    g.players[0].weapons = [true; 9]
+    g.players[0].weapon = in_hand
+    g.players[0].ammo = ammo
+    touch(mut g)
+    assert g.mobjs[1].removed
+    g.players[0].next_weapon
+}
+
+test "the first ammunition of a kind brings up a better weapon" {
+    let none: [i32; 4] = [0; 4]
+    assert next_after(.Fist, none, 2007)? == .Some(.Chaingun)
+    assert next_after(.Pistol, none, 2007)? is .None
+    assert next_after(.Pistol, none, 2008)? == .Some(.Shotgun)
+    assert next_after(.Pistol, none, 17)? == .Some(.Plasma)
+    assert next_after(.Fist, none, 2010)? == .Some(.Missile)
+    assert next_after(.Pistol, none, 2010)? is .None
+    assert next_after(.Chainsaw, none, 2008)? is .None
+    assert next_after(.Fist, [1, 0, 0, 0], 2007)? is .None
+    // The rockets come last.
+    assert next_after(.Fist, [10, 0, 0, 0], 8)? == .Some(.Missile)
+    assert next_after(.Pistol, [10, 0, 0, 0], 8)? == .Some(.Plasma)
+}
+
+test "without a chaingun the pistol comes up" {
+    let g = new_game([thing(1), thing(2007)])?
+    g.players[0].weapon = .Fist
+    g.players[0].ammo[0] = 0
+    touch(mut g)
+    assert g.players[0].next_weapon == .Some(.Pistol)
+}
+
+/// What a player has after touching an item that a monster dropped.
+priv fn dropped(skill: i32, item: u16) -> [i32; 4] fails { Error } {
+    let g = Game { skill, rules: .Deathmatch, multiplayer: true, playing: [true, true, false, false] }
+    start(mut g, [thing(1), thing(2), thing(11), thing(11), thing(11), thing(11), thing(item)], 0)?
+    // The two bodies are inside each other.
+    g.mobjs[2].flags.solid = false
+    g.mobjs[0].flags.dropped = true
+    g.players[0].ammo = [0; 4]
+    touch(mut g)
+    assert g.mobjs[0].removed
+    g.players[0].ammo
+}
+
+test "a dropped item holds half as much and never stays" {
+    assert dropped(3, 2007)? == [5, 0, 0, 0]
+    assert dropped(5, 2007)? == [10, 0, 0, 0]
+    assert dropped(3, 2001)? == [0, 4, 0, 0]
+    assert dropped(1, 2002)? == [20, 0, 0, 0]
+}
+
+test "what an old body touches goes to the one that the player controls" {
+    let g = new_game([thing(1), thing(1), thing(2013), thing(2024)])?
+    assert g.players[0].mobj == .Some(MobjId { index: 1 })
+    g.mobjs[0].flags.solid = false
+    g.mobjs[0].momx = 1
+    hold(mut g, 0, 1)
+    assert g.players[0].health == 200 && g.mobjs[1].health == 200 && g.mobjs[0].health == 100
+    assert g.mobjs[1].flags.shadow && !g.mobjs[0].flags.shadow
+}
+
+test "an altdeath remembers an item, but no invulnerability" {
+    let g = new_game([thing(1), thing(2014), thing(2022)])?
+    g.rules = .AltDeath
+    touch(mut g)
+    assert g.mobjs[1].removed && g.mobjs[2].removed
+    assert g.level.returning.len() == 1 && g.level.returning[0].item == MobjId { index: 1 }
+}
+
+/// A player with some armour who touches an item.
+priv fn armored(armor: i32, armor_class: i32, item: u16) -> Game fails { Error } {
+    let g = Game { doom2: true }
+    start(mut g, [thing(1), thing(item)], 0)?
+    g.players[0].armor = armor
+    g.players[0].armor_class = armor_class
+    touch(mut g)
+    g
+}
+
+test "only the points of armour count" {
+    let g = armored(0, 0, 83)?
+    assert g.players[0].health == 200 && g.players[0].armor == 200 && g.players[0].armor_class == 2
+    let g2 = armored(90, 2, 2018)?
+    assert g2.players[0].armor == 100 && g2.players[0].armor_class == 1
+    let g3 = armored(100, 1, 2018)?
+    assert !g3.mobjs[1].removed
+}
+
+test "a dead old body takes nothing" {
+    let g = new_game([thing(1), thing(1), thing(2014)])?
+    g.mobjs[0].flags.solid = false
+    g.mobjs[0].health = 0
+    g.mobjs[0].momx = 1
+    hold(mut g, 0, 1)
+    assert !g.mobjs[2].removed
+}
+
+test "a dropped item of an altdeath does not return" {
+    let g = new_game([thing(1), thing(2007)])?
+    g.rules = .AltDeath
+    g.mobjs[1].flags.dropped = true
+    touch(mut g)
+    assert g.mobjs[1].removed && g.level.returning.is_empty()
+}
+
+test "the first cells replace the fist and skill 4 gives single amounts" {
+    assert next_after(.Fist, [0; 4], 17)? == .Some(.Plasma)
+    assert dropped(4, 2007)? == [5, 0, 0, 0]
+}

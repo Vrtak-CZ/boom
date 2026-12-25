@@ -1,0 +1,87 @@
+namespace play
+
+// The rules are those of "Rebirth" in docs/behaviour/damage.md.
+
+/// How many bodies of dead players a level keeps.
+priv const MOST_BODIES: u64 = 32
+
+/// From a start to its fog, by the direction of the start in eighths of a turn. Half of them are not
+/// 20 units ahead, because v1.9 reads outside its tables.
+priv const FOG_X: [i32; 8] = [1310700, 926460, -500, -927160, 500, 1311720, 500, 927160]
+priv const FOG_Y: [i32; 8] = [500, 927160, 1310700, 926460, 876761216, -1309700, 500, 1311720]
+
+/// Brings back the dead players who want to go on. `tic` starts with it. Whoever takes players out of the game
+/// in that tic has to call it before.
+pub fn revive_players(mut g: Game) {
+    for i in 0u64..4 {
+        if g.playing[i] && g.players[i].state is .Reborn { revive(mut g, i) }
+        if g.refused != "" { return }
+    }
+}
+
+/// Gives a dead player a new body in the running level. The old one stays.
+@overflow(wrap)
+priv fn revive(mut g: Game, player: u64) {
+    let .Some(old) = g.players[player].mobj else { return }
+    g.mobjs[old.index.to_u64()].player = .None
+    let .Some(start) = free_start(mut g, player, old) else {
+        let start = player_start(mut g, player)
+        spawn_player(mut g, player, start)
+        return
+    }
+    if g.level.bodies.len() == MOST_BODIES && g.level.bodies.try_remove(0) is .Some(oldest) {
+        remove_mobj(mut g, oldest)
+    }
+    g.level.bodies.push(old)
+
+    // Rounded towards 0, so -44 still faces east.
+    let eighth = start.angle / 45
+    if eighth < 0 || eighth > 7 {
+        g.refused = "player ${player + 1} is reborn at a start with the angle ${start.angle}"
+        return
+    }
+    let x = start.x << 16
+    let y = start.y << 16
+    let fog = spawn_mobj(mut g, x + FOG_X[eighth.to_u64()], y + FOG_Y[eighth.to_u64()], .Tfog)
+    let sector = sector_at(g.level, x, y).index.to_u64()
+    g.mobjs[fog.index.to_u64()].z = g.level.sectors[sector].floor
+    if g.players[g.viewpoint].view_z != 1 { start_sound(mut g, .Telept, .Mobj(fog)) }
+    spawn_player(mut g, player, start)
+}
+
+/// The first start where the old body would touch nothing that blocks it.
+priv fn free_start(mut g: Game, player: u64, old: MobjId) -> Option<Thing> {
+    if g.rules == .Cooperative {
+        for number in [player, 0, 1, 2, 3] {
+            let start = player_start(mut g, number)
+            if fits(mut g, old, start) { return .Some(start) }
+        }
+        return .None
+    }
+    for _ in 0..20 {
+        let pick = random(mut g).to_u64() % g.level.deathmatch_starts.len()
+        if fits(mut g, old, g.level.deathmatch_starts[pick]) { return .Some(g.level.deathmatch_starts[pick]) }
+    }
+    .None
+}
+
+priv fn fits(mut g: Game, body: MobjId, start: Thing) -> bool {
+    test_place(mut g, body, start.x << 16, start.y << 16).free
+}
+
+/// A start that a trace has overwritten with a place in the memory of v1.9.
+priv const DAMAGED_START: Thing = Thing { x: 0, y: 0, angle: 0, number: -1, options: 0 }
+
+/// A player's start. v1.9 has that of an earlier level if the map lacks one.
+priv fn known_start(mut g: Game, player: u64) -> Option<Thing> {
+    let start = if g.level.player_starts[player] is .Some(start) { start } else { g.last_starts[player]? }
+    if start.number == DAMAGED_START.number {
+        g.refused = "the start of player ${player + 1} is lost after a trace with more than 143 hits"
+    }
+    .Some(start)
+}
+
+/// Without any it is the middle of the map.
+priv fn player_start(mut g: Game, player: u64) -> Thing {
+    known_start(mut g, player) ?? Thing { x: 0, y: 0, angle: 0, number: 0, options: 0 }
+}

@@ -1,0 +1,275 @@
+namespace play
+
+// The rules are those of docs/behaviour/movers.md.
+
+/// How fast a floor moves in a tic, and the parts of a donut.
+priv const FLOOR_SPEED: i32 = UNIT
+priv const FAST_FLOOR_SPEED: i32 = 4 * UNIT
+priv const DONUT_SPEED: i32 = UNIT / 2
+/// How many higher neighbours v1.9 has room for. The last one changes what counts as higher.
+priv const MOST_HIGHER: u64 = 22
+
+/// A moving floor, also a step of stairs or a part of a donut.
+@derive(play.Kept)
+pub struct Floor {
+    pub sector: SectorId
+    pub up: bool
+    pub speed: i32
+    pub goal: i32
+    pub crush: Crush = .Never
+    /// What the sector gets on arrival.
+    pub surface: Option<Surface> = .None
+    /// It keeps its slot, but no longer exists.
+    pub removed: bool = false
+}
+
+/// What a floor looks like and does.
+@derive(Copy, play.Kept)
+pub struct Surface {
+    pub flat: FlatId
+    pub special: i32
+}
+
+@derive(Copy)
+priv enum FloorKind {
+    DownToHighest
+    FastDownToHighest
+    DownToLowest
+    /// Looks like its new neighbour on arrival.
+    DownWithCopy
+    UpToCeiling
+    UpCrushing
+    UpToNext { speed: i32 }
+    /// By a number of units.
+    Up { by: i32 }
+    /// By 24 units, and looks like the front of the line at once.
+    UpWithCopy
+    /// By the height of the lowest texture around it.
+    UpByTexture
+}
+
+/// Starts a floor in each sector with the tag of a line, unless something moves it. Returns whether any
+/// started.
+priv fn start_floors(mut g: Game, line: u64, kind: FloorKind) -> bool {
+    let started = false
+    for sector in tagged_sectors(g.level, g.level.lines[line].tag) {
+        if g.level.sectors[sector.index.to_u64()].mover is .Some(_) { continue }
+        started = true
+        let floor = new_floor(mut g, sector, kind)
+        add_floor(mut g, move floor)
+        if kind is .UpWithCopy {
+            let front = surface(g.level, g.level.lines[line].front_sector)
+            set_surface(mut g, sector, front)
+        }
+    }
+    started
+}
+
+@overflow(wrap)
+priv fn new_floor(mut g: Game, sector: SectorId, kind: FloorKind) -> Floor {
+    let l: view Level = g.level
+    let height = l.sectors[sector.index.to_u64()].floor
+    let up = Floor { sector, up: true, speed: FLOOR_SPEED, goal: height }
+    let down = Floor { sector, up: false, speed: FLOOR_SPEED, goal: lowest_floor(l, sector) }
+    let below_ceiling = std.num.min(lowest_ceiling(l, sector), l.sectors[sector.index.to_u64()].ceiling)
+    match kind {
+        .DownToHighest => Floor { goal: highest_floor(l, sector), ..down }
+        .FastDownToHighest => {
+            let highest = highest_floor(l, sector)
+            Floor { goal: if highest == height { highest } else { highest + 8 * UNIT }, speed: FAST_FLOOR_SPEED, ..down }
+        }
+        .DownToLowest => down
+        .DownWithCopy => Floor { surface: .Some(surface_at(l, sector, down.goal)), ..down }
+        .UpToCeiling => Floor { goal: below_ceiling, ..up }
+        .UpCrushing => Floor { goal: below_ceiling - 8 * UNIT, crush: .Through, ..up }
+        .UpToNext(speed) => Floor { goal: next_floor(mut g, sector), speed, ..up }
+        .Up(by) => Floor { goal: height + by * UNIT, ..up }
+        .UpWithCopy => Floor { goal: height + 24 * UNIT, ..up }
+        .UpByTexture => Floor { goal: height + lowest_texture(g, sector), ..up }
+    }
+}
+
+/// Starts stairs at each sector with a tag, unless something moves it. Each step leads to the next one
+/// through a line that has it on its front, as long as the floors look alike. Returns whether any started.
+@overflow(wrap)
+priv fn start_stairs(mut g: Game, tag: i32, height: i32, speed: i32) -> bool {
+    let started = false
+    let at: u64 = 0
+    while at < g.level.sectors.len() {
+        if g.level.sectors[at].tag == tag && g.level.sectors[at].mover is .None {
+            started = true
+            let goal = g.level.sectors[at].floor + height
+            loop {
+                let sector = SectorId { index: at.to_u32() }
+                add_floor(mut g, Floor { sector, up: true, speed, goal, crush: .Back })
+                let next: Option<SectorId> = .None
+                for id in g.level.sectors[at].lines {
+                    let line: view Line = g.level.lines[id.index.to_u64()]
+                    if line.flags & TWO_SIDED == 0 || line.front_sector != sector { continue }
+                    // v1.9 reads other memory here, and the reference stops.
+                    let .Some(behind) = line.back_sector else {
+                        g.refused = "stairs reach line ${id.index}, which is marked as two-sided but has no second side"
+                        return true
+                    }
+                    let back: view Sector = g.level.sectors[behind.index.to_u64()]
+                    if back.floor_flat != g.level.sectors[at].floor_flat { continue }
+                    // As in v1.9, one that already moves is passed over, but makes the next step higher.
+                    goal += height
+                    if back.mover is .Some(_) { continue }
+                    next = .Some(behind)
+                    break
+                }
+                let .Some(step) = next else { break }
+                at = step.index.to_u64()
+            }
+        }
+        // As in v1.9, the search goes on after the last step, wherever that is.
+        at += 1
+    }
+    started
+}
+
+/// Raises the ring around each sector with a tag and lowers the sector itself, both to the height of what
+/// lies around the ring. Returns whether the switch changes.
+priv fn start_donuts(mut g: Game, tag: i32) -> bool {
+    let started = false
+    for pool in tagged_sectors(g.level, tag) {
+        if g.level.sectors[pool.index.to_u64()].mover is .Some(_) { continue }
+        started = true
+        // As in v1.9, the other sectors with the tag get nothing then.
+        let .Some(ring) = neighbour(g.level, line_of(g.level, pool, 0), pool) else { break }
+        for line in g.level.sectors[ring.index.to_u64()].lines {
+            let behind = g.level.lines[line.index.to_u64()].back_sector
+            if behind == .Some(pool) { continue }
+            // v1.9 reads other memory for a line without a back side.
+            let goal = if behind is .Some(model) { g.level.sectors[model.index.to_u64()].floor } else { 0 }
+            let flat = if behind is .Some(model) { surface(g.level, model).flat } else { g.unknown_flat }
+            let change = Option.Some(Surface { flat, special: 0 })
+            add_floor(mut g, Floor { sector: ring, up: true, speed: DONUT_SPEED, goal, surface: change })
+            add_floor(mut g, Floor { sector: pool, up: false, speed: DONUT_SPEED, goal })
+            break
+        }
+    }
+    started
+}
+
+priv fn add_floor(mut g: Game, move floor: Floor) {
+    let thinker = Thinker.Floor { index: g.floors.len().to_u32() }
+    g.level.sectors[floor.sector.index.to_u64()].mover = .Some(thinker)
+    g.order.push(thinker)
+    g.floors.push(floor)
+}
+
+/// The sector is free after the arrival, even if a second mover still moves it.
+priv fn floor_turn(mut g: Game, index: u64) {
+    let sector = g.floors[index].sector
+    let up = g.floors[index].up
+    let speed = g.floors[index].speed
+    let goal = g.floors[index].goal
+    let crush = g.floors[index].crush
+    let step = move_floor(mut g, sector, up, speed, goal, crush)
+    if g.level.time % 8 == 0 { start_sound(mut g, .Stnmov, .Sector(sector)) }
+    if step != .Arrived { return }
+    if g.floors[index].surface is .Some(change) { set_surface(mut g, sector, change) }
+    g.level.sectors[sector.index.to_u64()].mover = .None
+    g.floors[index].removed = true
+    start_sound(mut g, .Pstop, .Sector(sector))
+}
+
+priv fn surface(l: Level, sector: SectorId) -> Surface {
+    let model: view Sector = l.sectors[sector.index.to_u64()]
+    Surface { flat: model.floor_flat, special: model.special }
+}
+
+priv fn set_surface(mut g: Game, sector: SectorId, change: Surface) {
+    g.level.sectors[sector.index.to_u64()].floor_flat = change.flat
+    g.level.sectors[sector.index.to_u64()].special = change.special
+}
+
+/// The surface of the first neighbour whose floor has a height, or the sector's own without a special.
+priv fn surface_at(l: Level, sector: SectorId, height: i32) -> Surface {
+    let own: view Sector = l.sectors[sector.index.to_u64()]
+    let count = own.lines.len()
+    let i: u64 = 0
+    while i < count {
+        if neighbour(l, line_of(l, sector, i), sector) is .Some(other) {
+            if l.sectors[other.index.to_u64()].floor == height { return surface(l, other) }
+            // As in v1.9, the search now ends after as many lines as this neighbour has.
+            count = l.sectors[other.index.to_u64()].lines.len()
+        }
+        i += 1
+    }
+    Surface { flat: own.floor_flat, special: 0 }
+}
+
+/// A line of a sector by its place. As in v1.9, those of the sectors after it follow its last one.
+priv fn line_of(l: Level, sector: SectorId, place: u64) -> LineId {
+    let at = sector.index.to_u64()
+    let left = place
+    while left >= l.sectors[at].lines.len() {
+        left -= l.sectors[at].lines.len()
+        at += 1
+    }
+    l.sectors[at].lines[left]
+}
+
+/// The lowest floor of a sector and its neighbours.
+priv fn lowest_floor(l: Level, sector: SectorId) -> i32 {
+    let lowest = l.sectors[sector.index.to_u64()].floor
+    for line in l.sectors[sector.index.to_u64()].lines {
+        if neighbour(l, line, sector) is .Some(other) {
+            lowest = std.num.min(lowest, l.sectors[other.index.to_u64()].floor)
+        }
+    }
+    lowest
+}
+
+/// The highest floor of a sector's neighbours, but not below -500 units.
+priv fn highest_floor(l: Level, sector: SectorId) -> i32 {
+    let highest: i32 = -500 * UNIT
+    for line in l.sectors[sector.index.to_u64()].lines {
+        if neighbour(l, line, sector) is .Some(other) {
+            highest = std.num.max(highest, l.sectors[other.index.to_u64()].floor)
+        }
+    }
+    highest
+}
+
+/// The lowest floor of a sector's neighbours that is above its own, or its own if there is none.
+priv fn next_floor(mut g: Game, sector: SectorId) -> i32 {
+    let l: view Level = g.level
+    let bar = l.sectors[sector.index.to_u64()].floor
+    let next: Option<i32> = .None
+    let higher: u64 = 0
+    for line in l.sectors[sector.index.to_u64()].lines {
+        let .Some(other) = neighbour(l, line, sector) else { continue }
+        let floor = l.sectors[other.index.to_u64()].floor
+        if floor <= bar { continue }
+        higher += 1
+        if higher > MOST_HIGHER {
+            g.refused = "a rising floor has more than $MOST_HIGHER higher neighbours"
+            break
+        }
+        // The last one overwrites the height that v1.9 compares with.
+        if higher == MOST_HIGHER { bar = floor }
+        next = .Some(std.num.min(next ?? floor, floor))
+    }
+    next ?? bar
+}
+
+/// The height of the lowest lower texture on both sides of a sector's open lines. No texture counts as
+/// the first one.
+@overflow(wrap)
+priv fn lowest_texture(g: Game, sector: SectorId) -> i32 {
+    let lowest = std.i32.MAX
+    for id in g.level.sectors[sector.index.to_u64()].lines {
+        let line: view Line = g.level.lines[id.index.to_u64()]
+        if line.flags & TWO_SIDED == 0 { continue }
+        for side in [Option.Some(line.front), line.back] {
+            let .Some(one) = side else { continue }
+            let texture = g.level.sides[one.index.to_u64()].lower.index.to_u64()
+            lowest = std.num.min(lowest, g.texture_heights[texture] * UNIT)
+        }
+    }
+    lowest
+}

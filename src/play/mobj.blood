@@ -1,0 +1,360 @@
+namespace play
+
+/// An object, by the number of objects created before it in this level.
+@derive(Copy, Eq, play.Kept)
+pub struct MobjId { pub index: u32 }
+
+/// Stands for an object of an earlier level. No level has this many.
+pub const GONE: MobjId = MobjId { index: 0xffffffff }
+
+@derive(play.Kept)
+pub struct Mobj {
+    pub kind: Kind
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    pub angle: u32 = 0
+    pub momx: i32 = 0
+    pub momy: i32 = 0
+    pub momz: i32 = 0
+    /// The heights that limit it where it stands.
+    pub floor: i32
+    pub ceiling: i32
+    pub radius: i32
+    pub height: i32
+    pub state: Option<StateId>
+    /// Left in this state, or -1 if it never ends.
+    pub tics: i32
+    pub flags: Flags
+    pub health: i32
+    pub move_dir: Option<Direction> = .Some(.East)
+    /// Steps left before it picks a new direction.
+    pub move_count: i32 = 0
+    /// Whom it hunts, or who fired it.
+    pub target: Option<MobjId> = .None
+    /// Whom a homing missile or the fire of an arch-vile follows. Of an arch-vile, its fire.
+    pub tracer: Option<MobjId> = .None
+    /// How long it keeps its target when something else hurts it.
+    pub threshold: i32 = 0
+    /// Tics before it may attack, or before a player may move after a teleport.
+    pub reaction: i32
+    /// The player it looks for next, 0 to 3.
+    pub looks_for: i32
+    /// The player who controls it.
+    pub player: Option<u8> = .None
+    /// Of a player's clothes, 0 to 3.
+    pub color: u8 = 0
+    /// Where the map placed it.
+    pub spot: Thing = Thing { x: 0, y: 0, angle: 0, number: 0, options: 0 }
+    pub sector: SectorId
+    /// The next object in the list of its sector and of its map block.
+    pub sector_next: Option<MobjId> = .None
+    pub block_next: Option<MobjId> = .None
+    /// The one before it in each of them.
+    pub sector_before: Option<MobjId> = .None
+    pub block_before: Option<MobjId> = .None
+    /// It keeps its slot, but no longer exists.
+    pub removed: bool = false
+}
+
+@derive(Copy, Eq, std.arena.Ordinal, play.Kept)
+pub enum Direction { East, Northeast, North, Northwest, West, Southwest, South, Southeast }
+
+/// Creates an object on the floor, or at the ceiling if its kind hangs there.
+pub fn spawn_mobj(mut g: Game, x: i32, y: i32, kind: Kind) -> MobjId {
+    let id = MobjId { index: g.mobjs.len().to_u32() }
+    let info: view KindInfo = KINDS[kind.index()]
+    let looks_for = random(mut g) % 4
+    let sector = sector_at(g.level, x, y)
+    let floor = g.level.sectors[sector.index.to_u64()].floor
+    let ceiling = g.level.sectors[sector.index.to_u64()].ceiling
+    g.mobjs.push(Mobj {
+        kind
+        x
+        y
+        z: if info.flags.spawn_ceiling { ceiling.wrapping_sub(info.height) } else { floor }
+        floor
+        ceiling
+        radius: info.radius
+        height: info.height
+        state: info.spawn
+        tics: if info.spawn is .Some(state) { STATES[state.index()].tics } else { -1 }
+        flags: info.flags
+        health: info.health
+        reaction: if g.skill == 5 { 0 } else { info.reaction }
+        looks_for
+        sector
+    })
+    link(mut g, id)
+    g.order.push(.Mobj(id))
+    id
+}
+
+/// Puts an object at the front of the lists of its sector and its map block.
+priv fn link(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    if !g.mobjs[at].flags.no_sector {
+        let sector = g.mobjs[at].sector.index.to_u64()
+        g.mobjs[at].sector_before = .None
+        g.mobjs[at].sector_next = g.level.sectors[sector].mobjs
+        if g.mobjs[at].sector_next is .Some(first) { g.mobjs[first.index.to_u64()].sector_before = .Some(id) }
+        g.level.sectors[sector].mobjs = .Some(id)
+    }
+    if !g.mobjs[at].flags.no_blockmap {
+        g.mobjs[at].block_next = .None
+        g.mobjs[at].block_before = .None
+        if block_at(mut g, g.mobjs[at].x, g.mobjs[at].y) is .Some(block) {
+            g.mobjs[at].block_next = g.level.blockmap.mobjs[block]
+            if g.mobjs[at].block_next is .Some(first) { g.mobjs[first.index.to_u64()].block_before = .Some(id) }
+            g.level.blockmap.mobjs[block] = .Some(id)
+        }
+    }
+}
+
+/// Takes an object out from between its neighbours in the lists of its sector and its map block. Once a trace has
+/// changed the size of the blockmap, an item can be picked up again after it has gone. Then this happens again.
+priv fn unlink(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    if !g.mobjs[at].flags.no_sector {
+        let next = g.mobjs[at].sector_next
+        if next is .Some(other) { g.mobjs[other.index.to_u64()].sector_before = g.mobjs[at].sector_before }
+        if g.mobjs[at].sector_before is .Some(other) {
+            g.mobjs[other.index.to_u64()].sector_next = next
+        } else {
+            g.level.sectors[g.mobjs[at].sector.index.to_u64()].mobjs = next
+        }
+    }
+
+    if g.mobjs[at].flags.no_blockmap { return }
+    let next = g.mobjs[at].block_next
+    if next is .Some(other) { g.mobjs[other.index.to_u64()].block_before = g.mobjs[at].block_before }
+    if g.mobjs[at].block_before is .Some(other) {
+        g.mobjs[other.index.to_u64()].block_next = next
+    } else if block_at(mut g, g.mobjs[at].x, g.mobjs[at].y) is .Some(block) {
+        g.level.blockmap.mobjs[block] = next
+    }
+}
+
+/// Ends an object. It leaves the run order after this tic's pass.
+pub fn remove_mobj(mut g: Game, id: MobjId) {
+    unlink(mut g, id)
+    g.mobjs[id.index.to_u64()].removed = true
+    g.sounds.push(.Stop(id))
+}
+
+/// How many states without a length an object may enter in a row, and how many because of each other. With `-fast`, each
+/// load makes those of a demon shorter, down to nothing. Until it reaches a target far away it enters many in a tic, but
+/// some targets it never reaches or never kills. There v1.9 never ends.
+priv const MOST_STATES: u64 = 1000000
+priv const MOST_NESTED: u64 = 2000
+
+/// Enters a state, and those that follow as long as they take no time. Without a state the object
+/// ends.
+priv fn set_mobj_state(mut g: Game, id: MobjId, state: Option<StateId>) {
+    let at = id.index.to_u64()
+    let next = state
+    let count: u64 = 0
+    while next is .Some(entered) {
+        if count == MOST_STATES || g.nested == MOST_NESTED { g.refused = "an object never leaves states without a length" }
+        if g.refused != "" { return }
+        count += 1
+        g.mobjs[at].state = next
+        g.mobjs[at].tics = state_tics(g, entered)
+        if STATES[entered.index()].action is .Object(action) {
+            g.nested += 1
+            mobj_action(mut g, id, action)
+            g.nested -= 1
+        }
+        if g.mobjs[at].removed || g.mobjs[at].tics != 0 { return }
+        next = STATES[entered.index()].next
+    }
+    remove_mobj(mut g, id)
+}
+
+priv fn mobj_action(mut g: Game, id: MobjId, action: ObjectAction) {
+    let at = id.index.to_u64()
+    match action {
+        .Look => look_around(mut g, id)
+        .Chase => chase(mut g, id)
+        .HoofChase | .MetalChase | .LegsChase => {
+            let step: Sound = if action == .HoofChase { .Hoof } else if action == .MetalChase { .Metal } else { .Bspwlk }
+            start_sound(mut g, step, .Mobj(id))
+            chase(mut g, id)
+        }
+        .Pain => if KINDS[g.mobjs[at].kind.index()].pain_sound is .Some(sound) { start_sound(mut g, sound, .Mobj(id)) }
+        .Scream => scream(mut g, id)
+        .XScream => start_sound(mut g, .Slop, .Mobj(id))
+        .Fall => g.mobjs[at].flags.solid = false
+        // To blame is who fired a rocket, or who first hurt a barrel without destroying it.
+        .Explode => blast(mut g, id, g.mobjs[at].target, 128)
+        .BossDeath => end_boss(mut g, id)
+        .FaceTarget => face_target(mut g, id)
+        .PosAttack => shoot_pistol(mut g, id)
+        .SPosAttack => shoot_loudly(mut g, id, 3)
+        .ChaingunShot => shoot_loudly(mut g, id, 1)
+        .TroopAttack => {
+            face_target(mut g, id)
+            claw_or_throw(mut g, id, 3, .Troopshot)
+        }
+        .SargAttack => bite(mut g, id)
+        .BruisAttack => claw_or_throw(mut g, id, 10, .Bruisershot)
+        .HeadAttack => bite_or_throw(mut g, id)
+        .SkullAttack => charge(mut g, id)
+        .Rocket => throw_at_target(mut g, id, .Rocket)
+        .Plasma => throw_at_target(mut g, id, .ArachnotronPlasma)
+        .KeepFiring10 => keep_firing(mut g, id, 10)
+        .KeepFiring40 => keep_firing(mut g, id, 40)
+        .Growl => {
+            face_target(mut g, id)
+            start_sound(mut g, .Manatk, .Mobj(id))
+        }
+        .PairLeft => throw_pair(mut g, id, PAIR_TURN, 0, PAIR_TURN)
+        .PairRight => throw_pair(mut g, id, -PAIR_TURN, 0, -2 * PAIR_TURN)
+        .PairMiddle => throw_pair(mut g, id, 0, -PAIR_TURN / 2, PAIR_TURN / 2)
+        .KeenDies => end_keen(mut g, id)
+        .BfgSpray => spray(mut g, id)
+        .Swing => swing(mut g, id)
+        .Punch => punch_target(mut g, id)
+        .HomingMissile => throw_homing(mut g, id)
+        .Steer => steer(mut g, id)
+        .SpitSkull => {
+            face_target(mut g, id)
+            if g.mobjs[at].target is .Some(_) { spit_skull(mut g, id, 0) }
+        }
+        .Burst => {
+            g.mobjs[at].flags.solid = false
+            for turn in [HALF_TURN / 2, HALF_TURN, HALF_TURN / 2 * 3] { spit_skull(mut g, id, turn) }
+        }
+        .RaiseOrChase => {
+            if !raise_body(mut g, id) { chase(mut g, id) }
+        }
+        .Chant => start_sound(mut g, .Vilatk, .Mobj(id))
+        .Flame => light_flame(mut g, id)
+        .FlameStart | .FlameCrackle => {
+            start_sound(mut g, if action == .FlameStart { .Flamst } else { .Flame }, .Mobj(id))
+            move_flame(mut g, id)
+        }
+        .FlameMove => move_flame(mut g, id)
+        .FlameBlast => blast_target(mut g, id)
+        .BrainHurt => start_sound(mut g, .Bospn, .None)
+        .BrainDies => burn_brain(mut g, id)
+        .BrainFire => {
+            let x = g.mobjs[at].x.wrapping_add(spread(mut g) << 11)
+            add_fireball(mut g, x, g.mobjs[at].y)
+        }
+        .BrainEnds => g.level.exit = .Some(.Normal)
+        .BrainWakes => wake_brain(mut g)
+        .SpitCube => spit_cube(mut g, id)
+        .CubeSound => {
+            start_sound(mut g, .Boscub, .Mobj(id))
+            fly_cube(mut g, id)
+        }
+        .CubeFlies => fly_cube(mut g, id)
+    }
+}
+
+/// The cry of a death. Some monsters have several.
+priv fn scream(mut g: Game, id: MobjId) {
+    let m: view Mobj = g.mobjs[id.index.to_u64()]
+    let .Some(usual) = KINDS[m.kind.index()].death_sound else { return }
+    let sound: Sound = match usual {
+        .Pldeth => if g.doom2 && m.health < -50 { .Pdiehi } else { .Pldeth }
+        .Podth1 | .Podth2 => match random(mut g) % 3 {
+            0 => .Podth1
+            1 => .Podth2
+            _ => .Podth3
+        }
+        .Bgdth1 => if random(mut g) % 2 == 0 { .Bgdth1 } else { .Bgdth2 }
+        _ => usual
+    }
+    start_sound(mut g, sound, voice(g, id))
+}
+
+/// Where a cry comes from. Those of the two largest monsters are as loud everywhere.
+priv fn voice(g: Game, id: MobjId) -> SoundSource {
+    if is_huge(g.mobjs[id.index.to_u64()].kind) { .None } else { .Mobj(id) }
+}
+
+priv fn is_huge(kind: Kind) -> bool { kind is .Mastermind | .Cyberdemon }
+
+/// An object's part of a tic.
+priv fn mobj_turn(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    if g.mobjs[at].removed { return }
+    if g.mobjs[at].momx != 0 || g.mobjs[at].momy != 0 || g.mobjs[at].flags.skull_fly {
+        move_sideways(mut g, id)
+        if g.mobjs[at].removed { return }
+    }
+    if g.mobjs[at].z != g.mobjs[at].floor || g.mobjs[at].momz != 0 { move_up_or_down(mut g, id) }
+    if g.mobjs[at].removed { return }
+    if g.mobjs[at].tics == -1 {
+        if g.respawn && g.mobjs[at].flags.count_kill { wait_to_respawn(mut g, id) }
+        return
+    }
+    g.mobjs[at].tics -= 1
+    if g.mobjs[at].tics == 0 && g.mobjs[at].state is .Some(state) {
+        set_mobj_state(mut g, id, STATES[state.index()].next)
+    }
+}
+
+/// Counts the tics of a corpse. After 12 seconds it can come back in every 32nd tic.
+priv fn wait_to_respawn(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    g.mobjs[at].move_count += 1
+    if g.mobjs[at].move_count < 12 * 35 || g.level.time % 32 != 0 { return }
+    if random(mut g) <= 4 { respawn_monster(mut g, id) }
+}
+
+/// The map block around a point, if the blockmap reaches that far.
+@overflow(wrap)
+priv fn block_at(mut g: Game, x: i32, y: i32) -> Option<u64> {
+    let map: view Blockmap = g.level.blockmap
+    block_number(mut g, (x - map.x) >> BLOCK_SHIFT, (y - map.y) >> BLOCK_SHIFT)
+}
+
+/// The place of a map block in the lists, if the blockmap has this column and row.
+priv fn block_number(mut g: Game, column: i32, row: i32) -> Option<u64> {
+    let map: view Blockmap = g.level.blockmap
+    if column < 0 || column >= map.width || row < 0 || row >= map.height { return .None }
+    let block = (row * map.width + column).to_u64()
+    if block >= map.blocks.len() {
+        g.refused = "a trace has changed the size of the map, and something is in a block that it never had"
+        return .None
+    }
+    .Some(block)
+}
+
+/// The sector around a point.
+pub fn sector_at(l: Level, x: i32, y: i32) -> SectorId {
+    if l.nodes.is_empty() { return l.subsectors[0].sector }
+    let at = l.nodes.len() - 1
+    loop {
+        let side: u64 = if is_left(l.nodes[at], x, y) { 1 } else { 0 }
+        match l.nodes[at].children[side] {
+            .Node(index) => at = index.to_u64()
+            .Subsector(index) => return l.subsectors[index.to_u64()].sector
+        }
+    }
+}
+
+/// Whether a point is to the left of a node's line.
+pub fn is_left(node: Node, x: i32, y: i32) -> bool { is_left_of(node.x, node.y, node.dx, node.dy, x, y) }
+
+/// Whether `x`, `y` is to the left of the line that runs from a point in the direction `dx`, `dy`. As in
+/// v1.9, only the distance from a sloped line wraps, and the products lose the low half of its length.
+@overflow(wrap)
+pub fn is_left_of(from_x: i32, from_y: i32, dx: i32, dy: i32, x: i32, y: i32) -> bool {
+    if dx == 0 {
+        if x <= from_x { dy > 0 } else { dy < 0 }
+    } else if dy == 0 {
+        if y <= from_y { dx < 0 } else { dx > 0 }
+    } else {
+        let ax = x - from_x
+        let ay = y - from_y
+        if (dx ^ dy ^ ax ^ ay) < 0 {
+            (dy ^ ax) < 0
+        } else {
+            math.multiply(dx >> 16, ay) >= math.multiply(dy >> 16, ax)
+        }
+    }
+}

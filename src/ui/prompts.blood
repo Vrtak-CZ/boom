@@ -1,0 +1,89 @@
+namespace ui
+
+/// A text over the picture that waits for an answer.
+@derive(Copy, Eq)
+priv enum Prompt {
+    /// Notices, which any key closes.
+    NoGame
+    FullVersion
+    NoQuickSlot
+    /// In a game of several players.
+    NoNewGame
+    NoLoad
+    NoQuickLoad
+    NoEnd
+    /// Questions.
+    Nightmare
+    EndGame
+    QuickSave { slot: u64 }
+    QuickLoad { slot: u64 }
+    /// The tic chooses one of the texts.
+    Quit { text: u64, doom2: bool }
+}
+
+/// What the menus show in place of the name of a free slot.
+priv const FREE: str = "FREE"
+
+priv const ANY_KEY: str = "ANY KEY GOES ON"
+priv const YES_OR_NO: str = "Y: YES   N: NO"
+
+/// All of these are Boom's own words. The tic decides which one shows, and each has as many lines as the one of
+/// v1.9 with its number.
+priv const QUIT_TEXTS: [str; 8] = [
+    "LEAVE BOOM NOW?\nTHIS GAME ENDS WITH IT."
+    "STOP PLAYING?\nTHE NEXT GAME STARTS FROM THE MENU."
+    "CLOSE BOOM?\nONLY A SAVE KEEPS YOUR PLACE."
+    "ENOUGH FOR TODAY?\nTOMORROW IS FINE TOO."
+    "TIME FOR A BREAK?\nTHE PAUSE KEY WORKS AS WELL."
+    "END THIS SESSION?\nBOOM CLOSES ITS WINDOW THEN."
+    "IS IT LATE ALREADY?\nTHEN GOOD NIGHT."
+    "SWITCH BOOM OFF?"
+]
+priv const DOOM2_QUIT_TEXTS: [str; 8] = [
+    QUIT_TEXTS[0]
+    QUIT_TEXTS[1]
+    "CLOSE BOOM?\nONLY A SAVE\nKEEPS YOUR PLACE."
+    QUIT_TEXTS[3]
+    QUIT_TEXTS[4]
+    QUIT_TEXTS[5]
+    QUIT_TEXTS[6]
+    "SWITCH BOOM OFF?\nIT WILL BE QUIET."
+]
+
+priv fn is_question(p: Prompt) -> bool {
+    match p {
+        .NoGame | .FullVersion | .NoQuickSlot | .NoNewGame | .NoLoad | .NoQuickLoad | .NoEnd => false
+        .Nightmare | .EndGame | .QuickSave { .. } | .QuickLoad { .. } | .Quit { .. } => true
+    }
+}
+
+/// The lines of a prompt. Their number sets its place, so it is that of v1.9.
+priv fn lines_of(p: Prompt, names: [str; 6]) -> Vec<str> {
+    let lines: Vec<str> = match p {
+        .NoGame => ["START A GAME TO SAVE IT"]
+        .FullVersion => ["NOT IN THE SHAREWARE GAME", "", "THE FULL VERSION HAS THIS EPISODE"]
+        .NoQuickSlot => ["THERE IS NO QUICK SAVE YET"]
+        .NoNewGame => ["A NEW GAME CANNOT START HERE.", "THIS ONE IS FOR SEVERAL PLAYERS."]
+        .NoLoad => ["LOADING IS FOR ONE PLAYER ONLY"]
+        .NoQuickLoad => ["QUICK LOADING IS FOR ONE PLAYER ONLY"]
+        .NoEnd => ["ENDING A GAME IS FOR ONE PLAYER ONLY"]
+        .Nightmare => ["MONSTERS ARE FAST HERE AND COME BACK", "PLAY ON NIGHTMARE?"]
+        .EndGame => ["GIVE UP THIS GAME?"]
+        .QuickSave { slot } => ["SAVE AGAIN IN THIS SLOT:", "", "\"${names[slot]}\"?"]
+        .QuickLoad { slot } => ["LOAD THE QUICK SAVE:", "", "\"${names[slot]}\"?"]
+        .Quit { text, doom2 } => (if doom2 { DOOM2_QUIT_TEXTS[text] } else { QUIT_TEXTS[text] }).split("\n")
+    }
+    lines.push("")
+    lines.push(if is_question(p) { YES_OR_NO.clone() } else { ANY_KEY.clone() })
+    lines
+}
+
+/// Draws the lines one below the other, each in the middle, around the middle of the screen.
+priv fn draw_prompt(mut screen: Vec<u8>, w: wad.Wad, l: Letters, lines: Vec<str>) fails { Error } {
+    let height = l.height(w)?
+    let y = 100 - std.num.min(lines.len() * height / 2, 100)
+    for line in lines {
+        draw_text(l, mut screen, w, line, 160 - std.num.min(text_width(l, w, line)? / 2, 160), y)?
+        y += height
+    }
+}

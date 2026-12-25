@@ -1,0 +1,19 @@
+namespace ui
+
+// The numbers are those of the example in docs/behaviour/screen.md.
+test "the columns start by the random numbers, and the lowest decides the length" {
+    let draws: Vec<i32> = [math.RANDOM[(2 + i) % 256].to_i32() for i in 0u64..WIPE_DRAWS]
+    let wipe = Wipe.new([1u8; 64000].to_vec(), [2u8; 64000].to_vec(), draws)
+    assert wipe.places[..6].to_vec() == [-13i32, -13, -14, -14, -13, -12]
+    let pictures: i32 = 1
+    while !wipe.move_on() { pictures += 1 }
+    assert pictures == 42
+    assert wipe.screen() == [2u8; 64000].to_vec()
+}
+
+test "no column starts below -15 or above 0" {
+    let down: Vec<i32> = [if i == 0 { 14 } else { 0 } for i in 0u64..WIPE_DRAWS]
+    assert Wipe.new([], [], down).places[..4].to_vec() == [-14i32, -15, -15, -15]
+    let up: Vec<i32> = [if i == 0 { 1 } else { 2 } for i in 0u64..WIPE_DRAWS]
+    assert Wipe.new([], [], up).places[..4].to_vec() == [-1i32, 0, 0, 0]
+}

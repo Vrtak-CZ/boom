@@ -1,0 +1,176 @@
+namespace draw
+
+// docs/behaviour/drawing-floors.md describes all of this.
+
+/// Areas in a picture. v1.9 stops when it needs another one.
+priv const MOST_AREAS: u64 = 128
+
+/// The row of a sky texture that lies at the height of the eye.
+priv const SKY_MIDDLE: i32 = 100 << 16
+
+/// The parts of a picture that show the same floor or ceiling. Its rows are in `Renderer.rows`.
+@derive(Copy, Eq)
+priv struct Area {
+    priv height: i32
+    priv flat: play.FlatId
+    priv light: i32
+}
+
+/// The first and last row of an area in a column. As in v1.9 they keep 8 bits, which only matters once
+/// `Renderer.above` or `below` has wrapped. If the last one then comes before the first, none is drawn.
+@derive(Copy)
+priv struct Rows {
+    priv first: u8
+    priv last: u8
+}
+
+/// A column without rows.
+priv const NO_ROWS: Rows = Rows { first: 255, last: 0 }
+
+/// The rows to draw: the first, and the one after the last.
+priv fn Rows.range(rows: Rows) -> (u64, u64) {
+    if rows.first <= rows.last { (rows.first.to_u64(), rows.last.to_u64() + 1) } else { (0, 0) }
+}
+
+/// The oldest area with these properties, or a new one.
+priv fn find_area(mut r: Renderer, art: Art, height: i32, flat: play.FlatId, light: i32) -> u64 fails { ViewError } {
+    // All sky is the same.
+    let is_sky = flat == art.sky_floor
+    let wanted = Area { height: if is_sky { 0 } else { height }, flat, light: if is_sky { 0 } else { light } }
+    for i in 0..r.areas.len() {
+        if r.areas[i] == wanted { return i }
+    }
+    add_area(mut r, wanted)?
+}
+
+priv fn add_area(mut r: Renderer, area: Area) -> u64 fails { ViewError } {
+    if r.areas.len() == MOST_AREAS { fail .TooManyAreas }
+    r.areas.push(area)
+    for _ in 0..r.view.columns { r.rows.push(NO_ROWS) }
+    r.areas.len() - 1
+}
+
+/// The area that takes the rows of a piece of wall: a new one if it already has some in these columns.
+priv fn area_for(mut r: Renderer, area: Option<u64>, first: u64, last: u64) -> Option<u64> fails { ViewError } {
+    let .Some(index) = area else { return .None }
+    let start = index * r.view.columns
+    for x in first..=last {
+        if r.rows[start + x].first != NO_ROWS.first { return .Some(add_area(mut r, r.areas[index])?) }
+    }
+    area
+}
+
+/// Gives an area the rows of a column from `first` to the one before `end`, instead of any it has there.
+priv fn give(mut r: Renderer, area: Option<u64>, x: u64, first: i32, end: i32) {
+    let .Some(index) = area else { return }
+    if first < end { r.rows[index * r.view.columns + x] = Rows { first: first.to_u8(), last: (end - 1).to_u8() } }
+}
+
+/// Draws floors, ceilings and sky into the rows that the walls left to them.
+pub fn draw_planes(mut r: Renderer, g: play.Game, art: Art, eye: Eye) fails { ViewError } {
+    for i in 0..r.areas.len() {
+        if r.areas[i].flat == art.sky_floor {
+            draw_sky(mut r, art, eye, i)?
+        } else {
+            draw_area(mut r, g.level, art, eye, i)?
+        }
+    }
+}
+
+/// The sky looks the same from everywhere, and nothing changes its light.
+@overflow(wrap)
+priv fn draw_sky(mut r: Renderer, art: Art, eye: Eye, area: u64) fails { ViewError } {
+    let texture: view Texture = art.textures[r.sky.index.to_u64()]
+    for x in 0..r.view.columns {
+        let (first, end) = r.rows[area * r.view.columns + x].range()
+        if end == 0 { continue }
+        if first >= r.view.height || end > HEIGHT - r.view.top { fail .OutsideScreen }
+        paint(mut r.screen, r.view, art, Span {
+            tier: .Middle
+            x
+            top: first.to_i32()
+            bottom: end.to_i32() - 1
+            texture: r.sky
+            column: texture.wrap(((eye.angle + r.view.column_angles[x]) >> 22).to_i32())
+            place: SKY_MIDDLE
+            step: ((WIDTH << 16) / r.view.width).to_u32()
+            table: 0
+        })
+    }
+}
+
+/// Finds the unbroken runs of columns in each row of a floor or ceiling, and draws them.
+priv fn draw_area(mut r: Renderer, l: play.Level, art: Art, eye: Eye, index: u64) fails { ViewError } {
+    let area: view Area = r.areas[index]
+    let texels = art.floor(shown_floor(l, art, area.flat))?
+    let (across, down) = r.view.floor_step(eye.angle)
+    let floor = Floor {
+        height: math.magnitude(area.height.wrapping_sub(eye.z))
+        light: ((area.light >> 4) + eye.glare) << 4
+        across
+        down
+    }
+    // The column where the run in each row starts.
+    let starts: [u64; 200] = [0; 200]
+    let (old_first, old_end) = (0u64, 0u64)
+    for x in 0..=r.view.columns {
+        let (first, end) = if x < r.view.columns { r.rows[index * r.view.columns + x].range() } else { NO_ROWS.range() }
+        if end > r.view.height { fail .FloorOutsideView }
+        for y in old_first..std.num.min(old_end, first) { draw_run(mut r, art, eye, floor, texels, y, starts[y], x) }
+        for y in std.num.max(old_first, end)..old_end { draw_run(mut r, art, eye, floor, texels, y, starts[y], x) }
+        for y in first..std.num.min(end, old_first) { starts[y] = x }
+        for y in std.num.max(first, old_end)..end { starts[y] = x }
+        old_first = first
+        old_end = end
+    }
+}
+
+/// What all runs of a floor or ceiling share.
+@derive(Copy)
+priv struct Floor {
+    /// From the eye, up or down.
+    priv height: i32
+    priv light: i32
+    /// How far the place in the picture moves per column at distance 1.
+    priv across: i32
+    priv down: i32
+}
+
+/// Draws a row from the column `first` to the one before `end`.
+@overflow(wrap)
+priv fn draw_run(mut r: Renderer, art: Art, eye: Eye, floor: Floor, texels: [u8], y: u64, first: u64, end: u64) {
+    let v: view View = r.view
+    let distance = math.multiply(floor.height, v.row_distances[y])
+    let length = math.multiply(distance, v.column_stretches[first])
+    let direction = entry(eye.angle + v.column_angles[first])
+    let x = eye.x + math.multiply(math.cosine(direction), length)
+    let y_south = -eye.y - math.multiply(math.SINE[direction], length)
+    let place = joined(x, y_south)
+    let step = joined(math.multiply(distance, floor.across), math.multiply(distance, floor.down))
+    let table = if eye.colormap != 0 { eye.colormap } else { floor_light(floor.light, distance) }
+    let colours = art.colormap(table.to_u64())
+    let repeat = v.width / v.columns
+    let at = (v.top + y) * WIDTH + v.left + first * repeat
+    for _ in first..end {
+        let texel = byte_or_0(texels, (place >> 4 & 0xfc0 | place >> 26).to_u64())
+        let colour = byte_or_0(colours, texel.to_u64())
+        for i in 0..repeat { r.screen[at + i] = colour }
+        at += repeat
+        // What overflows from the lower half goes to the upper one, as in v1.9.
+        place += step
+    }
+}
+
+/// A place in a floor picture, which repeats after 64 units: across in the upper half, down in the lower.
+priv fn joined(across: i32, down: i32) -> u32 {
+    ((across >> 6).to_u32() << 16) | ((down >> 6).to_u32() & 0xffff)
+}
+
+/// The floor picture that an animation shows now, see `shown_part`.
+priv fn shown_floor(l: play.Level, art: Art, flat: play.FlatId) -> play.FlatId {
+    let lump = flat.lump.to_u64()
+    // v1.9 takes any lump, also one before the floor pictures.
+    if l.animated < 0 || lump < art.first_floor { return flat }
+    let shown = art.first_floor + shown(art.floor_animations, lump - art.first_floor, l.animated)
+    play.FlatId { lump: shown.to_u32() }
+}

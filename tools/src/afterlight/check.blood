@@ -1,0 +1,120 @@
+namespace afterlight.check
+
+pub const HELP: str = """
+Walks every route of the episode without monsters, then checks the three combat demos against the reference.
+Run it from the root of the repository.
+
+    build/tools afterlight-check
+"""
+
+/// The map, how to walk it and the map that follows, or 0 for the end of the episode.
+///
+/// Distances in tiles. East is forward, south is a strafe to the right.
+/// Hatches need a use from the right direction and a moment to open.
+const ROUTES: [(u64, str, u64); 10] = [
+    (1, "E5 open E5", 2),
+    (2, "E9 N2 E1", 3),
+    (3, "E1 N3 S3 E5 open E4", 4),
+    (3, "E6 N3 E3", 9),
+    (4, "E6 open E2 N3 E2", 5),
+    (5, "E5 N4 W2 E2 S4 E1 open E2 N4 E2 S1", 6),
+    (6, "E3 N1 E6 S1 down S3 E1", 7),
+    (7, "E9 N3 S3 W5 S2 down S2 E6", 8),
+    (8, "E11", 0),
+    (9, "E3 N3 E4 S3 E3", 4),
+]
+
+/// Presses that go into a script, one per tic.
+priv struct Walk {
+    priv script: str
+    priv tic: u64
+}
+
+priv fn Walk.press(mut w: Walk, count: u64, forward: i64, side: i64, turn: i64, buttons: u64) {
+    for _ in 0..count {
+        w.script.push("${w.tic} cmd 1 $forward $side $turn $buttons\n")
+        w.tic += 1
+    }
+}
+
+/// The script that walks a route.
+pub fn walk(route: str) -> str fails { tools.Error } {
+    let w = Walk { script: "", tic: 1 }
+    // Eight thrusts of 48 travel 128 units after friction. Coast before turning.
+    for leg in route.split(" ") {
+        if leg is "open" | "down" {
+            let turn: i64 = if leg == "down" { -16384 } else { 0 }
+            w.press(1, 48, 0, turn, 0)
+            w.press(1, 48, 0, 0, 0)
+            w.tic += 20
+            w.press(1, 0, 0, 0, 2)
+            w.tic += 36
+            w.press(2, -48, 0, 0, 0)
+            w.press(1, 0, 0, -turn, 0)
+            continue
+        }
+        let tiles = std.num.parse_u64(leg[1..leg.len()]) catch { _ => fail tools.Error { message: "bad leg: $leg" } }
+        let (forward, side) = match leg.byte(0) {
+            'E' => (48i64, 0i64)
+            'W' => (-48i64, 0i64)
+            'N' => (0i64, -48i64)
+            _ => (0i64, 48i64)
+        }
+        w.press(8 * tiles, forward, side, 0, 0)
+        w.tic += 48
+    }
+    w.press(4, 48, 0, 0, 0)
+    w.tic += 20
+    // Press the exit, finish counting, leave the results and the map.
+    for _ in 0..4 {
+        w.press(1, 0, 0, 0, 2)
+        w.tic += 5
+    }
+    w.script.push("${w.tic + 40} end\n")
+    w.script
+}
+
+/// Runs a program whose output goes where ours goes.
+priv fn start(program: str, move args: Vec<str>) needs { std.sys.Process } fails { tools.Error } {
+    let command = std.sys.Command { args, stdout: .Inherit, stderr: .Inherit, ..std.sys.command(program) }
+    let status = (std.sys.Process.run_status(command) catch { e => fail files.failure(e) }).status
+    if status != std.sys.Exit.Code(0) { fail tools.Error { message: "$program: $status" } }
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 0 { fail tools.usage(HELP) }
+    let folder = std.test.TempDir.with_prefix("afterlight") catch { e => fail files.failure(e) }
+    defer std.test.TempDir.close_quiet(move folder)
+    routes(folder.path())?
+    for demo in ["demo1", "demo2", "demo3"] {
+        let options: Vec<str> = ["compare", "screen", "-iwad", "boom.wad", "-playdemo", demo.clone(), "--mask", "0", "0", "320", "12"]
+        start(std.sys.Process.self_path() catch { e => fail files.failure(e) }, options)?
+    }
+}
+
+priv fn routes(folder: str) needs { std.sys.Host } fails { tools.Error } {
+    let script = std.path.join(folder, "route.script")
+    let trace = std.path.join(folder, "trace")
+    // Exercise discovery and the single-episode menu, including going back from difficulty.
+    let keys = "1 down escape\n2 down enter\n3 down backspace\n4 down enter\n5 down enter\n25 end\n"
+    files.write(script, std.bytes.of_str(keys))?
+    let records = ["--script", script.clone(), "--records", "full,track", "--trace", trace.clone()]
+    let discovery: Vec<str> = ["DOOMWADDIR=", "build/boom"]
+    for word in records { discovery.push(word.clone()) }
+    start("env", discovery)?
+    if !files.read_text(trace)?.lines().contains("track 5 start D_E1M1 loop") {
+        fail tools.Error { message: "New Game did not start Afterlight after choosing a difficulty" }
+    }
+    for (level, route, target) in ROUTES {
+        files.write(script, std.bytes.of_str(walk(route)?))?
+        let options: Vec<str> = ["-iwad", "boom.wad", "-nomonsters", "-warp", "1", "$level"]
+        for word in records { options.push(word.clone()) }
+        start("build/boom", options)?
+        let expected = if target == 0 { "D_VICTOR" } else { "D_E1M$target" }
+        let tracks = [line.clone() for line in files.read_text(trace)?.lines() if line.starts_with("track ")]
+        if !tracks.any({ line => line.contains(expected) }) {
+            fail tools.Error { message: "E1M$level $route did not reach $expected. Got ${std.text.join(tracks, ", ")}" }
+        }
+        files.print(std.bytes.of_str("E1M$level reached $expected\n"))?
+    }
+}

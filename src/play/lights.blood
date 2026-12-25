@@ -1,0 +1,159 @@
+namespace play
+
+/// Tics that a strobe is bright, and dark if it is a fast or a slow one.
+priv const STROBE_BRIGHT: i32 = 5
+pub const FAST_DARK: i32 = 15
+pub const SLOW_DARK: i32 = 35
+
+/// How much a glow changes in a tic.
+priv const GLOW_SPEED: i32 = 8
+
+/// Flickers at random.
+@derive(play.Kept)
+pub struct Blink {
+    pub sector: SectorId
+    pub bright: i32
+    pub dim: i32
+    pub left: i32
+}
+
+/// Flashes at fixed times.
+@derive(play.Kept)
+pub struct Strobe {
+    pub sector: SectorId
+    pub bright: i32
+    pub dim: i32
+    pub bright_time: i32
+    pub dark_time: i32
+    pub left: i32
+}
+
+/// Fades.
+@derive(play.Kept)
+pub struct Glow {
+    pub sector: SectorId
+    pub bright: i32
+    pub dim: i32
+    pub up: bool
+}
+
+/// Flickers like a flame.
+pub struct Fire {
+    pub sector: SectorId
+    pub bright: i32
+    pub dim: i32
+    pub left: i32
+}
+
+priv fn spawn_blink(mut g: Game, sector: SectorId) {
+    let bright = g.level.sectors[sector.index.to_u64()].light
+    let dim = lowest_light(g.level, sector)
+    let left = 1 + (random(mut g) & 64)
+    g.order.push(.Blink(g.blinks.len().to_u32()))
+    g.blinks.push(Blink { sector, bright, dim, left })
+}
+
+/// `left` is the first number of tics until it changes.
+priv fn spawn_strobe(mut g: Game, sector: SectorId, dark_time: i32, left: i32) {
+    let bright = g.level.sectors[sector.index.to_u64()].light
+    let lowest = lowest_light(g.level, sector)
+    let dim = if lowest == bright { 0 } else { lowest }
+    g.order.push(.Strobe(g.strobes.len().to_u32()))
+    g.strobes.push(Strobe { sector, bright, dim, bright_time: STROBE_BRIGHT, dark_time, left })
+}
+
+priv fn spawn_glow(mut g: Game, sector: SectorId) {
+    let bright = g.level.sectors[sector.index.to_u64()].light
+    let dim = lowest_light(g.level, sector)
+    g.order.push(.Glow(g.glows.len().to_u32()))
+    g.glows.push(Glow { sector, bright, dim, up: false })
+}
+
+/// Its dim light can be above the bright one, if no neighbour is darker.
+priv fn add_fire(mut g: Game, sector: SectorId) {
+    let bright = g.level.sectors[sector.index.to_u64()].light
+    let dim = lowest_light(g.level, sector) + 16
+    g.order.push(.Fire(g.fires.len().to_u32()))
+    g.fires.push(Fire { sector, bright, dim, left: 4 })
+}
+
+priv fn blink_turn(mut g: Game, index: u64) {
+    g.blinks[index].left -= 1
+    if g.blinks[index].left != 0 { return }
+    let sector = g.blinks[index].sector.index.to_u64()
+    let was_bright = g.level.sectors[sector].light == g.blinks[index].bright
+    g.level.sectors[sector].light = if was_bright { g.blinks[index].dim } else { g.blinks[index].bright }
+    let longest = if was_bright { 7 } else { 64 }
+    g.blinks[index].left = 1 + (random(mut g) & longest)
+}
+
+priv fn strobe_turn(mut g: Game, index: u64) {
+    g.strobes[index].left -= 1
+    if g.strobes[index].left != 0 { return }
+    let light: view Strobe = g.strobes[index]
+    let sector = light.sector.index.to_u64()
+    let was_dim = g.level.sectors[sector].light == light.dim
+    g.level.sectors[sector].light = if was_dim { light.bright } else { light.dim }
+    g.strobes[index].left = if was_dim { light.bright_time } else { light.dark_time }
+}
+
+/// It turns around without reaching its limits. A sector's light has 16 bits.
+priv fn glow_turn(mut g: Game, index: u64) {
+    let light: view Glow = g.glows[index]
+    let sector = light.sector.index.to_u64()
+    let step = if light.up { GLOW_SPEED } else { -GLOW_SPEED }
+    let next = (g.level.sectors[sector].light + step).to_i16().to_i32()
+    let turns = if light.up { next >= light.bright } else { next <= light.dim }
+    if turns { g.glows[index].up = !light.up } else { g.level.sectors[sector].light = next }
+}
+
+/// It compares the light it has now, but works out the next one from the bright light. A sector's
+/// light has 16 bits.
+priv fn fire_turn(mut g: Game, index: u64) {
+    g.fires[index].left -= 1
+    if g.fires[index].left != 0 { return }
+    let less = (random(mut g) & 3) * 16
+    let light: view Fire = g.fires[index]
+    let sector = light.sector.index.to_u64()
+    let too_dark = g.level.sectors[sector].light - less < light.dim
+    let next = if too_dark { light.dim } else { light.bright - less }
+    g.level.sectors[sector].light = next.to_i16().to_i32()
+    g.fires[index].left = 4
+}
+
+/// Gives all sectors with a tag the light of the first one's brightest neighbour. As long as that is 0,
+/// the next one looks again.
+priv fn light_brightest(mut g: Game, tag: i32) {
+    let light: i32 = 0
+    for sector in tagged_sectors(g.level, tag) {
+        if light == 0 {
+            for line in g.level.sectors[sector.index.to_u64()].lines {
+                if neighbour(g.level, line, sector) is .Some(other) {
+                    light = std.num.max(light, g.level.sectors[other.index.to_u64()].light)
+                }
+            }
+        }
+        g.level.sectors[sector.index.to_u64()].light = light
+    }
+}
+
+/// Starts a slow strobe in each sector with a tag, unless something moves it.
+priv fn start_strobes(mut g: Game, tag: i32) {
+    for sector in tagged_sectors(g.level, tag) {
+        if g.level.sectors[sector.index.to_u64()].mover is .Some(_) { continue }
+        let left = 1 + (random(mut g) & 7)
+        spawn_strobe(mut g, sector, SLOW_DARK, left)
+        g.level.sectors[sector.index.to_u64()].special = 0
+    }
+}
+
+/// The lowest light of a sector and its neighbours.
+priv fn lowest_light(l: Level, sector: SectorId) -> i32 {
+    let lowest = l.sectors[sector.index.to_u64()].light
+    for line in l.sectors[sector.index.to_u64()].lines {
+        if neighbour(l, line, sector) is .Some(other) {
+            lowest = std.num.min(lowest, l.sectors[other.index.to_u64()].light)
+        }
+    }
+    lowest
+}

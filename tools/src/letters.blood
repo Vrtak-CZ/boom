@@ -1,0 +1,49 @@
+namespace letters
+
+pub const HELP: str = """
+Writes an IWAD in which all letters of the messages look alike, and are so wide that only one fits in the line.
+
+    build/tools letters IWAD OUT [WIDTH]
+
+Then a message looks the same whatever its words are, and so does the title of a map. The letters are higher
+than the first one, `!`, which says how much of the border is erased and where the title goes.
+"""
+
+/// All columns share one post, in which no two neighbours are alike.
+priv fn picture(width: u16, height: u8) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for number in [width, height.to_u16(), 0, 0] { data.push_u16_le(number) }
+    for _ in 0..width { data.push_u32_le(8 + 4 * width.to_u32()) }
+    data.push_bytes([0, height, 0])
+    for row in 1..=height.to_u32() { data.push((row * 97).to_u8()) }
+    data.push_bytes([0, 0xFF])
+    data
+}
+
+pub fn make(iwad: [u8], width: u16) -> Vec<u8> fails { tools.Error } {
+    let entries = wad.open(iwad)?
+    let first = picture(width, 7)
+    let other = picture(width, 12)
+    let data = std.bytes.Bytes.with_capacity(iwad.len() + first.len() + other.len() + 16 * entries.len())
+    data.push_bytes(iwad)
+    data.push_bytes(first)
+    data.push_bytes(other)
+    for entry in mut entries {
+        if entry.name == wad.name("STCFN033") {
+            entry.start = iwad.len().to_i32()
+            entry.size = first.len().to_i32()
+        } else if std.bytes.starts_with(entry.name, b"STCFN0") {
+            entry.start = (iwad.len() + first.len()).to_i32()
+            entry.size = other.len().to_i32()
+        }
+    }
+    wad.close(move data, entries)
+}
+
+pub fn run(args: [str]) needs { std.os.Libc, std.sys.Host } fails { tools.Error } {
+    if args.len() != 2 && args.len() != 3 { fail tools.usage(HELP) }
+    let width = if args.len() == 3 { std.num.parse_i64(args[2]) catch { _ => fail tools.usage(HELP) } } else { 200 }
+    // A picture's size has 16 bits with a sign.
+    if width < 0 || width > 32767 { fail tools.usage(HELP) }
+    files.keep(args[1], make(files.read(args[0])?, width.to_u16())?)?
+}

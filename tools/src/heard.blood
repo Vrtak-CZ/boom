@@ -1,0 +1,40 @@
+namespace heard
+
+pub const HELP: str = """
+Checks what the window has played against the same run mixed by its script.
+
+    build/tools heard MIXED PLAYED
+
+Both files have pairs of 4 bytes. The queue adds silence, repeats single pairs, and leaves out sound if the machine
+is busy. So silent pairs do not count, and equal ones in a row count once. The rest must come in the order of
+MIXED, and at least half of it must be there.
+"""
+
+/// The pairs that count.
+priv fn pairs(sound: [u8]) -> Vec<u32> fails { tools.Error } {
+    if sound.len() % 4 != 0 { fail tools.Error { message: "the sound ends within a pair" } }
+    let result: Vec<u32> = []
+    for i in 0..sound.len() / 4 {
+        let pair = std.bytes.load_u32_le(sound, i * 4)
+        if pair != 0 && (result.is_empty() || pair != result[result.len() - 1]) { result.push(pair) }
+    }
+    result
+}
+
+pub fn check(mixed: [u8], played: [u8]) fails { tools.Error } {
+    let all = pairs(mixed)?
+    let some = pairs(played)?
+    if all.is_empty() { fail tools.Error { message: "the script makes no sound" } }
+    let at: u64 = 0
+    for pair in some {
+        while at < all.len() && all[at] != pair { at += 1 }
+        if at == all.len() { fail tools.Error { message: "the window makes another sound" } }
+        at += 1
+    }
+    if some.len() * 2 < all.len() { fail tools.Error { message: "the window loses its sound" } }
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 2 { fail tools.usage(HELP) }
+    check(files.read(args[0])?, files.read(args[1])?)?
+}

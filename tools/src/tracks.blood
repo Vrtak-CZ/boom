@@ -1,0 +1,27 @@
+namespace tracks
+
+pub const HELP: str = """
+Prints the names of a WAD's music lumps, which it knows by their first bytes.
+
+    build/tools tracks WAD
+"""
+
+pub fn names(data: [u8]) -> Vec<str> fails { tools.Error } {
+    let result: Vec<str> = []
+    for entry in wad.open(data)? {
+        // One without bytes can start anywhere.
+        if entry.size == 0 { continue }
+        let lump = wad.part(data, entry.start.to_i64(), entry.size.to_i64())?
+        if std.bytes.starts_with(lump, b"MUS\x1a") || std.bytes.starts_with(lump, b"MThd") {
+            result.push(entry.text()?)
+        }
+    }
+    result
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 1 { fail tools.usage(HELP) }
+    let found = names(files.read(args[0])?)?
+    if found.is_empty() { fail tools.Error { message: "${args[0]}: no music" } }
+    files.print("${std.text.join(found, "\n")}\n")?
+}

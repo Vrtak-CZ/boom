@@ -1,0 +1,103 @@
+namespace sound
+
+/// A WAD file with these sounds. They are empty, which counts only at the next upkeep.
+priv fn wad_with(sounds: [play.Sound]) -> wad.Wad fails { wad.Error } {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"PWAD")
+    data.push_u32_le(sounds.len().to_u32())
+    data.push_u32_le(12)
+    for sound in sounds {
+        data.push_bytes(b"\0\0\0\0\0\0\0\0")
+        let name = lump_name(sound)
+        data.push_str(name)
+        for _ in name.len()..8 { data.push_byte(0) }
+    }
+    let w = wad.Wad.new()
+    w.add(data.into_vec())?
+    w
+}
+
+priv fn all_sounds() -> wad.Wad fails { wad.Error } {
+    wad_with([.Telept, .Barexp, .Pistol, .Stnmov, .Posact, .Itemup])?
+}
+
+/// A request that is heard, from an object that is not the listener.
+priv fn from(sound: play.Sound, object: u32) -> play.SoundEvent {
+    .Start { sound, source: .Mobj(play.MobjId { index: object }), path: .None }
+}
+
+/// What the requests change, and how many random numbers they draw.
+priv fn ask(mut c: Channels, w: wad.Wad, sounds: Vec<play.SoundEvent>) -> (Vec<Change>, u8) fails { LumpError } {
+    let random: u8 = 0
+    c.changes.clear()
+    c.follow(w, play.Game { sounds: sounds.clone() }, mut random, 0)?
+    (c.changes.clone(), random)
+}
+
+priv fn started(channel: u64, sound: play.Sound, object: u32) -> Change {
+    .Start { channel, sound, source: .Mobj(play.MobjId { index: object }), volume: 64, separation: 128 }
+}
+
+// The examples in docs/behaviour/sound.md, "Examples". The channels hold these sounds of objects 0 to 7.
+priv fn mixed_channels(w: wad.Wad) -> Channels fails { LumpError } {
+    let c = Channels.new(8)
+    let held: Vec<play.Sound> = [.Telept, .Barexp, .Pistol, .Stnmov, .Posact, .Posact, .Posact, .Posact]
+    ask(mut c, w, [from(held[i], i.to_u32()) for i in 0u64..8])?
+    c
+}
+
+priv fn pistols(w: wad.Wad) -> Channels fails { LumpError } {
+    let c = Channels.new(8)
+    ask(mut c, w, [from(.Pistol, i) for i in 0u32..8])?
+    c
+}
+
+test "with full channels the first sound that is not more important gives way" {
+    let w = all_sounds()?
+    let c = mixed_channels(w)?
+    assert ask(mut c, w, [from(.Pistol, 9)])? == ([.Stop { channel: 2 }, started(2, .Pistol, 9)], 1)
+    c = mixed_channels(w)?
+    assert ask(mut c, w, [from(.Stnmov, 2)])? == ([.Stop { channel: 2 }, started(2, .Stnmov, 2)], 1)
+    c = pistols(w)?
+    // It gets no channel, but draws its number.
+    assert ask(mut c, w, [from(.Posact, 9)])? == ([], 1)
+    assert ask(mut c, w, [from(.Posact, 3)])? == ([.Stop { channel: 3 }, started(3, .Posact, 3)], 1)
+    c = pistols(w)?
+    assert ask(mut c, w, [from(.Telept, 10)])? == ([.Stop { channel: 0 }, started(0, .Telept, 10)], 1)
+}
+
+test "a source gives up its channel before a free one is sought" {
+    let w = all_sounds()?
+    let c = Channels.new(8)
+    ask(mut c, w, [from(.Pistol, 1), from(.Pistol, 2), from(.Pistol, 3), .Stop(play.MobjId { index: 1 })])?
+    assert ask(mut c, w, [from(.Posact, 3)])? == ([.Stop { channel: 2 }, started(0, .Posact, 3)], 1)
+}
+
+test "all sounds without a place are one source, and the listener is another" {
+    let w = all_sounds()?
+    let c = Channels.new(8)
+    let nowhere = play.SoundEvent.Start { sound: .Pistol, source: .None, path: .None }
+    ask(mut c, w, [.Start { sound: .Posact, source: .None, path: .None }])?
+    let replaced = Change.Start { channel: 0, sound: .Pistol, source: .None, volume: 64, separation: 128 }
+    assert ask(mut c, w, [nowhere, from(.Pistol, 0)])? == ([.Stop { channel: 0 }, replaced, started(1, .Pistol, 0)], 2)
+}
+
+test "a request out of reach changes nothing, not even the sound that the source has" {
+    let w = all_sounds()?
+    let c = Channels.new(8)
+    ask(mut c, w, [from(.Posact, 1)])?
+    let far = play.SoundPath { x: 1190 << 16, y: 0, listener_x: 0, listener_y: 0, listener_angle: 0 }
+    let source = play.SoundSource.Mobj(play.MobjId { index: 1 })
+    assert ask(mut c, w, [.Start { sound: .Pistol, source, path: .Some(far) }])? == ([], 0)
+}
+
+// Measured by leaving single sounds out of the shareware IWAD.
+test "only a sound that gets a channel needs its lump" {
+    let w = wad_with([.Pistol])?
+    let c = pistols(w)?
+    let far = play.SoundPath { x: 1190 << 16, y: 0, listener_x: 0, listener_y: 0, listener_angle: 0 }
+    ask(mut c, w, [.Start { sound: .Telept, source: .None, path: .Some(far) }, from(.Posact, 9)])?
+    assert (try ask(mut c, w, [from(.Telept, 2)])).err() == .Some(.MissingLump(.Telept))
+    // The sound that it replaces has already stopped.
+    assert c.changes == [.Stop { channel: 2 }]
+}

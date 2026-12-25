@@ -1,0 +1,380 @@
+namespace settings
+
+pub const HELP: str = """
+Writes settings files for the checks of docs/behaviour/files.md, and what is played with them.
+
+    build/tools settings DIR
+
+DIR/files gets files that Boom and the reference must read alike, most of them broken. DIR/dos gets files that v1.9
+reads in another way than the reference, each with lines that v1.9 made of it, see docs/behaviour/dos.md. DIR/runs gets pairs of a
+settings file and an input script. They are for the map that DIR/map, a list for `edit-map`, makes of E1M1:
+so many barrels that more than 8 sounds play at once.
+"""
+
+priv const NAMES: [str; 33] = [
+    "mouse_sensitivity", "sfx_volume", "music_volume", "show_messages", "key_right", "key_left", "key_up", "key_down",
+    "key_strafeleft", "key_straferight", "key_fire", "key_use", "key_strafe", "key_speed", "use_mouse", "mouseb_fire",
+    "mouseb_strafe", "mouseb_forward", "use_joystick", "joyb_fire", "joyb_strafe", "joyb_use", "joyb_speed", "screenblocks",
+    "detaillevel", "snd_channels", "snd_musicdevice", "snd_sfxdevice", "snd_sbport", "snd_sbirq", "snd_sbdma", "snd_mport", "usegamma",
+]
+/// The keys that a control can have, from a number on. The others have a fixed meaning or none.
+priv const NUMBERS: [(i64, str); 8] = [
+    (2, "1 2 3 4 5 6 7 8 9 0 minus equals backspace"), (16, "q w e r t y u i o p leftbracket rightbracket"),
+    (29, "ctrl a s d f g h j k l semicolon quote backquote shift backslash z x c v b n m comma period slash shift"),
+    (56, "alt space"), (72, "up"), (74, "minus left"), (77, "right"), (80, "down"),
+]
+
+/// The settings that are controls of the keyboard.
+priv fn controls() -> Vec<str> { NAMES[4..14].to_vec() }
+
+/// The largest value of a setting with which the program does not stop.
+priv fn limit(name: str) -> Option<i64> {
+    match name {
+        "sfx_volume" | "music_volume" => .Some(15)
+        "screenblocks" => .Some(11)
+        "usegamma" => .Some(4)
+        "snd_channels" => .Some(40)
+        _ => .None
+    }
+}
+
+/// The key with a number.
+priv fn key(number: i64) -> Option<str> {
+    for (first, names) in NUMBERS {
+        let names = names.split(" ")
+        if number >= first && number < first + names.len().to_i64() { return .Some(names[(number - first).to_u64()].clone()) }
+    }
+    .None
+}
+
+priv fn octal(number: u64) -> str {
+    if number < 8 { "$number" } else { "${octal(number / 8)}${number % 8}" }
+}
+
+priv fn odd_number(mut rng: random.Random, name: str) -> str {
+    let number: i64 = 0
+    if limit(name) is .Some(most) {
+        number = rng.within(if name == "screenblocks" { 1 } else { 0 }, most)
+    } else if name.contains("b_") {
+        // It crashes if the number of a button is too large.
+        number = rng.within(-300, 3)
+    } else {
+        let small = rng.within(0, 99)
+        let middle = rng.within(-300, 300)
+        number = rng.choice([small, middle, rng.within(-(1 << 35), 1 << 35)])
+    }
+    let sign = if number < 0 { "-" } else { "" }
+    let size = number.abs().to_u64()
+    let text = rng.choice(["$number", "${sign}0x${std.text.fmt_hex_u64(size, 1)}", "$number", "${sign}0${octal(size)}"])
+    let plus = rng.choice(["", "", if number < 0 { "" } else { "+" }])
+    "$plus$text${rng.choice(["", "", "xyz", ".9", " 7", "\r", "\t"])}"
+}
+
+priv fn odd_text(mut rng: random.Random) -> str {
+    let letters: str = "abc XYZ0\t\""
+    let text: str = ""
+    for _ in 0..rng.within(0, 40) {
+        let at = rng.below(letters.len())
+        text.push(letters[at..at + 1])
+    }
+    rng.choice(["\"$text\"", "\"$text\"", "\"$text\" ", "\"$text", "x$text", "\"\"", "\""])
+}
+
+/// All settings in another order, some of them twice or missing, with odd space between them.
+priv fn odd_file(mut rng: random.Random) -> str {
+    // Python's `choices`.
+    let names: Vec<str> = [NAMES[(rng.fraction() * NAMES.len().to_f64()).to_u64()].clone() for _ in 0..40]
+    let lines: Vec<(str, str)> = []
+    for name in names {
+        let number = odd_number(mut rng, name)
+        if !number.contains("\r") { number = rng.choice([number.clone(), number.clone(), "\"$number\""]) }
+        lines.push((name.clone(), number))
+    }
+    for _ in 0..12 {
+        let name: str = "chatmacro${rng.below(10)}"
+        lines.push((name, odd_text(mut rng)))
+    }
+    rng.shuffle(mut lines)
+    let result: str = ""
+    for (name, text) in lines {
+        let space = rng.choice([" ", "\t\t", " \n  "])
+        result.push("$name$space$text${rng.choice(["\n", "\n\n \n"])}")
+    }
+    result
+}
+
+priv fn odd_bytes(mut rng: random.Random) -> Vec<u8> {
+    let lines: Vec<str> = []
+    for _ in 0..9 {
+        let name = rng.choice(controls())
+        lines.push("$name ${rng.within(0, 99)}")
+    }
+    for n in 0..9 { lines.push("chatmacro$n ${odd_text(mut rng)}") }
+    let data = std.bytes.of_str(std.text.join(rng.sample(lines, 18), "\n"))
+    for _ in 0..14 {
+        let at = rng.below(data.len())
+        let byte = rng.choice([0u8, 0, 1, 127, 128, 200, 233, 255])
+        data = edits.flat<u8>([data[..at].to_vec(), [byte], data[at..].to_vec()])
+    }
+    data
+}
+
+/// A file with a text or bytes.
+priv fn file(name: str, bytes: [u8]) -> files.File { files.File { name: name.clone(), bytes: bytes.to_vec() } }
+
+/// Files that Boom and the reference must read alike.
+priv fn alike(mut out: Vec<files.File>, mut rng: random.Random) {
+    out.push(file("files/empty", []))
+    for i in 0..4 { out.push(file("files/odd$i", odd_file(mut rng))) }
+    // No value, a value that is none, and what they take in its place: the next line, and the last number. The
+    // reference then takes what its memory holds, so none of these may be a button, with which it can crash.
+    out.push(file(
+        "files/missing"
+        "key_up\n\nkey_down 45\nkey_use 33\nfoo 5\nsnd_sbirq x\nchatmacro3 7\nsnd_sbdma 0xzz\nsnd_mport -\nkey_fire"
+    ))
+    out.push(file(
+        "files/unknown"
+        "SFX_VOLUME 3\n# usegamma 2\nchatmacro10 \"x\"\nchatmacro \"x\"\nsfx_volume2 3\nsfx_volum 3\nkey_up 30\nkey_up 31"
+    ))
+    let long_name = std.text.repeat("k", 79)
+    let text = std.text.repeat("x", 121)
+    let name = std.text.repeat("k", 85)
+    out.push(file(
+        "files/long"
+        "chatmacro0 \"$text\"\nsfx_volume 6\nkey_up 30\n$name 5\nkey_down 31\n${long_name}key_use 5\nkey_left 32\n"
+    ))
+    // The longest value, one more, and a name that takes the rest of its own word as the value.
+    let longest = std.text.repeat("y", 97)
+    let longer = std.text.repeat("z", 98)
+    out.push(file(
+        "files/limits"
+        "chatmacro1 \"$longest\"\nkey_up 30\nchatmacro2 \"$longer\"\nkey_down 31\nkey_left 32\n${long_name}5\nkey_right 33"
+    ))
+    out.push(file("files/dos", b"sfx_volume\t\t5\r\nchatmacro0\t\t\"ab\"\r\nkey_speed\t\t42\r\nchatmacro1\t\t\"\xe9\xff\"\r\n"))
+    // Zero bytes and bytes that are not ASCII, at the end of a value and elsewhere.
+    let bytes: Vec<u8> = b"key_up\0 hi 31\nkey_down 3\x002\nchatmacro0 \"ab\"\xe9\nchatmacro1 \"\xe9b\"\x7f\nchatmacro2 \"a\0b\"\n"
+    bytes.push_bytes(b"chatmacro3 \0\"c\"\nchatmacro4 d\xff\ne\0key_left 5\n\0key_use 6\nkey_fire\xe9 7\nkey_speed 42\xe9 8")
+    out.push(file("files/bytes", bytes))
+    for i in 0..4 { out.push(file("files/bytes$i", odd_bytes(mut rng))) }
+}
+
+/// Files that v1.9 reads in another way.
+priv fn dos(mut out: Vec<files.File>) {
+    // The last number that was read, whatever its name, but not one in quotation marks.
+    out.push(files.lines("dos/last", [
+        "key_up 30", "foo 45", "key_down x", "chatmacro3 7", "key_left y", "chatmacro4 \"88\"", "key_right z", "foo \"99\"",
+        "key_use -", "foo 0x1Fz", "key_fire .",
+    ]))
+    out.push(files.lines("dos/last.lines", [
+        "key_up 30", "key_down 45", "key_left 7", "key_right 7", "chatmacro4 \"88\"", "key_use 7", "key_fire 31",
+    ]))
+    // 99 characters, then more. The setting is lost, but not what follows, and a number still counts as the last one.
+    let fits = std.text.repeat("a", 97)
+    let over = std.text.repeat("b", 98)
+    let far_over = std.text.repeat("c", 110)
+    let long: str = "chatmacro0 \"$fits\"\nsfx_volume 6\nchatmacro1 \"$over\"\nkey_up 30\nchatmacro2 \"$far_over\"\nkey_down 31\n"
+    let long_lines: Vec<str> = [
+        "chatmacro0 \"$fits\"", "sfx_volume 6", "chatmacro1 \"Ready.\"", "key_up 30", "chatmacro2 \"Follow me.\"", "key_down 31",
+    ]
+    out.push(file("dos/long", long))
+    out.push(files.lines("dos/long.lines", long_lines))
+    out.push(file("dos/long_cr", long.replace("\n", "\r\n")))
+    out.push(files.lines("dos/long_cr.lines", long_lines))
+    let space = std.text.repeat(" ", 97)
+    let more_space = std.text.repeat(" ", 110)
+    out.push(file("dos/long_number", "key_up 30\nkey_down 44$space\nkey_left x\nkey_right 45$more_space\nkey_use y\n"))
+    out.push(files.lines("dos/long_number.lines", ["key_up 30", "key_down 44", "key_left 44", "key_right 77", "key_use 45"]))
+    let second = std.text.repeat("f", 120)
+    out.push(file("dos/twice", "chatmacro0 \"first\"\nchatmacro0 \"$second\"\nkey_up 30\n"))
+    out.push(files.lines("dos/twice.lines", ["chatmacro0 \"first\"", "key_up 30"]))
+    // The last character of a text goes, whatever it is.
+    let ends: Vec<u8> = b"chatmacro0 \"ab\"x\nchatmacro1 \"cd\" \nchatmacro2 \"ef\nchatmacro3 \"\nchatmacro4 \"\"\nchatmacro5 \"g\0h\"\n"
+    ends.push_bytes(b"chatmacro6 \"ij\"\xe9\nchatmacro7 \"kl\"\t\nchatmacro8 \"m\"n\"\nchatmacro9 \"")
+    let texts = ["ab\"", "cd\"", "e", "", "", "", "ij\"", "kl\"", "m\"n", ""]
+    let end_lines: Vec<str> = ["chatmacro$number \"${texts[number]}\"" for number in 0..texts.len()]
+    out.push(file("dos/ends", ends))
+    out.push(files.lines("dos/ends.lines", end_lines))
+    let ends_cr: Vec<u8> = []
+    for byte in ends {
+        if byte == '\n' { ends_cr.push('\r') }
+        ends_cr.push(byte)
+    }
+    out.push(file("dos/ends_cr", ends_cr))
+    out.push(files.lines("dos/ends_cr.lines", end_lines))
+}
+
+/// A settings file, and the script of a run with it.
+priv fn run_with(mut out: Vec<files.File>, name: str, channels: i64, settings: [(str, i64)], unsorted: [(i64, str)]) {
+    let lines: Vec<str> = ["snd_channels $channels"]
+    for (key, value) in settings { lines.push("$key $value") }
+    out.push(files.lines("runs/$name.settings", lines))
+    let events = unsorted.to_vec()
+    events.sort_by_key { event => event.0 }
+    let script: Vec<str> = ["$tic $event" for (tic, event) in events]
+    script.push("${events[events.len() - 1].0 + 12} end")
+    out.push(files.lines("runs/$name.script", script))
+}
+
+priv fn play(mut out: Vec<files.File>, name: str, settings: [(str, i64)], events: [(i64, str)]) {
+    run_with(mut out, name, 8, settings, events)
+}
+
+/// Presses one key after the other, from tic `start` on, each for `held` tics.
+priv fn press(keys: [str], start: i64, held: i64, step: i64) -> Vec<(i64, str)> {
+    let events: Vec<(i64, str)> = []
+    let tic = start
+    for key in keys {
+        events.push((tic, "down $key"))
+        events.push((tic + held, "up $key"))
+        tic += step
+    }
+    events
+}
+
+/// Presses and lets go of keys at random, with some movements of the mouse.
+priv fn shuffled(mut rng: random.Random, keys: [str], tics: i64) -> Vec<(i64, str)> {
+    let held: Set<str> = Set.new()
+    let events: Vec<(i64, str)> = []
+    for tic in 2i64..tics {
+        if rng.fraction() < 0.35 {
+            let count = rng.choice([1u64, 1, 2, 3])
+            for key in rng.sample(keys, count) {
+                if held.remove(key) {
+                    events.push((tic, "up $key"))
+                } else {
+                    events.push((tic, "down $key"))
+                    let _ = held.insert(key.clone())
+                }
+            }
+        }
+        if rng.fraction() < 0.2 {
+            let x = rng.within(-60, 60)
+            events.push((tic, "mouse $x ${rng.within(-60, 60)}"))
+        }
+    }
+    events
+}
+
+/// A value for each control of the keyboard.
+priv fn keyboard(numbers: [i64]) -> Vec<(str, i64)> { [(controls()[i].clone(), numbers[i]) for i in 0..numbers.len()] }
+
+priv fn controlled(mut out: Vec<files.File>, mut rng: random.Random) {
+    // Eight of the ten controls show by themselves. Numbers without a key do nothing.
+    let numbers: Vec<i64> = [number for number in 0i64..81 if key(number).is_some()]
+    numbers.append_copy([55, 58, 126, 128, 200, -5])
+    rng.shuffle(mut numbers)
+    let seen: Vec<str> = [name.clone() for name in controls() if name != "key_strafe" && name != "key_speed"]
+    let from: u64 = 0
+    while from < numbers.len() {
+        let mine = numbers[from..std.num.min(from + 8, numbers.len())]
+        // Two keys can have the same name, and those of the menus change the view as well.
+        let names: Vec<str> = []
+        for number in mine { if key(number) is .Some(name) { names.push(name.clone()) } }
+        let settings: Vec<(str, i64)> = [(seen[i].clone(), mine[i]) for i in 0..mine.len()]
+        from += mine.len()
+        play(mut out, "keys${(numbers.len() - from) / 8}", settings, press(names, 2, 4, 6))
+    }
+
+    let mouse: Vec<str> = ["mouse1", "mouse2", "mouse3"]
+    let old = "up down left right ctrl shift alt space comma period".split(" ")
+    let own = [33i64, 31, 18, 32, 17, 19, 42, 16, 57, 29]
+    let new: Vec<str> = []
+    for number in own { if key(number) is .Some(name) { new.push(name.clone()) } }
+    let mixed = keyboard(own)
+    let buttons: Vec<(str, i64)> = [("mouseb_fire", 2), ("mouseb_strafe", 0), ("mouseb_forward", 1)]
+    mixed.append_move(buttons)
+    // With a value for everything that a run can show.
+    let rest: Vec<(str, i64)> = [
+        ("sfx_volume", 12), ("music_volume", 3), ("usegamma", 3), ("screenblocks", 6), ("detaillevel", 1), ("mouse_sensitivity", 8),
+        ("show_messages", 0),
+    ]
+    let keys = edits.flat<str>([new, mouse.clone()])
+    play(mut out, "all", edits.flat<(str, i64)>([mixed.clone(), rest]), shuffled(mut rng, keys, 300))
+    mixed.push(("mouse_sensitivity", 0))
+    play(mut out, "old", mixed, shuffled(mut rng, edits.flat<str>([old, mouse.clone()]), 200))
+    // One key for several controls, also one that chooses a weapon, and buttons that do nothing or everything.
+    play(mut out, "shared", [
+        ("key_up", 30), ("key_fire", 30), ("key_use", 2), ("key_straferight", 2), ("key_speed", 30), ("key_left", 200), ("key_right", -5),
+        ("mouseb_fire", -1), ("mouseb_strafe", 2), ("mouseb_forward", 2),
+    ], shuffled(mut rng, edits.flat<str>([["a", "1", "left", "right"], mouse]), 200))
+    // The keys that do something else, here with a menu open and without.
+    let others = "enter pause pause f12 f11 tab enter tab escape escape f1 escape backspace enter f1 f11 f12 enter".split(" ")
+    play(mut out, "fixed", keyboard([28, 69, 88, 87, 15, 1, 59, 14, 56, 54]), press(others, 2, 4, 6))
+    // Controls on letters that also type codes. A key that is no letter breaks one, and so does an old control.
+    let codes: Vec<str> = []
+    for part in ["iddqd", "idfa", "idkfa", "idd", "up", "qd", "idd", "shift", "qdiddqd", "idbeholdv"] {
+        if part == "up" || part == "shift" {
+            codes.push(part.clone())
+        } else {
+            for i in 0..part.len() { codes.push(part[i..i + 1].clone()) }
+        }
+    }
+    play(mut out, "codes", [
+        ("key_up", 23), ("key_fire", 32), ("key_right", 16), ("key_use", 33), ("key_strafeleft", 30), ("key_left", 37),
+    ], press(codes, 2, 2, 3))
+    let wild: Vec<(i64, str)> = []
+    for tic in 2i64..60 {
+        let x = rng.within(-32768, 32767)
+        wild.push((tic, "mouse $x ${rng.within(-32768, 32767)}"))
+    }
+    play(mut out, "wild", [("mouse_sensitivity", 100000)], wild)
+}
+
+priv fn menus(mut out: Vec<files.File>) {
+    // In tic 1 `f11` leaves the numbers without colours before the first picture.
+    for gamma in [5i64, 1000, -1] { play(mut out, "gamma$gamma", [("usegamma", gamma)], press(["f11", "f11"], 1, 4, 20)) }
+    // Numbers of which only the low 32 bits of 8 times the value count, and the smallest one.
+    let large = "f4 right right left down right left left escape escape o enter m m right left".split(" ")
+    play(mut out, "large", [
+        ("mouse_sensitivity", 1 << 29), ("sfx_volume", (1 << 29) + 1), ("music_volume", (1 << 29) + 2),
+    ], press(large, 2, 1, 4))
+    play(mut out, "smallest", [("mouse_sensitivity", -(1 << 31))], press("escape o enter m m right left left".split(" "), 2, 1, 4))
+    // The options menu has no picture for these. The message about messages keeps others away for 140 tics, and only then
+    // `f5` shows whether they are on.
+    for messages in [2i64, -1] {
+        play(mut out, "messages$messages", [("show_messages", messages)], press("f8 f5 f8 f8 f5".split(" "), 2, 4, 150))
+    }
+
+    // The menus and direct keys, from values at the ends and beyond. `s` finds the volumes, then the size.
+    let volumes = "f8 minus f5 f11 f4 right down right right escape escape o enter m m right left left".split(" ")
+    let sizes = "s s right left left left escape equals equals f5 f8 f11".split(" ")
+    let events = press(edits.flat<str>([volumes, sizes]), 2, 1, 4)
+    play(mut out, "menu", [("screenblocks", 9)], events)
+    play(mut out, "ends", [
+        ("screenblocks", 11), ("mouse_sensitivity", 12), ("sfx_volume", 15), ("music_volume", 15), ("usegamma", 4),
+    ], events)
+    play(mut out, "small", [
+        ("screenblocks", 2), ("mouse_sensitivity", -2), ("sfx_volume", 0), ("music_volume", 0), ("show_messages", 0),
+    ], events)
+    play(mut out, "smaller", [("screenblocks", 1), ("mouse_sensitivity", 9), ("detaillevel", 1)], events)
+}
+
+/// The files, some of them in the folders `files`, `dos` and `runs`.
+pub fn settings() -> Vec<files.File> {
+    let out: Vec<files.File> = []
+    let rng = random.Random.of_number(30)
+    alike(mut out, mut rng)
+    dos(mut out)
+
+    let map: Vec<str> = ["thing all gone", "line all special=0", "sector all special=0", "thing new x=1424 y=-3584 number=1"]
+    for i in 0i64..24 { map.push("thing new x=${1720 + 30 * (i / 4)} y=${-3660 + 40 * (i % 4)} number=2035") }
+    out.push(files.lines("map", map))
+    let blast: Vec<(i64, str)> = [(tic, "cmd 1 0 0 0 ${if tic % 19 < 12 { 1i64 } else { 0 }}") for tic in 20i64..150]
+    for channels in [0i64, 1, 2, 3, 4, 5, 6, 7, 8, 9, 40] { run_with(mut out, "channels$channels", channels, [], blast) }
+    controlled(mut out, mut rng)
+    menus(mut out)
+    out
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs } fails { tools.Error } {
+    if args.len() == 0 { fail tools.usage(HELP) }
+    let out = settings()
+    try {
+        std.sys.Fs.make_dir_all(args[0])?
+        // They must be new.
+        for name in ["files", "dos", "runs"] { std.sys.Fs.create_dir(std.path.join(args[0], name))? }
+    } catch {
+        e => fail files.failure(e)
+    }
+    files.write_all(args[0], out)?
+}

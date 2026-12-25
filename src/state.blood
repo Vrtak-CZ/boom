@@ -1,0 +1,250 @@
+namespace trace
+
+/// The state text of `docs/trace.md`, in a level. `line` is the trace line that it stands for.
+pub fn state(w: wad.Wad, g: play.Game, line: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let l: view play.Level = g.level
+    out.push_str("$line\nlevel ${l.name} skill=${g.skill} kills=${l.kills} items=${l.items}")
+    out.push_str(" secrets=${l.secrets} time=${l.time} random=${g.random}\n")
+    for i in 0u64..4 {
+        if g.playing[i] { push_player(mut out, g, i) }
+    }
+    for thinker in g.order {
+        match thinker {
+            .Mobj(id) => push_mobj(mut out, g, id)
+            .Door(index) => push_door(mut out, g.doors[index.to_u64()])
+            .Floor(index) => push_floor(mut out, w, g.floors[index.to_u64()])
+            .Lift(index) => push_lift(mut out, g.lifts[index.to_u64()])
+            .Ceiling(index) => push_ceiling(mut out, g.ceilings[index.to_u64()])
+            .Blink(index) => {
+                let light: view play.Blink = g.blinks[index.to_u64()]
+                out.push_str("blink ${light.sector.index} bright=${light.bright} dim=${light.dim} left=${light.left}\n")
+            }
+            .Strobe(index) => {
+                let light: view play.Strobe = g.strobes[index.to_u64()]
+                out.push_str("strobe ${light.sector.index} bright=${light.bright} dim=${light.dim}")
+                out.push_str(" brighttime=${light.bright_time} darktime=${light.dark_time} left=${light.left}\n")
+            }
+            .Glow(index) => {
+                let light: view play.Glow = g.glows[index.to_u64()]
+                let motion = if light.up { "up" } else { "down" }
+                out.push_str("glow ${light.sector.index} bright=${light.bright} dim=${light.dim} move=$motion\n")
+            }
+            .Fire(index) => {
+                let light: view play.Fire = g.fires[index.to_u64()]
+                out.push_str("fire ${light.sector.index} bright=${light.bright} dim=${light.dim} left=${light.left}\n")
+            }
+        }
+    }
+    for i in 0..l.sectors.len() {
+        let sector: view play.Sector = l.sectors[i]
+        out.push_str("sector $i floor=${sector.floor} ceiling=${sector.ceiling} light=${sector.light}")
+        out.push_str(" special=${sector.special} floortex=")
+        push_name(mut out, w.lumps[sector.floor_flat.lump.to_u64()].name)
+        out.push_str(" ceiltex=")
+        push_name(mut out, w.lumps[sector.ceiling_flat.lump.to_u64()].name)
+        out.push_str(" noise=${object(g, sector.noise)}\n")
+    }
+    for i in 0..l.lines.len() {
+        let one: view play.Line = l.lines[i]
+        let changed = one.special != l.first_specials[i] || side_changed(l, one.front)
+            || one.back is .Some(back) && side_changed(l, back)
+        if !changed { continue }
+        out.push_str("line $i special=${one.special}")
+        push_side(mut out, g, "front", .Some(one.front))
+        push_side(mut out, g, "back", one.back)
+        out.push_byte('\n')
+    }
+    out
+}
+
+/// The state text while no level shows but `what`, such as `title`.
+pub fn state_between(g: play.Game, line: str, what: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$line\n$what random=${g.random}\n")
+    out
+}
+
+priv fn side_changed(l: play.Level, id: play.SideId) -> bool {
+    let side: view play.Side = l.sides[id.index.to_u64()]
+    let first: view play.Side = l.first_sides[id.index.to_u64()]
+    side.x != first.x || side.upper != first.upper || side.middle != first.middle || side.lower != first.lower
+}
+
+priv fn push_side(mut out: std.bytes.Bytes, g: play.Game, name: str, id: Option<play.SideId>) {
+    let .Some(side_id) = id else {
+        out.push_str(" $name=- ${name}x=-")
+        return
+    }
+    let side: view play.Side = g.level.sides[side_id.index.to_u64()]
+    out.push_str(" $name=")
+    push_texture(mut out, g, side.upper)
+    out.push_byte(',')
+    push_texture(mut out, g, side.middle)
+    out.push_byte(',')
+    push_texture(mut out, g, side.lower)
+    out.push_str(" ${name}x=${side.x}")
+}
+
+priv fn push_player(mut out: std.bytes.Bytes, g: play.Game, index: u64) {
+    let p: view play.Player = g.players[index]
+    let state = match p.state {
+        .Alive => "alive"
+        .Dead => "dead"
+        .Reborn => "reborn"
+    }
+    out.push_str("player ${index + 1} state=$state object=${object(g, p.mobj)} health=${p.health}")
+    out.push_str(" armor=${p.armor} class=${p.armor_class}")
+    let kinds = ["bullets", "shells", "rockets", "cells"]
+    for i in 0u64..4 { out.push_str(" ${kinds[i]}=${p.ammo[i]}/${p.max_ammo[i]}") }
+    out.push_str(" backpack=${digit(p.backpack)} keys=")
+    for key in p.keys { out.push_str(digit(key)) }
+    out.push_str(" weapons=")
+    for owned in p.weapons { out.push_str(digit(owned)) }
+    let next = if p.next_weapon is .Some(weapon) { weapon_name(weapon) } else { "-" }
+    out.push_str(" weapon=${weapon_name(p.weapon)} next=$next")
+    out.push_str(" invulnerable=${p.invulnerable} berserk=${p.berserk} invisible=${p.invisible}")
+    out.push_str(" suit=${p.suit} map=${p.map} goggles=${p.goggles}")
+    out.push_str(" kills=${p.kills} items=${p.items} secrets=${p.secrets}")
+    out.push_str(" frags=${p.frags[0]},${p.frags[1]},${p.frags[2]},${p.frags[3]}")
+    out.push_str(" refire=${p.refire} attack=${digit(p.attack_down)} use=${digit(p.use_down)} cheats=")
+    out.push_str(if p.god && p.no_clip { "god,noclip" } else if p.god { "god" }
+        else if p.no_clip { "noclip" } else { "-" })
+    out.push_str(" eyez=${p.view_z} eyeheight=${p.view_height} eyerise=${p.delta_view_height}")
+    out.push_str(" bob=${p.bob} red=${p.damage_count} gold=${p.bonus_count} glare=${p.extra_light}")
+    out.push_str(" colormap=${p.fixed_colormap} attacker=${object(g, p.attacker)}")
+    let c: view play.Command = p.command
+    out.push_str(" forward=${c.forward} side=${c.side} turn=${c.turn} buttons=${c.buttons}\n")
+    push_gun(mut out, g, index, "weapon", p.sprites[play.WEAPON])
+    push_gun(mut out, g, index, "flash", p.sprites[play.FLASH])
+}
+
+priv fn push_gun(mut out: std.bytes.Bytes, g: play.Game, player: u64, name: str, sprite: play.WeaponSprite) {
+    if sprite.state is .None { return }
+    out.push_str("gun ${player + 1} $name")
+    push_times(mut out, g, sprite.state, sprite.tics)
+    out.push_str(" x=${sprite.x} y=${sprite.y}\n")
+}
+
+priv fn push_mobj(mut out: std.bytes.Bytes, g: play.Game, id: play.MobjId) {
+    let m: view play.Mobj = g.mobjs[id.index.to_u64()]
+    if m.removed { return }
+    out.push_str("object ${id.index} kind=${kind_name(play.KINDS[m.kind.index()])}")
+    out.push_str(" x=${m.x} y=${m.y} z=${m.z} angle=${m.angle}")
+    out.push_str(" momx=${m.momx} momy=${m.momy} momz=${m.momz} floor=${m.floor} ceiling=${m.ceiling}")
+    out.push_str(" radius=${m.radius} height=${m.height}")
+    push_times(mut out, g, m.state, m.tics)
+    out.push_str(" flags=")
+    push_flags(mut out, m.flags)
+    let direction = match m.move_dir {
+        .Some(.East) => "e"
+        .Some(.Northeast) => "ne"
+        .Some(.North) => "n"
+        .Some(.Northwest) => "nw"
+        .Some(.West) => "w"
+        .Some(.Southwest) => "sw"
+        .Some(.South) => "s"
+        .Some(.Southeast) => "se"
+        .None => "-"
+    }
+    out.push_str(" health=${m.health} dir=$direction steps=${m.move_count} target=${object(g, m.target)}")
+    out.push_str(" grudge=${m.threshold} wait=${m.reaction} look=${m.looks_for} color=${m.color}")
+    out.push_str(" after=${object(g, m.block_next)}\n")
+}
+
+priv fn push_door(mut out: std.bytes.Bytes, door: play.Door) {
+    let kind = match door.kind {
+        .Normal => "normal"
+        .Open => "open"
+        .Close => "close"
+        .Reopen => "reopen"
+        .Delayed => "delayed"
+    }
+    let motion = match door.motion {
+        .Up => "up"
+        .Down => "down"
+        .Hold => "hold"
+        .First => "first"
+    }
+    out.push_str("door ${door.sector.index} kind=$kind move=$motion speed=${door.speed}")
+    // The reference never sets the height of one that closes.
+    let top = if door.kind == .Close { 0 } else { door.top }
+    out.push_str(" top=$top wait=${door.wait} left=${door.left}\n")
+}
+
+priv fn push_floor(mut out: std.bytes.Bytes, w: wad.Wad, floor: play.Floor) {
+    let motion = if floor.up { "up" } else { "down" }
+    let crush: i32 = match floor.crush {
+        .Never => 0
+        .Through => 1
+        .Back => 2
+    }
+    out.push_str("floor ${floor.sector.index} move=$motion speed=${floor.speed} goal=${floor.goal} crush=$crush texture=")
+    if floor.surface is .Some(surface) {
+        push_name(mut out, w.lumps[surface.flat.lump.to_u64()].name)
+        out.push_str(" special=${surface.special}\n")
+    } else {
+        out.push_str("- special=-\n")
+    }
+}
+
+priv fn push_lift(mut out: std.bytes.Bytes, lift: play.Lift) {
+    let kind = match lift.kind {
+        .DownUp => "downup"
+        .Cycle => "cycle"
+        .Raise => "raise"
+        .RaiseNext => "raisenext"
+    }
+    let motion = match lift.motion {
+        .Up => "up"
+        .Down => "down"
+        .Hold => "hold"
+    }
+    out.push_str("lift ${lift.sector.index} kind=$kind")
+    push_motion(mut out, motion, lift.stopped)
+    out.push_str(" speed=${lift.speed} low=${lift.low} high=${lift.high} wait=${lift.wait} left=${lift.left} crush=0\n")
+}
+
+priv fn push_ceiling(mut out: std.bytes.Bytes, ceiling: play.Ceiling) {
+    let kind = match ceiling.kind {
+        .Lower => "lower"
+        .Lower8 => "lower8"
+        .Raise => "raise"
+        .Cycle => "cycle"
+        .FastCycle => "fastcycle"
+        .SilentCycle => "silentcycle"
+    }
+    out.push_str("ceiling ${ceiling.sector.index} kind=$kind")
+    push_motion(mut out, if ceiling.up { "up" } else { "down" }, ceiling.stopped)
+    let crush: i32 = if ceiling.kind.crushes() { 1 } else { 0 }
+    out.push_str(" speed=${ceiling.speed} low=${ceiling.low} high=${ceiling.high} crush=$crush\n")
+}
+
+/// What a mover does, or what it goes back to when nothing stops it any more.
+priv fn push_motion(mut out: std.bytes.Bytes, motion: str, stopped: bool) {
+    out.push_str(if stopped { " move=stopped resume=$motion" } else { " move=$motion resume=-" })
+}
+
+/// A state, the one that follows when its time runs out, and the time left.
+priv fn push_times(mut out: std.bytes.Bytes, g: play.Game, state: Option<play.StateId>, tics: i32) {
+    let name = "-"
+    let then = "-"
+    if state is .Some(id) {
+        name = timed_name(g, id)
+        if play.STATES[id.index()].tics != -1 && play.STATES[id.index()].next is .Some(next) {
+            then = timed_name(g, next)
+        }
+    }
+    out.push_str(" state=$name then=$then tics=$tics")
+}
+
+priv fn timed_name(g: play.Game, id: play.StateId) -> str {
+    state_name(play.State { tics: play.state_tics(g, id), ..play.STATES[id.index()] })
+}
+
+priv fn object(g: play.Game, mobj: Option<play.MobjId>) -> str {
+    let .Some(id) = mobj else { return "-" }
+    if id == play.GONE || g.mobjs[id.index.to_u64()].removed { "gone" } else { "${id.index}" }
+}
+
+priv fn digit(yes: bool) -> str { if yes { "1" } else { "0" } }

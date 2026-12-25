@@ -1,0 +1,11 @@
+1 down i
+1 up i
+2 down d
+2 up d
+3 down f
+3 up f
+4 down a
+4 up a
+6 cmd 1 0 0 0 20
+60 cmd 1 0 0 0 1
+75 end

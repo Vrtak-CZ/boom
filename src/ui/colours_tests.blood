@@ -1,0 +1,35 @@
+namespace ui
+
+/// The table for these counters: red, berserk, gold and suit.
+priv fn table(red: i32, berserk: i32, gold: i32, suit: i32) -> u64 {
+    table_for(play.Player { damage_count: red, berserk, bonus_count: gold, suit })
+}
+
+// The numbers are those of "Palette" in docs/behaviour/screen.md.
+test "the strongest flash gives the table" {
+    assert table(0, 0, 0, 0) == 0
+    // A hit of 64 in tic 625 changes the table in these tics.
+    for (tic, expected) in [(625i32, 8u64), (640, 8), (641, 7), (649, 6), (657, 5), (665, 4), (673, 3)] {
+        assert table(689 - tic, 0, 0, 0) == expected
+    }
+    assert table(1, 0, 0, 0) == 2 && table(100, 0, 0, 0) == 8
+    assert table(0, 255, 0, 0) == 3 && table(0, 256, 0, 0) == 2 && table(0, 767, 0, 0) == 2 && table(0, 768, 0, 0) == 0
+    assert table(20, 1, 0, 0) == 4 && table(1, 1, 50, 200) == 3
+    assert table(0, 0, 1, 200) == 10 && table(0, 0, 60, 0) == 12
+    assert table(0, 0, 0, 129) == 13 && table(0, 0, 0, 128) == 0 && table(0, 0, 0, 8) == 13 && table(0, 0, 0, 7) == 0
+}
+
+test "a change of the gamma ends a flash until its table changes" {
+    // Each table has its own number in all its values.
+    let playpal: Vec<u8> = [(i / 768).to_u8() for i in 0u64..14 * 768]
+    let c = Colours.new()
+    let p = play.Player { berserk: 255 }
+    c.follow(playpal, p)?
+    assert c.palette == draw.palette(playpal, 3, 0)?
+    c.brighten(playpal)?
+    c.follow(playpal, p)?
+    assert c.palette == draw.palette(playpal, 0, 1)?
+    p.berserk = 256
+    c.follow(playpal, p)?
+    assert c.palette == draw.palette(playpal, 2, 1)?
+}

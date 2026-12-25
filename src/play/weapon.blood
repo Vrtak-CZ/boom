@@ -1,0 +1,314 @@
+namespace play
+
+/// The places in `Player.sprites`.
+pub const WEAPON: u64 = 0
+pub const FLASH: u64 = 1
+
+/// The height of a weapon that is up, and of one that is out of sight.
+priv const WEAPON_TOP: i32 = 32 << 16
+priv const WEAPON_BOTTOM: i32 = 128 << 16
+/// What it rises or sinks in a tic.
+priv const WEAPON_SPEED: i32 = 6 << 16
+/// How far a chainsaw turns at a target that is nearly ahead, 4.5 degrees, and how far past another one.
+priv const SAW_TURN: u32 = 53687091
+priv const SAW_JUMP: u32 = 51130563
+
+/// Counts down the states of the weapon, then of its flash.
+priv fn move_sprites(mut g: Game, player: u64) {
+    for slot in [WEAPON, FLASH] {
+        let .Some(state) = g.players[player].sprites[slot].state else { continue }
+        if g.players[player].sprites[slot].tics == -1 { continue }
+        g.players[player].sprites[slot].tics -= 1
+        if g.players[player].sprites[slot].tics == 0 {
+            set_sprite_state(mut g, player, slot, STATES[state.index()].next)
+        }
+    }
+    g.players[player].sprites[FLASH].x = g.players[player].sprites[WEAPON].x
+    g.players[player].sprites[FLASH].y = g.players[player].sprites[WEAPON].y
+}
+
+/// Enters a state, and those that follow as long as they take no time.
+priv fn set_sprite_state(mut g: Game, player: u64, slot: u64, state: Option<StateId>) {
+    g.players[player].sprites[slot].state = state
+    while g.players[player].sprites[slot].state is .Some(id) {
+        g.players[player].sprites[slot].tics = STATES[id.index()].tics
+        if STATES[id.index()].action is .Weapon(action) { weapon_action(mut g, player, slot, action) }
+        // The action may have entered another state, which has then counted as this one does.
+        if g.players[player].sprites[slot].tics != 0 { return }
+        g.players[player].sprites[slot].state = STATES[id.index()].next
+    }
+}
+
+priv fn weapon_action(mut g: Game, player: u64, slot: u64, action: WeaponAction) {
+    let .Some(id) = g.players[player].mobj else { return }
+    match action {
+        .Light0 => g.players[player].extra_light = 0
+        .Light1 => g.players[player].extra_light = 1
+        .Light2 => g.players[player].extra_light = 2
+        .WeaponReady => weapon_ready(mut g, player, slot)
+        .Lower => lower(mut g, player, slot)
+        .Raise => raise(mut g, player, slot)
+        .ReFire => fire_again(mut g, player)
+        .AmmoCheck => {
+            let _ = has_ammo(mut g, player)
+        }
+        .DoubleShot => {
+            start_sound(mut g, .Dshtgn, .Mobj(id))
+            fire_both_barrels(mut g, player, id)
+        }
+        .Open => start_sound(mut g, .Dbopn, .Mobj(id))
+        .Load => start_sound(mut g, .Dbload, .Mobj(id))
+        .Close => {
+            start_sound(mut g, .Dbcls, .Mobj(id))
+            fire_again(mut g, player)
+        }
+        .FirePistol => {
+            start_sound(mut g, .Pistol, .Mobj(id))
+            fire_bullets(mut g, player, id, .Pistolflash, 1)
+        }
+        .FireShotgun => {
+            start_sound(mut g, .Shotgn, .Mobj(id))
+            fire_bullets(mut g, player, id, .Sgunflash1, 7)
+        }
+        .FireCGun => {
+            start_sound(mut g, .Pistol, .Mobj(id))
+            // An odd last bullet leaves the second shot of a round with the sound alone.
+            if g.players[player].ammo[Ammo.Bullets.index()] == 0 { return }
+            let is_first = g.players[player].sprites[WEAPON].state == .Some(.Chain1)
+            fire_bullets(mut g, player, id, if is_first { .Chainflash1 } else { .Chainflash2 }, 1)
+        }
+        .GunFlash => {
+            set_mobj_state(mut g, id, .Some(.PlayAtk2))
+            set_sprite_state(mut g, player, FLASH, WEAPONS[g.players[player].weapon.index()].flash)
+        }
+        .FireMissile => {
+            use_ammo(mut g, player)
+            fire_missile(mut g, id, .Rocket)
+        }
+        .FirePlasma => {
+            use_ammo(mut g, player)
+            let is_even = random(mut g) & 1 == 0
+            set_sprite_state(mut g, player, FLASH, .Some(if is_even { .Plasmaflash1 } else { .Plasmaflash2 }))
+            fire_missile(mut g, id, .Plasma)
+        }
+        .BfgSound => start_sound(mut g, .Bfg, .Mobj(id))
+        .FireBfg => {
+            use_ammo(mut g, player)
+            fire_missile(mut g, id, .Bfg)
+        }
+        .Punch => punch(mut g, player, id)
+        .Saw => saw(mut g, id)
+    }
+}
+
+/// Lets the weapon in hand rise from below the screen.
+priv fn bring_up_weapon(mut g: Game, player: u64) {
+    let weapon = g.players[player].weapon
+    if weapon == .Chainsaw && g.players[player].mobj is .Some(id) { start_sound(mut g, .Sawup, .Mobj(id)) }
+    g.players[player].sprites[WEAPON].y = WEAPON_BOTTOM
+    set_sprite_state(mut g, player, WEAPON, .Some(WEAPONS[weapon.index()].up))
+}
+
+priv fn raise(mut g: Game, player: u64, slot: u64) {
+    g.players[player].sprites[slot].y -= WEAPON_SPEED
+    if g.players[player].sprites[slot].y > WEAPON_TOP { return }
+    g.players[player].sprites[slot].y = WEAPON_TOP
+    set_sprite_state(mut g, player, slot, .Some(WEAPONS[g.players[player].weapon.index()].ready))
+}
+
+priv fn lower(mut g: Game, player: u64, slot: u64) {
+    g.players[player].sprites[slot].y += WEAPON_SPEED
+    if g.players[player].sprites[slot].y < WEAPON_BOTTOM { return }
+    if g.players[player].state is .Dead {
+        g.players[player].sprites[slot].y = WEAPON_BOTTOM
+        return
+    }
+    if g.players[player].health == 0 {
+        g.players[player].sprites[slot].state = .None
+        return
+    }
+    if g.players[player].next_weapon is .Some(next) { g.players[player].weapon = next }
+    g.players[player].next_weapon = .None
+    bring_up_weapon(mut g, player)
+}
+
+/// The weapon is up: it can be put away, fires, or bobs.
+priv fn weapon_ready(mut g: Game, player: u64, slot: u64) {
+    let .Some(id) = g.players[player].mobj else { return }
+    if g.mobjs[id.index.to_u64()].state is .Some(.PlayAtk1) | .Some(.PlayAtk2) {
+        set_mobj_state(mut g, id, .Some(.Play))
+    }
+    if g.players[player].sprites[slot].state == .Some(.Saw) { start_sound(mut g, .Sawidl, .Mobj(id)) }
+
+    let weapon = g.players[player].weapon
+    if g.players[player].next_weapon is .Some(_) || g.players[player].health == 0 {
+        set_sprite_state(mut g, player, slot, .Some(WEAPONS[weapon.index()].down))
+        return
+    }
+    if buttons(g, player) & ATTACK == 0 {
+        g.players[player].attack_down = false
+    } else if !g.players[player].attack_down || weapon != .Missile && weapon != .Bfg {
+        // These two need a fresh press for each shot.
+        g.players[player].attack_down = true
+        fire_weapon(mut g, player)
+        return
+    }
+
+    // 128 entries of the sine table in each tic.
+    let angle = (g.level.time & 63).to_u64() * 128
+    let bob = g.players[player].bob
+    g.players[player].sprites[slot].x = (1 << 16) + math.multiply(bob, math.cosine(angle))
+    g.players[player].sprites[slot].y = WEAPON_TOP + math.multiply(bob, math.SINE[angle % 4096])
+}
+
+/// Begins a round, unless the weapon is out of ammunition.
+priv fn fire_weapon(mut g: Game, player: u64) {
+    let .Some(id) = g.players[player].mobj else { return }
+    if !has_ammo(mut g, player) { return }
+    set_mobj_state(mut g, id, .Some(.PlayAtk1))
+    set_sprite_state(mut g, player, WEAPON, .Some(WEAPONS[g.players[player].weapon.index()].attack))
+    make_noise(mut g, id)
+}
+
+/// At the end of a round.
+priv fn fire_again(mut g: Game, player: u64) {
+    let p: view Player = g.players[player]
+    if buttons(g, player) & ATTACK != 0 && p.next_weapon is .None && p.health != 0 {
+        g.players[player].refire += 1
+        fire_weapon(mut g, player)
+    } else {
+        g.players[player].refire = 0
+        let _ = has_ammo(mut g, player)
+    }
+}
+
+/// What a weapon uses, by its row in `WEAPONS`, and how much of it for a shot.
+priv const AMMO: [Option<Ammo>; 9] = [
+    .None, .Some(.Bullets), .Some(.Shells), .Some(.Bullets), .Some(.Rockets), .Some(.Cells), .Some(.Cells), .None
+    .Some(.Shells)
+]
+priv const AMMO_PER_SHOT: [i32; 9] = [0, 1, 1, 1, 1, 1, 40, 0, 2]
+
+/// Whether the weapon in hand has enough for a shot. If not, it goes down, and another one is chosen.
+priv fn has_ammo(mut g: Game, player: u64) -> bool {
+    let weapon = g.players[player].weapon.index()
+    let .Some(ammo) = AMMO[weapon] else { return true }
+    if g.players[player].ammo[ammo.index()] >= AMMO_PER_SHOT[weapon] { return true }
+    g.players[player].next_weapon = .Some(best_weapon(g, player))
+    set_sprite_state(mut g, player, WEAPON, .Some(WEAPONS[weapon].down))
+    false
+}
+
+/// The two that need more than one unit for a shot are chosen only if they have even more.
+priv fn best_weapon(g: Game, player: u64) -> Weapon {
+    let p: view Player = g.players[player]
+    let bullets = p.ammo[Ammo.Bullets.index()]
+    let shells = p.ammo[Ammo.Shells.index()]
+    let rockets = p.ammo[Ammo.Rockets.index()]
+    let cells = p.ammo[Ammo.Cells.index()]
+    if p.weapons[Weapon.Plasma.index()] && cells > 0 && !g.shareware { return .Plasma }
+    if p.weapons[Weapon.Supershotgun.index()] && shells > 2 && g.doom2 { return .Supershotgun }
+    if p.weapons[Weapon.Chaingun.index()] && bullets > 0 { return .Chaingun }
+    if p.weapons[Weapon.Shotgun.index()] && shells > 0 { return .Shotgun }
+    if bullets > 0 { return .Pistol }
+    if p.weapons[Weapon.Chainsaw.index()] { return .Chainsaw }
+    if p.weapons[Weapon.Missile.index()] && rockets > 0 { return .Missile }
+    if p.weapons[Weapon.Bfg.index()] && cells > 40 && !g.shareware { return .Bfg }
+    .Fist
+}
+
+priv fn use_ammo(mut g: Game, player: u64) {
+    let weapon = g.players[player].weapon.index()
+    if AMMO[weapon] is .Some(ammo) { g.players[player].ammo[ammo.index()] -= AMMO_PER_SHOT[weapon] }
+}
+
+/// Bullets fly straight ahead, at the slope to whatever is there or beside it. Only the first one of a
+/// pistol or a chaingun does not spread.
+@overflow(wrap)
+priv fn fire_bullets(mut g: Game, player: u64, id: MobjId, flash: StateId, count: i32) {
+    begin_shot(mut g, player, id, flash)
+    let is_exact = count == 1 && g.players[player].refire == 0
+    for _ in 0..count {
+        let damage = 5 * (random(mut g) % 3 + 1)
+        let angle = g.mobjs[id.index.to_u64()].angle
+        if !is_exact { angle += spread(mut g).to_u32() << 18 }
+        shoot(mut g, id, angle, SHOT_RANGE, g.slope, damage)
+    }
+}
+
+/// The 20 pellets of the super shotgun also spread up and down.
+@overflow(wrap)
+priv fn fire_both_barrels(mut g: Game, player: u64, id: MobjId) {
+    begin_shot(mut g, player, id, .SupershotgunFlash1)
+    for _ in 0..20 {
+        let damage = 5 * (random(mut g) % 3 + 1)
+        let angle = g.mobjs[id.index.to_u64()].angle + (spread(mut g).to_u32() << 19)
+        let climb = g.slope + (spread(mut g) << 5)
+        shoot(mut g, id, angle, SHOT_RANGE, climb, damage)
+    }
+}
+
+/// What a gun does before its bullets leave. It aims last.
+priv fn begin_shot(mut g: Game, player: u64, id: MobjId, flash: StateId) {
+    set_mobj_state(mut g, id, .Some(.PlayAtk2))
+    use_ammo(mut g, player)
+    set_sprite_state(mut g, player, FLASH, .Some(flash))
+    g.slope = if aim_around(mut g, id) is .Some(found) { found.slope } else { 0 }
+}
+
+/// A blow with the fist or the chainsaw. Returns whom it was meant for, hit or not.
+@overflow(wrap)
+priv fn strike(mut g: Game, id: MobjId, range: i32, strength: i32) -> Option<MobjId> {
+    let damage = 2 * (random(mut g) % 10 + 1) * strength
+    let angle = g.mobjs[id.index.to_u64()].angle + (spread(mut g).to_u32() << 18)
+    let found = aim(mut g, id, angle, range)
+    shoot(mut g, id, angle, range, if found is .Some(aimed) { aimed.slope } else { 0 }, damage)
+    if found is .Some(aimed) { .Some(aimed.target) } else { .None }
+}
+
+priv fn punch(mut g: Game, player: u64, id: MobjId) {
+    let .Some(target) = strike(mut g, id, BLOW_RANGE, if g.players[player].berserk != 0 { 10 } else { 1 }) else { return }
+    start_sound(mut g, .Punch, .Mobj(id))
+    g.mobjs[id.index.to_u64()].angle = angle_to(g, id, target)
+}
+
+/// The chainsaw turns to its target, jumps past it and pulls the player on.
+@overflow(wrap)
+priv fn saw(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    let .Some(target) = strike(mut g, id, BLOW_RANGE + 1, 1) else {
+        start_sound(mut g, .Sawful, .Mobj(id))
+        return
+    }
+    start_sound(mut g, .Sawhit, .Mobj(id))
+    let angle = angle_to(g, id, target)
+    let turn = angle - g.mobjs[at].angle
+    if turn > HALF_TURN {
+        if turn < 0 - SAW_TURN { g.mobjs[at].angle = angle + SAW_JUMP } else { g.mobjs[at].angle -= SAW_TURN }
+    } else {
+        if turn > SAW_TURN { g.mobjs[at].angle = angle - SAW_JUMP } else { g.mobjs[at].angle += SAW_TURN }
+    }
+    g.mobjs[at].flags.just_attacked = true
+}
+
+priv fn angle_to(g: Game, from: MobjId, to: MobjId) -> u32 {
+    let a: view Mobj = g.mobjs[from.index.to_u64()]
+    let b: view Mobj = g.mobjs[to.index.to_u64()]
+    math.angle(a.x, a.y, b.x, b.y)
+}
+
+/// Notes the weapon that the buttons ask for, if the player has it.
+priv fn change_weapon(mut g: Game, player: u64) {
+    let pressed = buttons(g, player)
+    if pressed & CHANGE == 0 { return }
+    let p: view Player = g.players[player]
+    let weapon: Weapon = std.arena.Ordinal.of((pressed >> 3 & 7).to_u64())
+    if weapon == .Fist && p.weapons[Weapon.Chainsaw.index()] && !(p.weapon == .Chainsaw && p.berserk != 0) {
+        weapon = .Chainsaw
+    }
+    if weapon == .Shotgun && g.doom2 && p.weapons[Weapon.Supershotgun.index()] && p.weapon != .Supershotgun {
+        weapon = .Supershotgun
+    }
+    if g.shareware && (weapon == .Plasma || weapon == .Bfg) { return }
+    if p.weapons[weapon.index()] && p.weapon != weapon { g.players[player].next_weapon = .Some(weapon) }
+}

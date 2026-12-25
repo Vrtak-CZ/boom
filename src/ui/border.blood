@@ -1,0 +1,88 @@
+namespace ui
+
+/// How often the border is drawn after a change. v1.9 has three screens in video memory.
+priv const BORDER_STEPS: u64 = 3
+/// The rows of the messages and of the chat line.
+priv const TOP_ROWS: u64 = 16
+/// The distance between the pictures along the window.
+priv const TILE: u64 = 8
+
+/// What surrounds the window of the 3D view above the status bar, at sizes 3 to 9.
+pub struct Border {
+    /// A screen of which only the rows above the bar are used.
+    priv picture: Vec<u8> = []
+    /// For how many more steps it is drawn.
+    priv steps: u64 = 0
+    /// For how many more steps `draw_top` acts.
+    priv tops: u64 = 0
+}
+
+pub fn Border.new() -> Border { Border {} }
+
+/// Makes the border for a window, and draws it in the next steps.
+pub fn Border.fit(mut b: Border, w: wad.Wad, v: draw.View, doom2: bool) fails { Error } {
+    b.steps = BORDER_STEPS
+    b.picture = []
+    if !v.has_border() { return }
+    b.picture = draw.blank_screen()
+    draw_floor(mut b.picture, w, if doom2 { "GRNROCK" } else { "FLOOR7_2" }, draw.STATUS_BAR_TOP)?
+
+    let right = v.left + v.width
+    let bottom = v.top + v.height
+    for x in 0..v.width / TILE {
+        draw_lump(mut b.picture, w, find(w, "BRDR_T")?, v.left + x * TILE, v.top - TILE)?
+        draw_lump(mut b.picture, w, find(w, "BRDR_B")?, v.left + x * TILE, bottom)?
+    }
+    for y in 0..v.height / TILE {
+        draw_lump(mut b.picture, w, find(w, "BRDR_L")?, v.left - TILE, v.top + y * TILE)?
+        draw_lump(mut b.picture, w, find(w, "BRDR_R")?, right, v.top + y * TILE)?
+    }
+    draw_lump(mut b.picture, w, find(w, "BRDR_TL")?, v.left - TILE, v.top - TILE)?
+    draw_lump(mut b.picture, w, find(w, "BRDR_TR")?, right, v.top - TILE)?
+    draw_lump(mut b.picture, w, find(w, "BRDR_BL")?, v.left - TILE, bottom)?
+    draw_lump(mut b.picture, w, find(w, "BRDR_BR")?, right, bottom)?
+}
+
+/// Draws the border in the next steps, because something else has covered it.
+pub fn Border.renew(mut b: Border) { b.steps = BORDER_STEPS }
+
+/// A level starts.
+pub fn Border.start(mut b: Border) { b.tops = 4 }
+
+/// Draws the top of the border before the view in the first steps of a level, where v1.9 wipes the empty chat
+/// line. In low detail the right side of size 9 lands inside the window, where only a hole in the walls lets it
+/// show. See "A patch in the window" in `docs/behaviour/screen.md`.
+pub fn Border.draw_top(mut b: Border, mut screen: Vec<u8>, v: draw.View) {
+    if b.tops == 0 { return }
+    b.tops -= 1
+    if !v.has_border() || b.picture.is_empty() { return }
+    let above = std.num.min(v.top, TOP_ROWS)
+    let beside = TOP_ROWS - above
+    copy_area(mut screen, b.picture, Area { left: 0, top: 0, width: draw.WIDTH, height: above })
+    copy_area(mut screen, b.picture, Area { left: 0, top: above, width: v.left, height: beside })
+    copy_area(mut screen, b.picture, Area { left: v.left + v.columns, top: above, width: v.left, height: beside })
+}
+
+/// Takes the message off the border, which may have gone or changed since the last step.
+pub fn Border.erase_message(b: Border, mut screen: Vec<u8>, height: u64) {
+    if b.picture.is_empty() { return }
+    copy_area(mut screen, b.picture, Area { left: 0, top: 0, width: draw.WIDTH, height: height + 1 })
+}
+
+/// Draws the border, if a step before may have left something on it.
+pub fn Border.draw(mut b: Border, mut screen: Vec<u8>, v: draw.View) {
+    if !v.has_border() || b.steps == 0 { return }
+    b.steps -= 1
+    let right = v.left + v.width
+    let bottom = v.top + v.height
+    copy_area(mut screen, b.picture, Area { left: 0, top: 0, width: draw.WIDTH, height: v.top })
+    copy_area(mut screen, b.picture, Area { left: 0, top: v.top, width: v.left, height: v.height })
+    copy_area(mut screen, b.picture, Area { left: right, top: v.top, width: draw.WIDTH - right, height: v.height })
+    let below = draw.STATUS_BAR_TOP - bottom
+    copy_area(mut screen, b.picture, Area { left: 0, top: bottom, width: draw.WIDTH, height: below })
+}
+
+/// Draws the sign of a pause over the 3D view or the map, which starts at the row `top`.
+pub fn draw_pause(mut screen: Vec<u8>, w: wad.Wad, top: u64) fails { Error } {
+    draw_lump(mut screen, w, find(w, "M_PAUSE")?, 126, top + 4)?
+}

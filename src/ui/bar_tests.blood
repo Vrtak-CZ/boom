@@ -1,0 +1,81 @@
+namespace ui
+
+/// A picture of one pixel.
+priv fn dot(colour: u8) -> Vec<u8> {
+    [1, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 1, 0, colour, 0, 255]
+}
+
+/// The digits 0 to 9 as one pixel each, in the colours 10 to 19, and a minus sign of colour 20.
+priv fn digits() -> wad.Wad {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"PWAD")
+    data.push_u32_le(11)
+    data.push_u32_le(12 + 11 * 18)
+    for i in 0u8..11 { data.push_bytes(dot(10 + i)) }
+    for i in 0u32..11 {
+        data.push_u32_le(12 + i * 18)
+        data.push_u32_le(18)
+        data.push_bytes(b"DIGIT\0\0\0")
+    }
+    let w = wad.Wad.new()
+    w.add(data.into_vec()) catch { _ => assert false }
+    w
+}
+
+/// A bar of these pictures on an empty background.
+priv fn bar() -> Bar {
+    Bar {
+        background: [1u8; 64000].to_vec()
+        large: [i for i in 0u64..10]
+        small: [i for i in 0u64..10]
+        lacking: [0u64; 6].to_vec()
+        minus: .Some(10)
+        percent: 0
+        arms: 0
+        keys: [i for i in 1u64..7]
+        faces: [0u64; 42].to_vec()
+    }
+}
+
+/// The ten pixels left of the place where a number ends.
+priv fn number_pixels(count: u64, value: i32) -> Vec<u8> fails { Error } {
+    let bar = bar()
+    let screen = draw.blank_screen()
+    draw_number(bar, mut screen, digits(), bar.large, 100, 171, count, value)?
+    screen[171 * draw.WIDTH + 90..171 * draw.WIDTH + 100].to_vec()
+}
+
+test "numbers end at their place, without leading zeros, and lose digits that do not fit" {
+    assert number_pixels(3, 0)? == [0, 0, 0, 0, 0, 0, 0, 1, 1, 10]
+    assert number_pixels(3, 105)? == [0, 0, 0, 0, 0, 0, 0, 11, 10, 15]
+    assert number_pixels(2, 123)? == [0, 0, 0, 0, 0, 0, 0, 0, 12, 13]
+}
+
+test "a negative number has a minus sign 8 pixels before it, and a limit" {
+    assert number_pixels(2, -1)? == [0, 20, 0, 0, 0, 0, 0, 0, 1, 11]
+    assert number_pixels(2, -12)? == [0, 20, 0, 0, 0, 0, 0, 0, 1, 19]
+    assert number_pixels(3, -150)? == [20, 0, 0, 0, 0, 0, 0, 1, 19, 19]
+}
+
+test "own deaths count against the kills" {
+    let p = play.Player { frags: [2, 3, 4, 5] }
+    assert kills(p, 1) == 8
+}
+
+test "a key shows again after a level that started without it" {
+    let place = 171 * draw.WIDTH + 239
+    let w = digits()
+    let bar = bar()
+    let screen = draw.blank_screen()
+    let g = play.Game {}
+    g.players[0].keys[0] = true
+    bar.draw(mut screen, w, g, Face.new())?
+    assert screen[place] == 11
+    bar.start()
+    g.players[0].keys[0] = false
+    bar.draw(mut screen, w, g, Face.new())?
+    assert screen[place] == 1
+    g.players[0].keys[0] = true
+    bar.draw(mut screen, w, g, Face.new())?
+    assert screen[place] == 11
+}

@@ -1,0 +1,124 @@
+namespace play
+
+/// Does what special commands ask for, before anything else in a tic.
+pub fn follow_special(mut g: Game, commands: [Command; 4]) {
+    for i in 0u64..4 {
+        if !g.playing[i] { continue }
+        match commands[i].buttons & 0x83 {
+            0x81 => {
+                g.paused = !g.paused
+                g.sounds.push(.Pause { on: g.paused })
+            }
+            0x82 => g.save = .Some((commands[i].buttons >> 2 & 7).to_u64())
+            _ => {}
+        }
+    }
+}
+
+/// Runs one tic, in which each player follows their command. See `docs/behaviour/tic.md`.
+///
+/// If `needs_restart`, the caller has to start the level again before, and otherwise the next one if
+/// `Level.exit`.
+pub fn tic(mut g: Game, commands: [Command; 4]) {
+    revive_players(mut g)
+    if g.refused != "" { return }
+    follow_special(mut g, commands)
+    // A player who carries over from the level before gets one tic under an open menu.
+    let still = g.paused || g.waits && g.players[g.viewpoint].view_z != 1
+    for i in 0u64..4 { g.players[i].command = if still { Command {} } else { commands[i] } }
+    if still { return }
+
+    for i in 0u64..4 {
+        if g.playing[i] { player_turn(mut g, i) }
+    }
+    run_order(mut g, mobj_turn)
+    if g.rules != .Cooperative && g.level.time_left > 0 {
+        g.level.time_left -= 1
+        if g.level.time_left == 0 { g.level.exit = .Some(.Normal) }
+    }
+    scroll_walls(mut g)
+    flip_switches(mut g)
+    if g.rules == .AltDeath { return_item(mut g) }
+    g.level.animated = g.level.time
+    g.level.time += 1
+}
+
+/// Runs what is left of a tic while no level shows. There a pause stops nothing.
+pub fn tic_between(mut g: Game, commands: [Command; 4]) {
+    follow_special(mut g, commands)
+    for i in 0u64..4 { g.players[i].command = commands[i] }
+}
+
+/// Whether a dead player wants to go on and no second player keeps the level running.
+pub fn needs_restart(g: Game) -> bool {
+    if g.multiplayer { return false }
+    for i in 0u64..4 {
+        if g.playing[i] && g.players[i].state is .Reborn { return true }
+    }
+    false
+}
+
+/// Takes from the players what they cannot carry to another level. `setup_level` has to follow.
+pub fn finish_level(mut g: Game) {
+    // Those who are dead come back first, as in every tic. This draws random numbers.
+    revive_players(mut g)
+    let secret = g.level.name.ends_with("M9")
+    for player in mut g.players {
+        if secret { player.secret_level = true }
+        player.keys = [false; 6]
+        player.invulnerable = 0
+        player.berserk = 0
+        player.invisible = 0
+        player.suit = 0
+        player.map = 0
+        player.goggles = 0
+    }
+}
+
+/// Runs all objects and movers. What one of them creates still runs in the same tic.
+priv fn run_order(mut g: Game, turn: (mut Game, MobjId) -> ()) {
+    let removed = false
+    let i: u64 = 0
+    while i < g.order.len() {
+        match g.order[i] {
+            .Mobj(id) => turn(mut g, id)
+            .Door(index) => door_turn(mut g, index.to_u64())
+            .Floor(index) => floor_turn(mut g, index.to_u64())
+            .Lift(index) => lift_turn(mut g, index.to_u64())
+            .Ceiling(index) => ceiling_turn(mut g, index.to_u64())
+            .Blink(index) => blink_turn(mut g, index.to_u64())
+            .Strobe(index) => strobe_turn(mut g, index.to_u64())
+            .Glow(index) => glow_turn(mut g, index.to_u64())
+            .Fire(index) => fire_turn(mut g, index.to_u64())
+        }
+        if is_removed(g, g.order[i]) { removed = true }
+        i += 1
+    }
+    if !removed { return }
+    let order: Vec<Thinker> = []
+    for thinker in g.order {
+        if !is_removed(g, thinker) { order.push(thinker) }
+    }
+    g.order = order
+}
+
+priv fn is_removed(g: Game, thinker: Thinker) -> bool {
+    match thinker {
+        .Mobj(id) => g.mobjs[id.index.to_u64()].removed
+        .Door(index) => g.doors[index.to_u64()].removed
+        .Floor(index) => g.floors[index.to_u64()].removed
+        .Lift(index) => g.lifts[index.to_u64()].removed
+        .Ceiling(index) => g.ceilings[index.to_u64()].removed
+        .Blink(_) | .Strobe(_) | .Glow(_) | .Fire(_) => false
+    }
+}
+
+/// Moves the front side of each line that was found at the level start and is still special.
+priv fn scroll_walls(mut g: Game) {
+    for i in 0..g.level.scrollers.len() {
+        let line = g.level.scrollers[i].index.to_u64()
+        if g.level.lines[line].special != SCROLLING { continue }
+        let side = g.level.lines[line].front.index.to_u64()
+        g.level.sides[side].x = g.level.sides[side].x.wrapping_add(1 << 16)
+    }
+}

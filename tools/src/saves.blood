@@ -1,0 +1,38 @@
+namespace saves
+
+pub const HELP: str = """
+Puts commands that save into an input script, for `build/tools scenarios`.
+
+    build/tools saves SCRIPT TIC... >OUT
+
+The first TIC saves in slot 0, the next one in slot 1 and so on. The command takes the place of that tic's own one.
+"""
+
+priv struct Event {
+    priv tic: i64
+    priv line: str
+}
+
+pub fn saving(script: str, tics: [i64]) -> str fails { tools.Error } {
+    let events: Vec<Event> = []
+    for line in script.lines() {
+        let words = tools.words(line)
+        if words.len() < 2 { fail tools.Error { message: "bad line: $line" } }
+        events.push(Event { tic: files.number(words[0])?, line: line.clone() })
+    }
+    for slot in 0..tics.len() {
+        let tic = tics[slot]
+        events.retain { e => e.tic != tic || tools.words(e.line)[1] != "cmd" }
+        // Before the others of its tic, which the sort keeps in order.
+        events = edits.flat<Event>([[Event { tic, line: "$tic cmd 1 0 0 0 ${130 + 4 * slot}" }], events])
+    }
+    events.sort_by_key { e => e.tic }
+    std.text.join([e.line.clone() for e in events], "\n")
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { tools.Error } {
+    if args.len() == 0 { fail tools.usage(HELP) }
+    let tics: Vec<i64> = []
+    for arg in args[1..] { tics.push(files.number(arg)?) }
+    files.print("${saving(files.read_text(args[0])?, tics)?}\n")?
+}

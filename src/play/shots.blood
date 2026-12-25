@@ -1,0 +1,193 @@
+namespace play
+
+// The rules are those of docs/behaviour/weapons.md, and of "Shots" in docs/behaviour/monsters.md.
+
+/// How far a bullet flies, how far a gun looks for its target, and how far a blow reaches.
+priv const SHOT_RANGE: i32 = 2048 * UNIT
+priv const AIM_RANGE: i32 = 1024 * UNIT
+priv const BLOW_RANGE: i32 = 64 * UNIT
+/// The steepest slope at which something is aimed at, up or down.
+priv const STEEPEST_AIM: i32 = 40960
+/// Where the second and the third search go, to the left and to the right.
+priv const AIM_TURN: u32 = 67108864
+
+/// What a search for a target has found.
+@derive(Copy)
+priv struct Aim {
+    priv target: MobjId
+    priv angle: u32
+    priv slope: i32
+}
+
+/// The slopes between which a line lets a shot through.
+@derive(Copy)
+priv struct Window {
+    /// Nothing is open, whatever the slopes say.
+    priv closed: bool
+    priv top: i32
+    priv bottom: i32
+}
+
+/// The first number less the second, -255 to 255.
+priv fn spread(mut g: Game) -> i32 {
+    let first = random(mut g)
+    first - random(mut g)
+}
+
+/// Where a shot starts on an object, 8 units above its middle.
+@overflow(wrap)
+priv fn gun_height(m: Mobj) -> i32 { m.z + (m.height >> 1) + 8 * UNIT }
+
+@overflow(wrap)
+priv fn shot_trace(g: Game, id: MobjId, angle: u32, range: i32) -> Vector {
+    let m: view Mobj = g.mobjs[id.index.to_u64()]
+    let at = table_index(angle)
+    let units = range >> 16
+    trace_between(g.level, m.x, m.y, m.x + units * math.cosine(at), m.y + units * math.SINE[at])
+}
+
+/// What a line that is marked as two-sided leaves open. Without a second side v1.9 takes the last opening
+/// that the game has looked at.
+@overflow(wrap)
+priv fn window(mut g: Game, id: LineId, height: i32, distance: i32) -> Window {
+    let gap = opening(mut g, id) ?? g.last_opening
+    if gap.damaged { g.refused = "a shot reaches a line without a second side after a trace with more than 130 hits" }
+    let window = Window { closed: gap.bottom >= gap.top, top: std.i32.MAX, bottom: std.i32.MIN }
+    let line: view Line = g.level.lines[id.index.to_u64()]
+    let front: view Sector = g.level.sectors[line.front_sector.index.to_u64()]
+    let has_step = true
+    let has_ledge = true
+    if line.back_sector is .Some(behind) {
+        let back: view Sector = g.level.sectors[behind.index.to_u64()]
+        has_step = front.floor != back.floor
+        has_ledge = front.ceiling != back.ceiling
+    }
+    if has_step { window.bottom = math.divide(gap.bottom - height, distance) }
+    if has_ledge { window.top = math.divide(gap.top - height, distance) }
+    window
+}
+
+/// The first object that an object sees along an angle, even a part of it, and the slope to its middle.
+@overflow(wrap)
+priv fn aim(mut g: Game, id: MobjId, angle: u32, range: i32) -> Option<Aim> {
+    let trace = shot_trace(g, id, angle, range)
+    let height = gun_height(g.mobjs[id.index.to_u64()])
+    g.leftovers.range = range
+    let top = STEEPEST_AIM
+    let bottom = -STEEPEST_AIM
+    for hit in trace_hits(mut g, trace, true) {
+        let distance = math.multiply(range, hit.fraction)
+        match hit.what {
+            .Line(line) => {
+                if g.level.lines[line.index.to_u64()].flags & TWO_SIDED == 0 { return .None }
+                let open = window(mut g, line, height, distance)
+                top = std.num.min(top, open.top)
+                bottom = std.num.max(bottom, open.bottom)
+                if open.closed || top <= bottom { return .None }
+            }
+            .Mobj(target) => {
+                let m: view Mobj = g.mobjs[target.index.to_u64()]
+                if target == id || !m.flags.shootable { continue }
+                let head = math.divide(m.z + m.height - height, distance)
+                let feet = math.divide(m.z - height, distance)
+                if head < bottom || feet > top { continue }
+                let slope = (std.num.min(head, top) + std.num.max(feet, bottom)) / 2
+                return .Some(Aim { target, angle, slope })
+            }
+        }
+    }
+    .None
+}
+
+/// Searches straight ahead, then to the left, then to the right.
+@overflow(wrap)
+priv fn aim_around(mut g: Game, id: MobjId) -> Option<Aim> {
+    let ahead = g.mobjs[id.index.to_u64()].angle
+    for angle in [ahead, ahead + AIM_TURN, ahead - AIM_TURN] {
+        if aim(mut g, id, angle, AIM_RANGE) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+/// Shoots along an angle at a fixed slope and hurts the first object in the way.
+@overflow(wrap)
+priv fn shoot(mut g: Game, id: MobjId, angle: u32, range: i32, slope: i32, damage: i32) {
+    let trace = shot_trace(g, id, angle, range)
+    let height = gun_height(g.mobjs[id.index.to_u64()])
+    g.leftovers.range = range
+    for hit in trace_hits(mut g, trace, true) {
+        let distance = math.multiply(range, hit.fraction)
+        // Whatever appears is a bit in front of what was hit.
+        let before = if hit.what is .Line(_) { 4 * UNIT } else { 10 * UNIT }
+        let fraction = hit.fraction - math.divide(before, range)
+        let x = trace.x + math.multiply(trace.dx, fraction)
+        let y = trace.y + math.multiply(trace.dy, fraction)
+        let z = height + math.multiply(slope, math.multiply(fraction, range))
+        match hit.what {
+            .Line(line) => {
+                if g.level.lines[line.index.to_u64()].special != 0 { shoot_line(mut g, id, line) }
+                if g.level.lines[line.index.to_u64()].flags & TWO_SIDED != 0 {
+                    let open = window(mut g, line, height, distance)
+                    // Even if it is closed.
+                    if open.bottom <= slope && open.top >= slope { continue }
+                }
+                if !is_sky(g.level, line, z) { spawn_puff(mut g, x, y, z) }
+                return
+            }
+            .Mobj(target) => {
+                let m: view Mobj = g.mobjs[target.index.to_u64()]
+                if target == id || !m.flags.shootable { continue }
+                if math.divide(m.z + m.height - height, distance) < slope { continue }
+                if math.divide(m.z - height, distance) > slope { continue }
+                if m.flags.no_blood { spawn_puff(mut g, x, y, z) } else { spawn_blood(mut g, x, y, z, damage) }
+                damage_mobj(mut g, target, .Some(id), .Some(id), damage)
+                return
+            }
+        }
+    }
+}
+
+/// Whether a line shows the sky at a height.
+priv fn is_sky(l: Level, id: LineId, z: i32) -> bool {
+    let line: view Line = l.lines[id.index.to_u64()]
+    let front: view Sector = l.sectors[line.front_sector.index.to_u64()]
+    front.ceiling_flat == l.sky && (z > front.ceiling || is_sky_behind(l, id))
+}
+
+priv fn is_sky_behind(l: Level, id: LineId) -> bool {
+    let .Some(behind) = l.lines[id.index.to_u64()].back_sector else { return false }
+    l.sectors[behind.index.to_u64()].ceiling_flat == l.sky
+}
+
+priv fn spawn_puff(mut g: Game, x: i32, y: i32, z: i32) {
+    let puff = spawn_splash(mut g, x, y, z, .Puff, UNIT)
+    // A fist makes no sparks. The reach of the chainsaw is a bit longer. In v1.9 this also changes the puffs
+    // of a homing missile after a blow.
+    if g.leftovers.range == BLOW_RANGE { set_mobj_state(mut g, puff, .Some(.Puff3)) }
+}
+
+/// Less blood for less damage.
+priv fn spawn_blood(mut g: Game, x: i32, y: i32, z: i32, damage: i32) {
+    let blood = spawn_splash(mut g, x, y, z, .Blood, 2 * UNIT)
+    if damage < 9 {
+        set_mobj_state(mut g, blood, .Some(.Blood3))
+    } else if damage <= 12 {
+        set_mobj_state(mut g, blood, .Some(.Blood2))
+    }
+}
+
+@overflow(wrap)
+priv fn spawn_splash(mut g: Game, x: i32, y: i32, z: i32, kind: Kind, speed: i32) -> MobjId {
+    let height = z + (spread(mut g) << 10)
+    let id = spawn_mobj(mut g, x, y, kind)
+    g.mobjs[id.index.to_u64()].z = height
+    g.mobjs[id.index.to_u64()].momz = speed
+    vary_tics(mut g, id)
+    id
+}
+
+/// Makes the current state up to 3 tics shorter, but not shorter than 1.
+priv fn vary_tics(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    g.mobjs[at].tics = std.num.max(g.mobjs[at].tics - (random(mut g) & 3), 1)
+}

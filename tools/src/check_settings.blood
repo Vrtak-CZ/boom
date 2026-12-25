@@ -1,0 +1,376 @@
+namespace check_settings
+
+pub const HELP: str = """
+Checks how build/boom reads and writes settings files, against the reference and docs/behaviour/files.md.
+
+    build/tools check-settings doom1.wad DIR
+
+DIR has the files of `settings`. All letters of the WAD file have to look alike. REFERENCE names the
+reference program, as for `compare`.
+"""
+
+/// How many settings Boom writes.
+priv const COUNT: u64 = 43
+/// The example of the note under "Writing", and then one step up for the mouse.
+priv const EXAMPLE: [str; 16] = [
+    "f8", "minus", "f5", "f11", "f4", "right", "down", "right", "right", "escape", "escape", "o", "enter", "m", "m", "right"
+]
+
+priv struct Check {
+    iwad: str
+    /// The files of `settings`.
+    made: str
+    dir: str
+    boom: str
+    reference: str
+}
+
+/// A program with its settings.
+priv fn call(c: Check, folder: str, args: [str]) -> programs.Call {
+    programs.Call { words: programs.words([c.boom.clone(), "-iwad", c.iwad.clone()], args), folder: folder.clone(), limit: 20 }
+}
+
+/// What Boom makes of a settings file at the end of a script.
+priv fn boom_writes(c: Check, file: str, out: str, script: str) -> programs.Ended needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    programs.run(call(c, "", [
+        "-warp", "1", "1", "-nothings", "-nowipe", "--script", script.clone(), "--trace", "$out.trace", "-config", file.clone()
+        "--write-config", out.clone(),
+    ]))?
+}
+
+priv fn boom_reads(c: Check, file: str, out: str, script: str) needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    if boom_writes(c, file, out, script)?.status != 0 { fail tools.Error { message: "Boom refuses $file" } }
+}
+
+/// The lines of a file, whose texts can have any bytes.
+priv fn lines(file: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { tools.Error } {
+    let result: Vec<Vec<u8>> = [[]]
+    for byte in files.read(file)? {
+        if byte == '\n' { result.push([]) } else { result[result.len() - 1].push(byte) }
+    }
+    if result[result.len() - 1].len() == 0 { let _ = result.pop() ?? [] }
+    result
+}
+
+/// A line as the reference and v1.9 have it, with one space between the name and the value.
+priv fn spaced(line: [u8]) -> Vec<u8> {
+    let result: Vec<u8> = []
+    let gap = false
+    let value = false
+    for byte in line {
+        let space = byte == ' ' || byte == '\t'
+        if !value && space {
+            gap = true
+            continue
+        }
+        if gap && !value {
+            result.push(' ')
+            value = true
+        }
+        result.push(byte)
+    }
+    if gap && !value { result.push(' ') }
+    result
+}
+
+/// Starts the reference with a settings file, which it writes after a demo without a command, and only then.
+priv fn start_reference(c: Check, file: str, name: str) -> std.sys.IoChild needs { std.sys.Host } fails { tools.Error } {
+    let home = "${c.dir}/$name.home"
+    std.sys.Fs.make_dir_all(home) catch { e => fail files.failure(e) }
+    files.write("$home/settings", files.read(file)?)?
+    programs.start(programs.Call {
+        words: [c.reference.clone(), "-iwad", c.iwad.clone(), "-gameversion", "1.9", "-nodeh", "-config", "$home/settings", "-playdemo", "none"]
+        folder: c.dir.clone()
+        environment: ["HOME=$home", "TMPDIR=$home"]
+        out: .Null
+        err: .Null
+    })?
+}
+
+/// The settings that it has written. It goes on to its end screen.
+priv fn reference_writes(c: Check, name: str, mut child: std.sys.IoChild) -> Vec<Vec<u8>> needs { std.sys.Host } fails { tools.Error } {
+    let start = std.sys.Clock.now()
+    loop {
+        let written = lines("${c.dir}/$name.home/settings")?
+        if written.len() > 0 {
+            let last = std.text.from_utf8_lossy(written[written.len() - 1])
+            if last.starts_with("chatmacro9 ") && last.ends_with("\"") {
+                let result: Vec<Vec<u8>> = []
+                // Only the reference knows this one.
+                for line in written { if !(line.view_of().starts_with(b"mouseb_speed ")) { result.push(spaced(line)) } }
+                return result
+            }
+        }
+        if programs.ended(mut child)? || std.sys.Clock.now() - start > 20_000_000_000 {
+            fail tools.Error { message: "the reference does not write its settings for $name" }
+        }
+        programs.pause(50)
+    }
+}
+
+/// Whether a value without a number, which the reference takes from its memory, or a text with an odd end or too many
+/// letters, which it reads in another way than v1.9, makes a setting differ.
+priv fn undefined(name: str, setting: str) -> bool {
+    let macros = setting.starts_with("chatmacro") && setting.len() == 10
+    match name {
+        "missing" => setting == "key_up" || setting == "snd_sbirq" || setting == "snd_sbdma" || setting == "snd_mport"
+        "bytes" => setting == "key_up" || macros
+        "long" => setting == "chatmacro0" || setting == "sfx_volume"
+        "limits" => setting == "chatmacro2" || setting == "key_down"
+        "odd0" | "odd1" | "odd2" | "odd3" | "bytes0" | "bytes1" | "bytes2" | "bytes3" => macros
+        _ => false
+    }
+}
+
+/// What both programs make of one file, line by line.
+priv struct Pair {
+    theirs: Vec<Vec<u8>>
+    ours: Vec<Vec<u8>>
+}
+
+/// Both must hold the same, or each its own default.
+priv fn compare(name: str, defaults: Pair, pair: Pair) fails { tools.Error } {
+    if pair.theirs.len() != COUNT || pair.ours.len() != COUNT { fail tools.Error { message: "not $COUNT lines\n$name is read in another way" } }
+    let wrong = ""
+    for i in 0..COUNT {
+        let theirs = std.text.from_utf8_lossy(pair.theirs[i])
+        let ours = std.text.from_utf8_lossy(pair.ours[i])
+        // The reference turns the right `shift` into the left one.
+        let same = pair.theirs[i] == pair.ours[i] || ours.starts_with("key") && ours.ends_with(" 42") && theirs == "${ours[..ours.len() - 2]}54"
+        let default = pair.theirs[i] == defaults.theirs[i] && pair.ours[i] == defaults.ours[i]
+        if same || default || undefined(name, ours.split(" ")[0]) { continue }
+        wrong.push("the reference has $theirs, Boom $ours\n")
+    }
+    if wrong != "" { fail tools.Error { message: "$wrong$name is read in another way" } }
+}
+
+/// Fails unless a file of settings has these, each as `name value`.
+priv fn has(file: str, wanted: [str], message: str) needs { std.sys.Fs } fails { tools.Error } {
+    let there = files.read_text(file)?.lines()
+    for line in wanted {
+        if !there.contains(line.replace(" ", "\t\t")) { fail tools.Error { message: "$message '$line'" } }
+    }
+}
+
+priv fn is_number(text: str) -> bool {
+    (std.num.parse_i64(text) ?? -1) >= 0
+}
+
+priv fn check_reading(c: Check) needs { std.sys.Host } fails { tools.Error } {
+    let names: Vec<(str, str)> = []
+    let entries = std.sys.Fs.list("${c.made}/files") catch { e => fail files.failure(e) }
+    for entry in entries { names.push((entry.name.clone(), "${c.made}/files/${entry.name}")) }
+    names.push(("all.settings", "${c.made}/runs/all.settings"))
+    // Beside each other, because the reference mostly waits.
+    let references: Vec<std.sys.IoChild> = Vec.new_linear()
+    defer programs.stop_all(move references)
+    for (name, file) in names { references.push_linear(start_reference(c, file, name)?) }
+    let pairs: Vec<(str, Pair)> = []
+    for i in 0..names.len() {
+        let (name, file) = names[i].clone()
+        boom_reads(c, file, "${c.dir}/$name.boom", "${c.dir}/idle")?
+        let theirs = reference_writes(c, name, mut references[i])?
+        // The next check plays with this file.
+        let whole = std.bytes.Bytes.new()
+        for line in theirs {
+            whole.push_bytes(line)
+            whole.push_byte('\n')
+        }
+        files.write("${c.dir}/$name.reference", whole)?
+        pairs.push((name.clone(), Pair { theirs, ours: [spaced(line) for line in lines("${c.dir}/$name.boom")?] }))
+    }
+    for (empty, defaults) in pairs {
+        if empty == "empty" { for (name, pair) in pairs { compare(name, defaults, pair)? } }
+    }
+
+    // What v1.9 itself made of some files.
+    for entry in std.sys.Fs.list("${c.made}/dos") catch { e => fail files.failure(e) } {
+        if !entry.name.ends_with(".lines") { continue }
+        let name = entry.name.replace(".lines", "")
+        let out = "${c.dir}/dos.$name"
+        boom_reads(c, "${c.made}/dos/$name", out, "${c.dir}/idle")?
+        let ours: Vec<Vec<u8>> = [spaced(line) for line in lines(out)?]
+        for line in lines("${c.made}/dos/${entry.name}")? {
+            if !ours.contains(line) { fail tools.Error { message: "$name gives no '${std.text.from_utf8_lossy(line)}', as in v1.9" } }
+        }
+    }
+    // Without a number before it, v1.9 takes what its memory holds, and Boom 0.
+    has("${c.dir}/missing.boom", ["key_up 0", "snd_sbirq 5", "snd_sbdma 7", "snd_mport 7"], "a value without a number gives no")?
+    // The defaults are those of v1.9, which the note lists: | 0 | `mouse_sensitivity` | 5 |
+    let defaults = files.read_text("${c.dir}/empty.boom")?.lines()
+    let count: u64 = 0
+    for line in files.read_text("docs/behaviour/files.md")?.lines() {
+        let cells = line.split("|")
+        if cells.len() < 4 || !line.starts_with("| ") { continue }
+        let name = cells[2].trim()
+        if !name.starts_with("`") || !is_number(cells[1].trim()) || !is_number(cells[3].trim()) { continue }
+        if count >= defaults.len() || defaults[count] != "${name.replace("`", "")}\t\t${cells[3].trim()}" {
+            fail tools.Error { message: "the defaults are not those of the note: $line" }
+        }
+        count += 1
+    }
+    if count != 33 { fail tools.Error { message: "the note has $count defaults" } }
+}
+
+/// Each program plays with the file that the other one wrote, and with its own.
+priv fn check_playing(c: Check) needs { std.sys.Host } fails { tools.Error } {
+    for program in ["reference", "boom"] {
+        let words = programs.tool("compare", [
+            "screen", "-iwad", c.iwad.clone(), "-warp", "1", "1", "-config", "${c.dir}/all.settings.$program", "--script", "${c.made}/runs/all.script"
+        ])?
+        files.print(programs.output(programs.Call { words, limit: 0 })?)?
+    }
+    let config: Vec<str> = files.read_text("${c.dir}/all.settings.boom.trace")?.lines().filter { line => line.starts_with("config ") }
+    if config != ["config size=6 detail=low gamma=3 channels=8 sfx=12 music=3 mouse=8 messages=0"] {
+        fail tools.Error { message: "all.settings does not arrive" }
+    }
+
+    let example = ""
+    for i in 0..EXAMPLE.len() { example.push("${2 + 2 * i} down ${EXAMPLE[i]}\n") }
+    example.push("${2 + 2 * EXAMPLE.len()} end\n")
+    files.write("${c.dir}/example", std.bytes.of_str(example))?
+    let given: Vec<u8> = b"key_up 200\nkey_speed 42\ndetaillevel 0\nsnd_sbport -5\n"
+    files.write("${c.dir}/given", given)?
+    boom_reads(c, "${c.dir}/given", "${c.dir}/after", "${c.dir}/example")?
+    if files.read("${c.dir}/given")? != given { fail tools.Error { message: "a script changes its settings file" } }
+    has("${c.dir}/after", [
+        "show_messages 0", "screenblocks 8", "detaillevel 1", "usegamma 1", "mouse_sensitivity 6", "sfx_volume 9", "music_volume 10"
+        "key_up 200", "key_speed 42", "snd_sbport -5",
+    ], "after the example there is no")?
+
+    // Values with which the reference stops or crashes.
+    for line in ["sfx_volume 16", "music_volume -1", "screenblocks 12", "snd_channels -1"] {
+        let wrong = "${c.dir}/wrong"
+        files.write(wrong, std.bytes.of_str("$line\n"))?
+        let ended = boom_writes(c, wrong, "${c.dir}/none", "${c.dir}/idle")?
+        if ended.status == 0 { fail tools.Error { message: "$line is accepted" } }
+        if ended.err != "boom: $wrong: ${line.replace(" ", " cannot be ")}\n" { fail tools.Error { message: "$line: ${ended.err}" } }
+    }
+}
+
+priv fn check_sound(c: Check) needs { std.sys.Host } fails { tools.Error } {
+    // The mixer has as many channels as the settings say.
+    for channels in ["8", "40"] {
+        let run = "${c.made}/runs/channels$channels"
+        let mixed = programs.run(call(c, "", [
+            "-warp", "1", "1", "-nowipe", "--script", "$run.script", "--trace", "${c.dir}/loud.trace", "-config", "$run.settings"
+            "--samples", "${c.dir}/loud$channels",
+        ]))?
+        if mixed.status != 0 { fail tools.Error { message: "$channels channels cannot be mixed" } }
+    }
+    if files.read("${c.dir}/loud8")? == files.read("${c.dir}/loud40")? { fail tools.Error { message: "40 channels sound like 8" } }
+
+    // The music of a level starts at the volume of the settings, as in a list for the mixer that sets it first.
+    files.write("${c.dir}/listen", b"70 end\n")?
+    files.write("${c.dir}/soft", b"music_volume 3\n")?
+    files.write("${c.dir}/list", std.bytes.of_str("0 track volume 3\n0 track start D_E1M1 loop\n${70 * 1260u64} end\n"))?
+    let _ = programs.output(call(c, "", [
+        "-warp", "1", "1", "-nothings", "-nowipe", "--script", "${c.dir}/listen", "--trace", "${c.dir}/soft.trace", "-config", "${c.dir}/soft"
+        "--samples", "${c.dir}/soft.level",
+    ]))?
+    let _ = programs.output(call(c, "", ["--mix", "${c.dir}/list", "--samples", "${c.dir}/soft.list"]))?
+    if files.read("${c.dir}/soft.level")? != files.read("${c.dir}/soft.list")? { fail tools.Error { message: "the music does not start at its volume" } }
+}
+
+/// Whether a program is ready for the signal that ends it. Before SDL runs, the signal would only kill it.
+priv fn listens(pid: u32) -> bool needs { std.sys.Fs } {
+    // It may have ended.
+    for line in (std.sys.Fs.read_text("/proc/$pid/status") ?? "").lines() {
+        if line.starts_with("SigCgt:") {
+            let digits = line.trim()
+            // The bit of signal 15, in the fourth digit from the end.
+            return digits.len() > 4 && "4567cdef".contains(digits[digits.len() - 4..digits.len() - 3])
+        }
+    }
+    false
+}
+
+/// Plays in a folder until a signal ends the program like a closed window. Returns what it said.
+priv fn ended(c: Check, folder: str) -> str needs { std.sys.Host } fails { tools.Error } {
+    let err = "${c.dir}/said"
+    let run = call(c, folder, ["-nosound"])
+    run.out = .Null
+    run.err = .File { path: err.clone(), append: false }
+    let boom = programs.start(run)?
+    defer programs.stop(move boom)
+    let start = std.sys.Clock.now()
+    while !listens(boom.pid()) {
+        if programs.ended(mut boom)? || std.sys.Clock.now() - start > 20_000_000_000 { fail tools.Error { message: "it ends at once: ${files.read_text(err)?}" } }
+        programs.pause(20)
+    }
+    programs.ask(boom)
+    let status = programs.wait(mut boom, 20)?
+    let said = files.read_text(err)?
+    if status != 0 { fail tools.Error { message: "it ends with status $status: $said" } }
+    said
+}
+
+priv fn allow(mode: str, file: str) needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let _ = programs.output(programs.Call { words: ["chmod", mode.clone(), file.clone()] })?
+}
+
+/// One line has to say that the settings are not kept, and the program ends as always.
+priv fn not_kept(c: Check, what: str) needs { std.sys.Host } fails { tools.Error } {
+    let said = ended(c, "${c.dir}/locked")?
+    if said.lines().len() != 1 || !said.starts_with("boom: default.cfg: ") || !said.ends_with(", so the settings are not kept\n") {
+        fail tools.Error { message: "$what: $said" }
+    }
+}
+
+priv fn check_files(c: Check) needs { std.sys.Host } fails { tools.Error } {
+    for name in ["fresh", "locked"] { std.sys.Fs.make_dir_all("${c.dir}/$name") catch { e => fail files.failure(e) } }
+    // Without a file everybody starts with the defaults, and has one afterwards. It is read again.
+    let fresh = "${c.dir}/fresh/default.cfg"
+    let said = ended(c, "${c.dir}/fresh")?
+    if files.read("${c.dir}/empty.boom")? != files.read(fresh)? { fail tools.Error { message: "default.cfg does not have the defaults" } }
+    if said != "" { fail tools.Error { message: "it said something: $said" } }
+    files.write(fresh, b"usegamma 2\nkey_up 17")?
+    let _ = ended(c, "${c.dir}/fresh")?
+    has(fresh, ["usegamma 2", "key_up 17"], "default.cfg is not read:")?
+    // A link stays one, also to a file that does not exist yet.
+    files.write("${c.dir}/elsewhere", b"key_up 17\n")?
+    for target in ["elsewhere", "new"] {
+        try {
+            std.sys.Fs.remove(fresh)?
+            std.sys.Fs.symlink("../$target", fresh)?
+        } catch {
+            e => fail files.failure(e)
+        }
+        let _ = ended(c, "${c.dir}/fresh")?
+        if (try std.sys.Fs.read_link(fresh)).is_err() || lines("${c.dir}/$target")?.len() != COUNT { fail tools.Error { message: "a link to $target" } }
+    }
+    has("${c.dir}/elsewhere", ["key_up 17"], "a link is not read:")?
+
+    // Files that may not be written, or not be read, stay as they are.
+    let locked = "${c.dir}/locked/default.cfg"
+    for mode in ["444", "200", "000"] {
+        files.write(locked, b"key_up 17\n")?
+        allow(mode, locked)?
+        not_kept(c, "a file of mode $mode")?
+        allow("600", locked)?
+        if files.read(locked)? != b"key_up 17\n" { fail tools.Error { message: "a file of mode $mode is replaced" } }
+    }
+    std.sys.Fs.remove(locked) catch { e => fail files.failure(e) }
+    allow("a-w", "${c.dir}/locked")?
+    not_kept(c, "a folder without write access")?
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 2 { fail tools.usage(HELP) }
+    let folder = programs.folder()?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let dir = folder.path()
+    let c = Check { iwad: args[0].clone(), made: args[1].clone(), dir: dir.clone(), boom: programs.boom()?, reference: programs.reference()? }
+    files.write("$dir/idle", b"1 end\n")?
+    // A demo without a command, which the reference has to play in its window.
+    files.write("$dir/none.lmp", b"\x6d\x02\x01\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x80")?
+    try {
+        check_reading(c)?
+        check_playing(c)?
+        check_sound(c)?
+        check_files(c)?
+    } catch {
+        e => fail programs.failure("settings", e, dir, [])
+    }
+    files.print("ok   settings files\n")?
+}

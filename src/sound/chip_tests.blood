@@ -1,0 +1,58 @@
+namespace sound
+
+/// A steady tone on voice 0: a plain sine at full level, about 440 per second.
+priv fn tone() -> Chip {
+    let c = Chip.new()
+    let writes: [(u8, u8); 7] = [(64, 63), (35, 33), (67, 0), (99, 240), (131, 0), (160, 65), (176, 50)]
+    for (register, value) in writes { c.write(Write { register, value }) }
+    c
+}
+
+test "the output follows the chip's own samples, 8 of them late" {
+    let own: Vec<i32> = []
+    let c = tone()
+    for _ in 0..2300 { own.push(c.sample().to_i32()) }
+    c = tone()
+    for i in 1..2000 {
+        let next = output(mut c).to_i32()
+        // In 1/4096 of a sample. The 9 are the delay and the step from a count to an index.
+        let time = i * CLOCK * 4096 / OUTPUT_RATE
+        if time < 32 * 4096 { continue }
+        let at = time / 4096 - 9
+        let part = (time % 4096).to_i32()
+        let expected = own[at] + (((own[at + 1] - own[at]) * part) >> 12)
+        // The tone moves by up to 225 from one sample to the next.
+        assert next >= expected - 20 && next <= expected + 20
+    }
+}
+
+test "the filter cuts what is too high for the output" {
+    // Its answer to the highest frequency of the chip, which has every other sample negated.
+    let sum: i32 = 0
+    for i in 0..8 { sum += FILTER[2 * i] - FILTER[2 * i + 1] }
+    assert sum == -5476
+}
+
+test "a key that goes up and down at once starts the note again" {
+    let c = tone()
+    for _ in 0..100 { c.sample() }
+    for value in [18u8, 50] { c.write(Write { register: 176, value }) }
+    for _ in 0..2 { c.sample() }
+    // One step from the start of the note.
+    assert c.voices[0].carrier.phase == 577 << 4
+}
+
+test "a sum of voices that is too loud is cut off" {
+    assert converted(40000) == 32767
+    assert converted(-40000) == -32768
+}
+
+test "a sample takes one write, or all of them if too many wait" {
+    let c = Chip.new()
+    for _ in 0..512 { c.write(Write { register: 160, value: 1 }) }
+    c.sample()
+    assert c.due.len() == 511
+    for _ in 0..2 { c.write(Write { register: 160, value: 2 }) }
+    c.sample()
+    assert c.due.is_empty() && c.voices[0].pitch == 2
+}

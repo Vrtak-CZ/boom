@@ -1,0 +1,269 @@
+7 down f5
+8 up f5
+12 down f5
+13 up f5
+26 down f8
+27 up f8
+31 down f8
+32 up f8
+43 down f5
+44 up f5
+50 down f11
+51 up f11
+202 down f11
+203 up f11
+206 down f11
+207 up f11
+210 down f11
+211 up f11
+214 down f11
+215 up f11
+238 down f8
+239 up f8
+385 down f5
+386 up f5
+407 down f5
+408 up f5
+429 down enter
+430 up enter
+451 down f8
+452 up f8
+603 down equals
+604 up equals
+613 down f5
+614 up f5
+615 cmd 1 25 0 400 0
+616 cmd 1 25 0 400 0
+617 cmd 1 25 0 400 0
+618 cmd 1 25 0 400 0
+619 cmd 1 25 0 400 0
+620 cmd 1 25 0 400 0
+621 cmd 1 25 0 400 0
+622 cmd 1 25 0 400 0
+623 cmd 1 25 0 400 0
+624 cmd 1 25 0 400 0
+625 cmd 1 25 0 400 0
+626 cmd 1 25 0 400 0
+627 down escape
+628 up escape
+635 down escape
+636 up escape
+645 down pause
+646 up pause
+657 down pause
+658 up pause
+665 down equals
+666 up equals
+675 down equals
+676 up equals
+680 cmd 1 25 0 400 0
+681 cmd 1 25 0 400 0
+682 cmd 1 25 0 400 0
+683 cmd 1 25 0 400 0
+684 cmd 1 25 0 400 0
+685 cmd 1 25 0 400 0
+686 cmd 1 25 0 400 0
+687 cmd 1 25 0 400 0
+688 cmd 1 25 0 400 0
+689 cmd 1 25 0 400 0
+690 cmd 1 25 0 400 0
+691 cmd 1 25 0 400 0
+692 down pause
+693 up pause
+702 down pause
+703 up pause
+709 down tab
+710 up tab
+721 down pause
+722 up pause
+728 down pause
+729 up pause
+734 down f
+735 up f
+740 down f
+741 up f
+745 down g
+746 up g
+750 down m
+751 up m
+755 down c
+756 up c
+760 down tab
+761 up tab
+770 down tab
+771 up tab
+777 down minus
+778 up minus
+782 down tab
+783 up tab
+790 down f1
+791 up f1
+800 down escape
+801 up escape
+812 down f5
+813 up f5
+820 down minus
+821 up minus
+827 cmd 1 25 0 400 0
+828 cmd 1 25 0 400 0
+829 cmd 1 25 0 400 0
+830 cmd 1 25 0 400 0
+831 cmd 1 25 0 400 0
+832 cmd 1 25 0 400 0
+833 down minus
+834 up minus
+840 cmd 1 25 0 400 0
+841 cmd 1 25 0 400 0
+842 cmd 1 25 0 400 0
+843 cmd 1 25 0 400 0
+844 cmd 1 25 0 400 0
+845 cmd 1 25 0 400 0
+846 down f5
+847 up f5
+848 cmd 1 25 0 400 0
+849 cmd 1 25 0 400 0
+850 cmd 1 25 0 400 0
+851 cmd 1 25 0 400 0
+852 cmd 1 25 0 400 0
+853 cmd 1 25 0 400 0
+854 down pause
+855 up pause
+862 down pause
+863 up pause
+868 down escape
+869 up escape
+876 down escape
+877 up escape
+884 down minus
+885 up minus
+891 cmd 1 25 0 400 0
+892 cmd 1 25 0 400 0
+893 cmd 1 25 0 400 0
+894 cmd 1 25 0 400 0
+895 cmd 1 25 0 400 0
+896 cmd 1 25 0 400 0
+897 down tab
+898 up tab
+905 down tab
+906 up tab
+913 down minus
+914 up minus
+920 cmd 1 25 0 400 0
+921 cmd 1 25 0 400 0
+922 cmd 1 25 0 400 0
+923 cmd 1 25 0 400 0
+924 cmd 1 25 0 400 0
+925 cmd 1 25 0 400 0
+926 down f5
+927 up f5
+928 cmd 1 25 0 400 0
+929 cmd 1 25 0 400 0
+930 cmd 1 25 0 400 0
+931 cmd 1 25 0 400 0
+932 cmd 1 25 0 400 0
+933 cmd 1 25 0 400 0
+934 down f1
+935 up f1
+937 down escape
+938 up escape
+947 down minus
+948 up minus
+954 cmd 1 25 0 400 0
+955 cmd 1 25 0 400 0
+956 cmd 1 25 0 400 0
+957 cmd 1 25 0 400 0
+958 cmd 1 25 0 400 0
+959 cmd 1 25 0 400 0
+960 down pause
+961 up pause
+968 down pause
+969 up pause
+974 down minus
+975 up minus
+981 cmd 1 25 0 400 0
+982 cmd 1 25 0 400 0
+983 cmd 1 25 0 400 0
+984 cmd 1 25 0 400 0
+985 cmd 1 25 0 400 0
+986 cmd 1 25 0 400 0
+987 down escape
+988 up escape
+995 down escape
+996 up escape
+1003 down minus
+1004 up minus
+1010 cmd 1 25 0 400 0
+1011 cmd 1 25 0 400 0
+1012 cmd 1 25 0 400 0
+1013 cmd 1 25 0 400 0
+1014 cmd 1 25 0 400 0
+1015 cmd 1 25 0 400 0
+1016 down f5
+1017 up f5
+1018 cmd 1 25 0 400 0
+1019 cmd 1 25 0 400 0
+1020 cmd 1 25 0 400 0
+1021 cmd 1 25 0 400 0
+1022 cmd 1 25 0 400 0
+1023 cmd 1 25 0 400 0
+1024 down minus
+1025 up minus
+1031 cmd 1 25 0 400 0
+1032 cmd 1 25 0 400 0
+1033 cmd 1 25 0 400 0
+1034 cmd 1 25 0 400 0
+1035 cmd 1 25 0 400 0
+1036 cmd 1 25 0 400 0
+1037 down f5
+1038 up f5
+1039 cmd 1 25 0 400 0
+1040 cmd 1 25 0 400 0
+1041 cmd 1 25 0 400 0
+1042 cmd 1 25 0 400 0
+1043 cmd 1 25 0 400 0
+1044 cmd 1 25 0 400 0
+1045 down pause
+1046 up pause
+1053 down pause
+1054 up pause
+1059 down tab
+1060 up tab
+1067 down tab
+1068 up tab
+1075 down minus
+1076 up minus
+1082 down equals
+1083 up equals
+1088 down equals
+1089 up equals
+1094 down equals
+1095 up equals
+1100 down equals
+1101 up equals
+1106 down equals
+1107 up equals
+1112 down equals
+1113 up equals
+1118 down f1
+1119 up f1
+1129 down escape
+1130 up escape
+1139 down f10
+1140 up f10
+1146 down n
+1147 up n
+1156 down tab
+1157 up tab
+1163 down f5
+1164 up f5
+1170 down escape
+1171 up escape
+1177 down escape
+1178 up escape
+1184 down tab
+1185 up tab
+1196 down f5
+1197 up f5
+1228 down enter
+1229 up enter
+1375 end

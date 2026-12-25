@@ -1,0 +1,207 @@
+namespace ui
+
+// docs/behaviour/screen.md describes all of this.
+
+priv const BAR: Area = Area { left: 0, top: draw.STATUS_BAR_TOP, width: draw.WIDTH, height: 32 }
+
+/// Where the small numbers of the weapons and the boxes of the keys are.
+priv const WEAPON_PLACES: [(play.Weapon, u64, u64); 6] = [
+    (.Pistol, 111, 172)
+    (.Shotgun, 123, 172)
+    (.Chaingun, 135, 172)
+    (.Missile, 111, 182)
+    (.Plasma, 123, 182)
+    (.Bfg, 135, 182)
+]
+priv const KEY_ROWS: [u64; 3] = [171, 181, 191]
+
+/// The status bar: its pictures, by lump, and what is on the screen of those that are not drawn in every step.
+pub struct Bar {
+    /// A screen of which only the bar's rows are used. Before a part is drawn, its place is filled from it.
+    priv background: Vec<u8>
+    /// Whether it is that of several players.
+    priv multiplayer: bool = false
+    priv large: Vec<u64>
+    priv small: Vec<u64>
+    /// The numbers 2 to 7 for a weapon that the player lacks.
+    priv lacking: Vec<u64>
+    priv minus: Option<u64>
+    priv percent: u64
+    priv arms: u64
+    /// Blue, yellow and red card, then the skulls.
+    priv keys: Vec<u64>
+    /// In the order of `Face.picture`.
+    priv faces: Vec<u64>
+    /// The panel behind the weapon numbers. It also appears when a demo's deathmatch ends.
+    priv shown_arms: bool = false
+    priv shown_weapons: [Option<u64>; 6] = [.None; 6]
+    priv shown_keys: [Option<u64>; 3] = [.None; 3]
+    priv shown_face: Option<u64> = .None
+    /// Whether the next step draws all of it anew.
+    pub stale: bool = true
+}
+
+/// What is behind the parts.
+priv fn background(w: wad.Wad, multiplayer: bool) -> Vec<u8> fails { Error } {
+    // Rows below the bar's height do not count.
+    let hidden = draw.blank_screen()
+    if w.find(b"STBAR\0\0\0") is .Some(lump) {
+        draw_lump(mut hidden, w, lump, 0, 0)?
+    } else {
+        draw_lump(mut hidden, w, find(w, "STMBARL")?, 0, 0)?
+        draw_lump(mut hidden, w, find(w, "STMBARR")?, 104, 0)?
+    }
+    if multiplayer { draw_lump(mut hidden, w, find(w, "STFB0")?, 143, 0)? }
+    let background = draw.blank_screen()
+    let start = BAR.top * BAR.width
+    for at in start..background.len() { background[at] = hidden[at - start] }
+    background
+}
+
+pub fn Bar.new(w: wad.Wad) -> Bar fails { Error } {
+    let faces: Vec<u64> = []
+    for row in 0..FACE_ROWS {
+        for name in ["ST${row}0", "ST${row}1", "ST${row}2", "TR${row}0", "TL${row}0", "OUCH$row", "EVL$row", "KILL$row"] {
+            faces.push(find(w, "STF$name")?)
+        }
+    }
+    faces.push(find(w, "STFGOD0")?)
+    faces.push(find(w, "STFDEAD0")?)
+    Bar {
+        background: background(w, false)?
+        large: numbered(w, "STTNUM", 0, 9)?
+        small: numbered(w, "STYSNUM", 0, 9)?
+        lacking: numbered(w, "STGNUM", 2, 7)?
+        minus: w.find(b"STTMINUS")
+        percent: find(w, "STTPRCNT")?
+        arms: find(w, "STARMS")?
+        keys: numbered(w, "STKEYS", 0, 5)?
+        faces
+    }
+}
+
+/// The lumps with a name that ends with each of these numbers.
+priv fn numbered(w: wad.Wad, name: str, first: u64, last: u64) -> Vec<u64> fails { Error } {
+    let lumps: Vec<u64> = []
+    for i in first..=last { lumps.push(find(w, "$name$i")?) }
+    lumps
+}
+
+/// A level starts. Nothing of the last one is filled.
+pub fn Bar.start(mut b: Bar) {
+    b.shown_weapons = [.None; 6]
+    b.shown_keys = [.None; 3]
+    b.stale = true
+}
+
+/// Draws the bar of the local player: the numbers always, the rest only where it has changed.
+pub fn Bar.draw(mut b: Bar, mut screen: Vec<u8>, w: wad.Wad, g: play.Game, face: Face) fails { Error } {
+    let whole = std.mem.replace(mut b.stale, false)
+    if whole {
+        if b.multiplayer != g.multiplayer {
+            b.multiplayer = g.multiplayer
+            b.background = background(w, b.multiplayer)?
+        }
+        copy_area(mut screen, b.background, BAR)
+    }
+    let p: view play.Player = g.players[g.viewpoint]
+
+    if ammo_of(p.weapon) is .Some(kind) {
+        draw_number(b, mut screen, w, b.large, 44, 171, 3, p.ammo[kind])?
+    } else {
+        b.clear_number(mut screen, w, b.large, 44, 171, 3)?
+    }
+    for kind in 0u64..4 {
+        // Shells, rockets and cells follow the bullets on the bar.
+        draw_number(b, mut screen, w, b.small, 288, 173 + kind * 6, 3, p.ammo[kind])?
+        draw_number(b, mut screen, w, b.small, 314, 173 + kind * 6, 3, p.max_ammo[kind])?
+    }
+    // The numbers come after their percent signs, which may reach under them.
+    if whole {
+        draw_lump(mut screen, w, b.percent, 90, 171)?
+        draw_lump(mut screen, w, b.percent, 221, 171)?
+    }
+    draw_number(b, mut screen, w, b.large, 90, 171, 3, p.health)?
+    draw_number(b, mut screen, w, b.large, 221, 171, 3, p.armor)?
+
+    if g.rules == .Cooperative {
+        if whole || !b.shown_arms { draw_lump(mut screen, w, b.arms, 104, BAR.top)? }
+        for i in 0..WEAPON_PLACES.len() {
+            let (weapon, x, y) = WEAPON_PLACES[i]
+            let lump = if p.weapons[weapon.index()] { b.small[i + 2] } else { b.lacking[i] }
+            b.change(mut screen, w, b.shown_weapons[i], lump, x, y, whole)?
+            b.shown_weapons[i] = .Some(lump)
+        }
+    } else {
+        draw_number(b, mut screen, w, b.large, 138, 171, 2, kills(p, g.viewpoint))?
+    }
+    b.shown_arms = g.rules == .Cooperative
+
+    for color in 0..KEY_ROWS.len() {
+        let key = if p.keys[color + 3] { color + 3 } else { color }
+        // An empty box keeps its picture.
+        if !p.keys[key] { continue }
+        b.change(mut screen, w, b.shown_keys[color], b.keys[key], 239, KEY_ROWS[color], whole)?
+        b.shown_keys[color] = .Some(b.keys[key])
+    }
+
+    let lump = b.faces[face.picture]
+    b.change(mut screen, w, b.shown_face, lump, 143, BAR.top, whole)?
+    b.shown_face = .Some(lump)
+}
+
+/// Draws a picture in place of the one before, if it is another one or the whole bar is new.
+priv fn Bar.change(
+    b: Bar, mut screen: Vec<u8>, w: wad.Wad, before: Option<u64>, lump: u64, x: u64, y: u64, whole: bool,
+) fails { Error } {
+    if before == .Some(lump) && !whole { return }
+    // Also on a whole new bar, where the weapon numbers then stand on patches without `STARMS`.
+    if before is .Some(old) { copy_area(mut screen, b.background, area_of(w, old, x, y)?) }
+    draw_lump(mut screen, w, lump, x, y)?
+}
+
+/// Draws a number that ends left of `x`. One that is too long loses its first digits.
+priv fn draw_number(
+    b: Bar, mut screen: Vec<u8>, w: wad.Wad, digits: Vec<u64>, x: u64, y: u64, count: u64, value: i32,
+) fails { Error } {
+    let width = b.clear_number(mut screen, w, digits, x, y, count)?
+    let rest = if value < 0 { std.num.min(-value, if count == 2 { 9 } else { 99 }) } else { value }
+    let at = x
+    for _ in 0..count {
+        at -= width
+        draw_lump(mut screen, w, digits[(rest % 10).to_u64()], at, y)?
+        rest /= 10
+        if rest == 0 { break }
+    }
+    if value < 0 && b.minus is .Some(lump) { draw_lump(mut screen, w, lump, at - 8, y)? }
+}
+
+/// Fills the place of a number. Gives the width of a digit, which is that of a 0.
+priv fn Bar.clear_number(
+    b: Bar, mut screen: Vec<u8>, w: wad.Wad, digits: Vec<u64>, x: u64, y: u64, count: u64,
+) -> u64 fails { Error } {
+    let zero = size_of(w, digits[0])?
+    let width = zero.width
+    let height = zero.height
+    if count * width > x || y + height > draw.HEIGHT { fail .BadPicture(digits[0]) }
+    copy_area(mut screen, b.background, Area { left: x - count * width, top: y, width: count * width, height })
+    width
+}
+
+/// The place in `Player.ammo` of what a weapon uses.
+priv fn ammo_of(weapon: play.Weapon) -> Option<u64> {
+    match weapon {
+        .Fist | .Chainsaw => .None
+        .Pistol | .Chaingun => .Some(0)
+        .Shotgun | .Supershotgun => .Some(1)
+        .Missile => .Some(2)
+        .Plasma | .Bfg => .Some(3)
+    }
+}
+
+/// The players that this one killed, less the own deaths that count.
+priv fn kills(p: play.Player, player: u64) -> i32 {
+    let sum = 0
+    for i in 0..p.frags.len() { sum += if i == player { -p.frags[i] } else { p.frags[i] } }
+    sum
+}

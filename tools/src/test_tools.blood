@@ -1,0 +1,514 @@
+namespace test_tools
+
+pub const HELP: str = """
+Checks that `compare` and `copies` report what they should.
+
+    build/tools test-tools
+
+Run it after a change to either. It needs build/boom and the reference.
+"""
+
+// Both stand-ins give stored output. What Boom's does after that is in `end`.
+priv const REFERENCE: str = """
+#!/bin/sh
+store=$${0%/*}
+while :; do case $$1 in -trace | -dump | -lumps | -probe | -states) break ;; esac; shift; done
+case $$1 in
+    -dump) cat "$$store/dump" ;;
+    -probe) cat "$$store/answers" ;;
+    *) cat "$$store/$${1#-}" >"$$2" ;;
+esac
+"""
+priv const BOOM: str = """
+#!/bin/sh
+store=$${0%/*}
+while :; do case $$1 in --*) break ;; esac; shift; done
+case $$1 in
+    --dump) cat "$$store/other_dump"; exit ;;
+    --probe) cat "$$store/output" ;;
+    *) cat "$$store/output" >"$$2" ;;
+esac
+. "$$store/end"
+"""
+// A reference with one player and 300 tics.
+priv const SHORT_REFERENCE: str = """
+#!/bin/sh
+while [ "$$1" != -dump ]; do shift; done
+for tic in $$(seq "$${2%-*}" "$${2#*-}"); do
+    [ "$$tic" -gt 300 ] || printf 'state %s\\nplayer 1 state=alive forward=25 side=0 turn=0 buttons=0\\n' "$$tic"
+done
+"""
+// The same with 301 tics, whose last line has no end.
+priv const UNFINISHED_REFERENCE: str = """
+#!/bin/sh
+for tic in $$(seq 301); do
+    printf '\\nstate %s\\nplayer 1 state=alive forward=25 side=0 turn=0 buttons=0' "$$tic"
+done
+"""
+// The real Boom, whose trace is replaced by the stored output. Its first argument is the real program.
+priv const DAMAGED_BOOM: str = """
+store=$${0%/*}
+"$$real" "$$@" || exit
+while [ "$$1" != --trace ]; do shift; done
+cat "$$store/output" >"$$2"
+. "$$store/end"
+"""
+
+priv struct Test {
+    priv store: str
+    priv setting: compare.Setting
+    /// Arguments for a whole demo.
+    priv demo: Vec<str>
+    priv failed: bool = false
+}
+
+priv fn Test.report(mut t: Test, name: str, good: bool, text: str) needs { std.sys.Stdio } fails { tools.Error } {
+    if good {
+        files.print("ok   $name\n")?
+    } else {
+        files.print("FAIL $name\n$text\n")?
+        t.failed = true
+    }
+}
+
+/// Whether the parts of a pattern, which `*` separates, come in this order.
+priv fn matches(text: str, pattern: str) -> bool {
+    let at: u64 = 0
+    for part in pattern.split("*") {
+        let found = text.find_from(part, at) catch { NotFound { .. } => return false }
+        at = found + part.len()
+    }
+    true
+}
+
+/// Compares a scenario, whose verdict has to be this one and to have this text.
+priv fn Test.expect(mut t: Test, name: str, good: bool, pattern: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { tools.Error } {
+    let verdict = compare.compare(args, t.setting)?
+    t.report(name, verdict.good == good && matches(verdict.text, pattern), verdict.text)?
+}
+
+/// What the stand-in for Boom does: it writes `text`, then a shell runs `end`.
+priv fn Test.boom_gives(t: Test, text: str, end: str) needs { std.sys.Fs } fails { tools.Error } {
+    files.write("${t.store}/output", text)?
+    files.write("${t.store}/end", "$end\n")?
+}
+
+priv fn program(path: str, bytes: [u8]) needs { std.sys.Fs } fails { tools.Error } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o755)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch {
+        e => fail files.failure(e)
+    }
+}
+
+/// Runs this program again as another tool, with other variables on top. Returns whether it succeeds, and what it prints.
+priv fn tool(args: Vec<str>, folder: str, variables: [(str, str)]) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    try {
+        let command = std.sys.command(std.sys.Process.self_path()?)
+        command.args = args.clone()
+        command.cwd = folder.clone()
+        let all: Vec<str> = []
+        for entry in std.sys.Env.vars_bytes() {
+            let key = entry.key.to_str() ?? ""
+            if key != "" && !variables.any({ v => v.0 == key }) { all.push("$key=${entry.value.to_str() ?? ""}") }
+        }
+        for (key, value) in variables { all.push("$key=$value") }
+        command.env = .Some(all)
+        let output = std.sys.Process.run_status(command)?
+        (output.status is .Code(0), "${output.stdout}${output.stderr}")
+    } catch {
+        e => fail files.failure(e)
+    }
+}
+
+/// A text with one line changed by a function. Lines count from 1.
+priv fn with_line(text: str, number: u64, change: |str| -> str) -> str {
+    let lines = text.split("\n")
+    lines[number - 1] = change(lines[number - 1])
+    std.text.join(lines, "\n")
+}
+
+priv fn without_line(text: str, number: u64) -> str {
+    let lines = text.split("\n")
+    let result: Vec<str> = []
+    for i in 0..lines.len() { if i + 1 != number { result.push(lines[i].clone()) } }
+    std.text.join(result, "\n")
+}
+
+/// The first lines of a text.
+priv fn head(text: str, count: u64) -> str {
+    let lines = text.split("\n")
+    "${std.text.join(lines.slice(0, count), "\n")}\n"
+}
+
+/// The number of the first line that starts like this.
+priv fn line_of(text: str, start: str) -> u64 fails { tools.Error } {
+    let lines = text.split("\n")
+    for i in 0..lines.len() { if lines[i].starts_with(start) { return i + 1 } }
+    fail tools.Error { message: "there is no line '$start'" }
+}
+
+/// Swaps the links to states 506 and 507.
+priv fn swapped(line: str) -> str {
+    let words = line.split(" ")
+    for i in 0..words.len() {
+        if words[i].ends_with("=506") {
+            words[i] = words[i].replace("=506", "=507")
+        } else if words[i].ends_with("=507") {
+            words[i] = words[i].replace("=507", "=506")
+        }
+    }
+    std.text.join(words, " ")
+}
+
+pub fn run(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { tools.Error } {
+    if args.len() != 0 { fail tools.usage(HELP) }
+    let folder = std.r#test.TempDir.with_prefix("test-tools") catch { e => fail files.failure(e) }
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let store = std.sys.Fs.resolve(folder.path()) catch { e => fail files.failure(e) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let doom1 = std.sys.Env.var("DOOM1_WAD") ?? "$home/.cache/boom/iwad/doom1.wad"
+    let setting = compare.Setting.read()?
+    setting.answers = ""
+    let demo: Vec<str> = ["-iwad", doom1.clone(), "-playdemo", "demo3"]
+    let t = Test { store: store.clone(), setting: setting.clone(), demo }
+
+    reports(mut t, doom1, setting)?
+    t.setting = setting.clone()
+    stored_answers(mut t, doom1)?
+    copies(mut t)?
+    if t.failed { fail tools.Error { message: "" } }
+}
+
+/// With `first` in front of the arguments for the demo.
+priv fn Test.of_demo(t: Test, first: str) -> Vec<str> {
+    let result: Vec<str> = [first.clone()]
+    tools.add(mut result, t.demo.clone())
+    result
+}
+
+/// What the comparison says about all kinds of wrong output.
+priv fn reports(mut t: Test, doom1: str, real: compare.Setting) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { tools.Error } {
+    let store = t.store.clone()
+    let words = std.text.join(t.demo.clone(), " ")
+    let variables = ["PATH=${real.path}", "HOME=$store", "TMPDIR=$store", "SDL_VIDEODRIVER=dummy"]
+    run_well(real.reference, "$words -trace $store/trace", variables, .Null)?
+    run_well(real.reference, "$words -dump 1000", variables, .File { path: "$store/dump" })?
+    run_well(real.boom, "-iwad $doom1 --lumps $store/lumps", variables, .Null)?
+    run_well(real.boom, "--states $store/states", variables, .Null)?
+    let trace = files.read_text("$store/trace")?
+    let dump = files.read_text("$store/dump")?
+    let armor = dump.find(" armor=") catch { NotFound { .. } => fail tools.Error { message: "no armor in the dump" } }
+    let after = dump.find_from(" ", armor + 1) ?? dump.len()
+    files.write("$store/other_dump", "${dump[0..armor]} armor=999${dump[after..dump.len()]}")?
+    program("$store/reference", REFERENCE)?
+    program("$store/boom", BOOM)?
+    t.setting.boom = "$store/boom"
+
+    let traced = t.of_demo("trace")
+    t.boom_gives(trace, "")?
+    t.expect("the real reference repeats its trace", true, "ok   trace", traced)?
+    t.setting.reference = "/bin/false"
+    t.expect("the reference fails", false, "reference program stopped with status 1", traced)?
+    t.setting.reference = "$store/reference"
+
+    let line = line_of(trace, "state 1000 ")?
+    let wrong_state = with_line(trace, line, { text => "state 1000 x${text[12..text.len()]}" })
+    t.boom_gives(wrong_state, "")?
+    t.expect("wrong state hash and its dump", false, " armor=999 *line $line differs", traced)?
+    t.expect("the same in a run with only the state", false, " armor=999 *line $line differs", t.of_demo("state"))?
+    t.boom_gives(without_line(trace, 5000), "")?
+    t.expect("missing record", false, "line 5000 differs", traced)?
+    t.boom_gives("${trace}state 1\nend\n", "")?
+    t.expect("extra lines after the end", false, "boom line ${trace.split("\n").len()}: state 1", traced)?
+    t.boom_gives(trace[0..trace.len() - 1], "")?
+    t.expect("end cut short", false, "last line is not 'end'", traced)?
+    t.boom_gives(trace, "exit 101")?
+    t.expect("crash after a full trace", false, "stopped with status 101", traced)?
+    t.setting.limit = 1
+    t.boom_gives(trace, "sleep 5")?
+    t.expect("hang", false, "stopped with status 124", traced)?
+    t.setting.limit = real.limit
+    t.boom_gives("", "")?
+    t.expect("no output", false, "wrote nothing", traced)?
+
+    let started = t.of_demo("start")
+    let wrong_start = with_line(trace, line_of(trace, "start 0 ")?, { text => "start 0 x${text[9..text.len()]}" })
+    t.boom_gives(wrong_start, "")?
+    t.expect("wrong start hash and its dump", false, " armor=999 *line 9 differs", started)?
+    t.boom_gives(head(trace, 7), "")?
+    t.expect("no level started", false, "boom program started no level", started)?
+    t.boom_gives(head(trace, 9), "exit 1")?
+    t.expect("whatever follows the start", true, "ok   start", started)?
+
+    let lumps = with_line(files.read_text("$store/lumps")?, 7, { text =>
+        let words = text.split(" ")
+        words[words.len() - 1] = "x"
+        std.text.join(words, " ")
+    })
+    t.boom_gives(lumps, "")?
+    t.expect("wrong lump hash", false, "boom line 7: lump 6 E1M1 0 x", t.of_demo("lumps"))?
+
+    files.write("$store/requests", "sine 0\nsine 1\nsine 2\n")?
+    files.write("$store/answers", "25\n75\n125\n")?
+    t.boom_gives("25\n76\n125\n", "")?
+    t.expect("wrong probe answer", false, "request: sine 1", ["probe", "$store/requests"])?
+    t.boom_gives("25\n75\n", "")?
+    t.expect("missing probe answer", false, "did not answer every request", ["probe", "$store/requests"])?
+
+    // States 506 and 507 print alike. One is the end of the player's death, which kind 15 also shows.
+    let list = files.read_text("$store/states")?
+    let all: Vec<str> = [swapped(text) for text in list.split("\n")]
+    t.boom_gives(std.text.join(all, "\n"), "")?
+    t.expect("states that print alike in another order", true, "ok   states", ["states"])?
+    t.boom_gives(with_line(list, line_of(list, "kind 15 ")?, { text => swapped(text) }), "")?
+    t.expect("one link to the wrong one of them", false, "boom line", ["states"])?
+
+    program("$store/reference", SHORT_REFERENCE)?
+    let commands = ""
+    for tic in 1..=300 { commands.push("$tic player 1 forward=25 side=0 turn=0 buttons=0\n") }
+    let commanded = t.of_demo("commands")
+    t.boom_gives(commands, "")?
+    t.expect("the same commands", true, ": 300 lines", commanded)?
+    t.boom_gives(with_line(commands, 280, { text => text.replace("turn=0", "turn=8") }), "")?
+    t.expect("wrong command", false, "line 280 differs", commanded)?
+    t.boom_gives(head(commands, 299), "")?
+    t.expect("commands missing at the end", false, "line 300 differs", commanded)?
+    t.boom_gives("${commands}301 player 1 forward=25 side=0 turn=0 buttons=0\n", "")?
+    t.expect("commands left over at the end", false, "line 301 differs", commanded)?
+    program("$store/reference", UNFINISHED_REFERENCE)?
+    t.boom_gives(commands, "")?
+    t.expect("commands of the reference without an end", false, "line 301 differs", commanded)?
+}
+
+/// Runs a program that has to succeed.
+priv fn run_well(program: str, words: str, variables: [str], stdout: std.sys.Stream) needs { std.sys.Process } fails { tools.Error } {
+    let command = std.sys.command(program)
+    command.args = tools.words(words)
+    command.env = .Some(variables.to_vec())
+    command.stdout = stdout.clone()
+    command.stderr = .Null
+    command.timeout_ns = 50_000_000_000
+    let output = std.sys.Process.run_status(command) catch { e => fail files.failure(e) }
+    if !(output.status is .Code(0)) { fail tools.Error { message: "$program failed" } }
+}
+
+/// The names of the stored answers. Each run writes its answer as a new file, so the file's number tells
+/// whether it was written again.
+priv fn Test.answers(t: Test) -> Vec<(str, u64)> needs { std.sys.Fs } fails { tools.Error } {
+    let folder = t.setting.answers.clone()
+    let result: Vec<(str, u64)> = []
+    try {
+        if !std.sys.Fs.exists(folder)? { return [] }
+        for entry in std.sys.Fs.list(folder)? {
+            result.push((entry.name.clone(), std.sys.Fs.stat("$folder/${entry.name}")?.inode))
+        }
+    } catch {
+        e => fail files.failure(e)
+    }
+    result
+}
+
+/// Compares the state of a short run, which must be right and write this many answers. A hit writes none.
+/// Returns the names of the new ones.
+priv fn Test.written(mut t: Test, name: str, count: u64, more: [str]) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { tools.Error } {
+    let before = t.answers()?
+    t.expect(name, true, "ok   state", t.short(more))?
+    let new: Vec<str> = []
+    for (answer, number) in t.answers()? {
+        if !before.any({ old => old.0 == answer && old.1 == number }) { new.push(answer.clone()) }
+    }
+    if new.len() != count { t.report(name, false, "${new.len()} new answers in place of $count")? }
+    new
+}
+
+/// Arguments for a run of five tics.
+priv fn Test.short(t: Test, more: [str]) -> Vec<str> {
+    let result: Vec<str> = ["state", "-iwad", "${t.store}/iwad", "-warp", "1", "1", "--script", "${t.store}/script"]
+    tools.add(mut result, more.to_vec())
+    result
+}
+
+/// Stored answers, with the real programs.
+priv fn stored_answers(mut t: Test, doom1: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { tools.Error } {
+    let store = t.store.clone()
+    let engine = files.read(t.setting.reference)?
+    let iwad = files.read(doom1)?
+    t.setting.answers = "$store/answers.d"
+    t.setting.reference = "$store/engine"
+    program("$store/engine", engine)?
+    files.write("$store/iwad", iwad)?
+    files.write("$store/script", "5 end\n")?
+    let first = t.written("a new answer", 1, [])?
+    t.written("a stored answer", 0, [])?
+    // Writing the same again changes only the dates.
+    files.write("$store/script", "5 end\n")?
+    files.write("$store/iwad", iwad)?
+    program("$store/engine", engine)?
+    t.written("the same with new dates", 0, [])?
+    let other = t.written("another setting", 1, ["--size", "5"])?
+    t.written("another option", 1, ["-nomonsters"])?
+    t.setting.saves = "$store/saves"
+    t.written("a run whose saves a later one needs", 0, ["--size", "7"])?
+    t.setting.saves = ""
+    let (_, words) = tool(["stories"], compare.root()?, [])?
+    t.setting.words = "$store/words"
+    files.write("$store/words", words)?
+    t.written("a file with words", 1, [])?
+    t.written("the same words", 0, [])?
+    files.write("$store/words", "$words# more\n")?
+    t.written("other words", 1, [])?
+    t.setting.words = ""
+
+    if first.len() != 1 || other.len() != 1 { return }
+    let path = "${t.setting.answers}/${first[0]}"
+    let good = files.read_text(path)?
+    let lines = good.split("\n")
+    let damages = [
+        ("its first letter", "x${good[1..good.len()]}"), ("the first letter of its second line", "${lines[0]}\nx${lines[1][1..lines[1].len()]}\n")
+        ("one more letter", "${lines[0]}\n${lines[1]}0\n"), ("no first line", "${lines[1]}\n"), ("no second line", "${lines[0]}\n")
+        ("nothing in it", "")
+    ]
+    for (what, text) in damages {
+        files.write(path, text)?
+        let name = "a damaged answer: $what"
+        t.written(name, 1, [])?
+        if files.read_text(path)? != good { t.report(name, false, "it is not repaired")? }
+    }
+    // Whole, but of another run.
+    files.write(path, files.read("${t.setting.answers}/${other[0]}")?)?
+    t.written("an answer to another question", 1, [])?
+    files.write("$store/script", "6 end\n")?
+    t.written("a changed script", 1, [])?
+    iwad.push('x')
+    files.write("$store/iwad", iwad)?
+    t.written("a changed WAD", 1, [])?
+    let changed = engine.clone()
+    changed.push('x')
+    program("$store/engine", changed)?
+    t.written("a changed reference", 1, [])?
+
+    let before = t.answers()?
+    // Both stop before there is a trace to compare.
+    files.write("$store/broken", "nothing")?
+    let early = ["error", "not a WAD file", "-iwad", "$store/broken", "--script", "$store/script"]
+    t.expect("an error before the trace", false, "wrote nothing", early)?
+    t.expect("an option that is not known", false, "", t.short(["-loadgame", "0"]))?
+    // Without `-iwad` the reference takes the one beside it.
+    try { std.sys.Fs.make_dir_all("$store/beside")? } catch { e => fail files.failure(e) }
+    program("$store/beside/engine", engine)?
+    files.write("$store/beside/doom1.wad", files.read(doom1)?)?
+    let real = t.setting.clone()
+    program("$store/boom", "#!/bin/sh\nexec '${real.boom}' -iwad '$doom1' \"$$@\"\n")?
+    t.setting.reference = "$store/beside/engine"
+    t.setting.boom = "$store/boom"
+    t.expect("an IWAD that the reference searches for", true, "ok   lumps", ["lumps"])?
+    if t.answers()? != before { t.report("runs that read something unknown", false, "one of them is stored")? }
+
+    from_path(mut t, real, engine)?
+
+    // A mistake in Boom shows as without stored answers.
+    program("$store/boom", "#!/bin/sh\nreal='${real.boom}'\n$DAMAGED_BOOM")?
+    t.setting = real.clone()
+    t.setting.boom = "$store/boom"
+    let run = t.short([])
+    files.write("$store/eight", "screenblocks 9\ndetaillevel 0\nsnd_channels 8\n")?
+    let variables = ["PATH=${real.path}", "HOME=$store", "SDL_VIDEODRIVER=dummy"]
+    let right_run = "-iwad $store/iwad -warp 1 1 --script $store/script -nowipe --records state,misc,sound,track"
+    run_well(real.boom, "$right_run --trace $store/right -config $store/eight", variables, .Null)?
+    let right = files.read_text("$store/right")?
+    t.setting.answers = ""
+    t.boom_gives(right, "")?
+    t.expect("Boom behind a stand-in", true, "ok   state", run)?
+    t.boom_gives(without_line(right, 5), "")?
+    t.setting.answers = "$store/none"
+    t.expect("a mistake in Boom without a stored answer", false, "line 5 differs", run)?
+    if t.answers()?.len() != 0 { t.report("a mistake in Boom", false, "it is stored")? }
+    let wrong_state = with_line(right, line_of(right, "state 4 ")?, { text => "state 4 x${text[9..text.len()]}" })
+    let mistakes = [
+        ("a wrong hash", wrong_state, ""), ("a missing line", without_line(right, 5), ""), ("status 101", right.clone(), "exit 101")
+        ("a cut end", right[0..right.len() - 1].clone(), ""), ("no output", "", "")
+    ]
+    for (what, text, end) in mistakes {
+        t.boom_gives(text, end)?
+        t.setting.answers = ""
+        let without = compare.compare(run, t.setting)?
+        t.setting.answers = real.answers.clone()
+        let with = compare.compare(run, t.setting)?
+        t.report("$what in Boom with a stored answer", !with.good && !without.good && with.text == without.text, with.text)?
+    }
+}
+
+/// The program is the one that PATH finds, not the one in this folder.
+priv fn from_path(mut t: Test, real: compare.Setting, engine: [u8]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { tools.Error } {
+    let store = t.store.clone()
+    try { std.sys.Fs.make_dir_all("$store/bin")? } catch { e => fail files.failure(e) }
+    program("$store/bin/bare", engine)?
+    program("$store/bare", engine)?
+    let variables = [
+        ("PATH", "$store/bin:${real.path}"), ("REFERENCE", "bare"), ("BOOM", real.boom.clone())
+        ("REFERENCE_ANSWERS", real.answers.clone())
+    ]
+    let args: Vec<str> = ["compare"]
+    tools.add(mut args, t.short(["-nomonsters"]))
+    let before = t.answers()?.len()
+    let (good, text) = tool(args, store, variables)?
+    t.report("a program from PATH", good && text.contains("ok   state") && t.answers()?.len() == before + 1, text)?
+    // A file that nobody can run does not count.
+    program("$store/bin/bare", "#!/bin/sh\nexit 23\n")?
+    try { std.sys.Fs.make_dir_all("$store/first")? } catch { e => fail files.failure(e) }
+    files.write("$store/first/bare", engine)?
+    variables[0].1 = "$store/first:$store/bin:${real.path}"
+    let (still_good, reason) = tool(args, store, variables)?
+    t.report("another program from PATH", !still_good && reason.contains("reference program stopped with status 23"), reason)?
+}
+
+// The cases of docs/architecture.md, one file each.
+priv const COPIES: [(str, bool, str); 13] = [
+    ("copy out of a vector", true, "let m = g.mobjs[i]")
+    ("copy with a type annotation", true, "let m: Mobj = g.mobjs[i]")
+    ("copy in a condition", true, "let m = if i > 0 { g.mobjs[i] } else { g.mobjs[0] }")
+    ("copy out of a fixed array", true, "let m = g.players[i]")
+    ("copy of a field", true, "let m = g.camera")
+    ("copy through a nested index", true, "let m = g.mobjs[g.order[i].index]  // the next one")
+    ("copy of a one-number struct", true, "let r = g.random")
+    ("copy of an array of numbers", true, "let ammo = g.ammo")
+    ("a number out of an array", false, "let shells = g.ammo[1]")
+    ("a view", false, "let m: view Mobj = g.mobjs[i]")
+    ("a number", false, "let x = g.mobjs[i].x")
+    ("a number with its type", false, "let m: i32 = g.camera")
+    ("an id, with a parameter of the same name", false, "let id = g.mobjs[i].target")
+]
+priv const GAME: str = """
+pub struct MobjId { pub index: u32 }
+pub struct Mobj {
+    pub x: i32
+    pub target: Option<MobjId>
+}
+pub struct Game {
+    pub random: Random = Random { index: 0 }
+    pub dead: [Random; 2] = [Random { index: 0 }, Random { index: 0 }]
+    pub mobjs: Vec<Mobj>
+    pub players: [Mobj; 4]
+    pub order: Vec<MobjId>
+    pub camera: Mobj
+    pub ammo: [i32; 4]
+}
+pub struct Random { pub index: u8 }
+pub fn hunt(mut m: Mobj, target: Mobj) {}
+pub fn step(mut g: Game, i: u64) {
+    STATEMENT
+}
+"""
+
+priv fn copies(mut t: Test) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { tools.Error } {
+    let folder = "${t.store}/src"
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail files.failure(e) }
+    for (name, found, statement) in COPIES {
+        files.write("$folder/game.blood", GAME.replace("STATEMENT", statement))?
+        let (good, text) = tool(["copies", folder.clone()], t.store, [])?
+        t.report(name, good != found && text.contains("game.blood") == found, text)?
+    }
+}

@@ -1,0 +1,62 @@
+namespace draw
+
+/// Two columns with the origin at 2, 1: rows 0 and 2 with a gap between them, then no rows.
+priv fn small_picture() -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    for number in [2u16, 3, 2, 1] { data.push_u16_le(number) }
+    data.push_u32_le(16)
+    data.push_u32_le(27)
+    data.push_bytes([0, 1, 0, 7, 0, 2, 1, 0, 9, 0, 255, 255])
+    data.into_vec()
+}
+
+priv fn error_of(data: [u8], x: i64, y: i64) -> Option<Error> {
+    let screen = blank_screen()
+    (try picture(mut screen, data, x, y)).err()
+}
+
+/// The error after one byte of the picture is changed.
+priv fn error_with(at: u64, value: u8) -> Option<Error> {
+    let data = small_picture()
+    data[at] = value
+    error_of(data, 10, 10)
+}
+
+test "a picture is drawn from its origin, and its gaps and empty columns keep the screen" {
+    let screen = blank_screen()
+    screen[10 * WIDTH + 8] = 5
+    screen[10 * WIDTH + 9] = 5
+    let expected = screen.clone()
+    expected[9 * WIDTH + 8] = 7
+    expected[11 * WIDTH + 8] = 9
+    picture(mut screen, small_picture(), 10, 10)?
+    assert screen == expected
+}
+
+test "a broken picture is a named error" {
+    let data = small_picture()
+    assert error_of(data, 10, 10) == .None
+    assert error_of(data[0..7], 10, 10) == .Some(.TruncatedHeader)
+    assert error_of(data[0..15], 10, 10) == .Some(.TruncatedHeader)
+    assert error_of(data[0..26], 10, 10) == .Some(.TruncatedColumn(0))
+    assert error_of(data[0..27], 10, 10) == .Some(.TruncatedColumn(1))
+    assert error_with(0, 0) == .Some(.BadSize)
+    assert error_with(1, 255) == .Some(.BadSize)
+    assert error_with(3, 255) == .Some(.BadSize)
+    assert error_with(11, 255) == .Some(.TruncatedColumn(0))
+    assert error_with(22, 200) == .Some(.TruncatedColumn(0))
+}
+
+test "a picture may touch the screen's edges but not cross them" {
+    let data = small_picture()
+    assert error_of(data, 2, 1) == .None
+    assert error_of(data, 320, 198) == .None
+    assert error_of(data, 1, 1) == .Some(.OutsideScreen(0))
+    assert error_of(data, 2, 0) == .Some(.OutsideScreen(0))
+    assert error_of(data, 322, 1) == .Some(.OutsideScreen(0))
+    assert error_of(data, 2, 199) == .Some(.OutsideScreen(0))
+}
+
+test "a short palette is a named error" {
+    assert (try palette(small_picture(), 0, 0)).err() == .Some(.TruncatedPalette)
+}

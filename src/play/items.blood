@@ -1,0 +1,236 @@
+namespace play
+
+// The rules are those of docs/behaviour/items.md, which has the kinds by their editor numbers.
+
+/// How far below a body an item can lie.
+priv const REACH_DOWN: i32 = 8 << 16
+/// What the golden flash gains for an item.
+priv const BONUS: i32 = 6
+/// How long an item of an altdeath stays away, and how many v1.9 remembers.
+priv const RETURN_TICS: i32 = 30 * 35
+priv const MOST_RETURNING: u64 = 127
+
+/// The places in `Player.ammo`.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Ammo { Bullets, Shells, Rockets, Cells }
+
+/// One load of each.
+priv const LOADS: [i32; 4] = [10, 4, 1, 20]
+
+/// An item of an altdeath that was picked up at a level time.
+@derive(Copy)
+pub struct Returning {
+    pub item: MobjId
+    pub time: i32
+}
+
+/// Picks up an item if the body can reach it and its player has a use for it.
+@overflow(wrap)
+priv fn touch_item(mut g: Game, id: MobjId, body: MobjId) {
+    let item = id.index.to_u64()
+    let toucher: view Mobj = g.mobjs[body.index.to_u64()]
+    let above = g.mobjs[item].z - toucher.z
+    if above > toucher.height || above < -REACH_DOWN || toucher.health <= 0 { return }
+    let .Some(owner) = toucher.player else { return }
+    let player = owner.to_u64()
+    let number = KINDS[g.mobjs[item].kind.index()].number ?? 0
+    let dropped = g.mobjs[item].flags.dropped
+    if !take_item(mut g, player, number, dropped) { return }
+
+    if g.mobjs[item].flags.count_item { g.players[player].items += 1 }
+    if g.rules == .AltDeath && !dropped && number != 2022 && number != 2024 {
+        if g.level.returning.len() == MOST_RETURNING { g.level.returning.try_remove(0) }
+        g.level.returning.push(Returning { item: id, time: g.level.time })
+    }
+    remove_mobj(mut g, id)
+    g.players[player].bonus_count += BONUS
+    // `give_key` tells of a key, because not every one is new.
+    if !(number is 5 | 6 | 13 | 38 | 39 | 40) { g.players[player].message = .Some(.Item(number)) }
+    let sound: Sound = match number {
+        2001 | 2002 | 2003 | 2004 | 2005 | 2006 | 82 => .Wpnup
+        83 | 2013 | 2022 | 2023 | 2024 | 2025 | 2026 | 2045 => .Getpow
+        _ => .Itemup
+    }
+    item_sound(mut g, player, sound)
+}
+
+/// Only the local player hears it.
+priv fn item_sound(mut g: Game, player: u64, sound: Sound) {
+    if player == g.listener { start_sound(mut g, sound, .None) }
+}
+
+/// Gives a player what an item holds. Returns whether the item is gone.
+priv fn take_item(mut g: Game, player: u64, number: i32, dropped: bool) -> bool {
+    match number {
+        2014 => add_health(mut g, player, 1) // Health bonus
+        2011 => return heal(mut g, player, 10) // Small medikit
+        2012 => return heal(mut g, player, 25) // Large medikit
+        2013 => add_health(mut g, player, 100) // Soul sphere
+        // Mega sphere
+        83 => {
+            if !g.doom2 { return false }
+            set_health(mut g, player, 200)
+            give_armor(mut g, player, 2)
+        }
+        // Armour bonus
+        2015 => {
+            g.players[player].armor = std.num.min(g.players[player].armor + 1, 200)
+            if g.players[player].armor_class == 0 { g.players[player].armor_class = 1 }
+        }
+        2018 => return give_armor(mut g, player, 1) // Green armour
+        2019 => return give_armor(mut g, player, 2) // Blue armour
+        // Clip
+        2007 => return give_ammo(mut g, player, .Bullets, if dropped { LOADS[0] / 2 } else { LOADS[0] })
+        2048 => return give_loads(mut g, player, .Bullets, 5) // Box of bullets
+        2008 => return give_loads(mut g, player, .Shells, 1) // Shells
+        2049 => return give_loads(mut g, player, .Shells, 5) // Box of shells
+        2010 => return give_loads(mut g, player, .Rockets, 1) // Rocket
+        2046 => return give_loads(mut g, player, .Rockets, 5) // Box of rockets
+        2047 => return give_loads(mut g, player, .Cells, 1) // Cell
+        17 => return give_loads(mut g, player, .Cells, 5) // Cell pack
+        8 => give_backpack(mut g, player)
+        2005 => return give_weapon(mut g, player, .Chainsaw, .None, dropped)
+        2001 => return give_weapon(mut g, player, .Shotgun, .Some(.Shells), dropped)
+        82 => return give_weapon(mut g, player, .Supershotgun, .Some(.Shells), dropped)
+        2002 => return give_weapon(mut g, player, .Chaingun, .Some(.Bullets), dropped)
+        2003 => return give_weapon(mut g, player, .Missile, .Some(.Rockets), dropped)
+        2004 => return give_weapon(mut g, player, .Plasma, .Some(.Cells), dropped)
+        2006 => return give_weapon(mut g, player, .Bfg, .Some(.Cells), dropped)
+        5 => return give_key(mut g, player, 0, number) // Blue card
+        6 => return give_key(mut g, player, 1, number) // Yellow card
+        13 => return give_key(mut g, player, 2, number) // Red card
+        40 => return give_key(mut g, player, 3, number) // Blue skull
+        39 => return give_key(mut g, player, 4, number) // Yellow skull
+        38 => return give_key(mut g, player, 5, number) // Red skull
+        2022 => g.players[player].invulnerable = 30 * 35
+        // Berserk
+        2023 => {
+            heal(mut g, player, 100)
+            g.players[player].berserk = 1
+            if g.players[player].weapon != .Fist { g.players[player].next_weapon = .Some(.Fist) }
+        }
+        // Partial invisibility
+        2024 => {
+            g.players[player].invisible = 60 * 35
+            if g.players[player].mobj is .Some(id) { g.mobjs[id.index.to_u64()].flags.shadow = true }
+        }
+        2025 => g.players[player].suit = 60 * 35
+        // Computer map
+        2026 => {
+            if g.players[player].map != 0 { return false }
+            g.players[player].map = 1
+        }
+        2045 => g.players[player].goggles = 120 * 35
+        _ => return false
+    }
+    true
+}
+
+/// Sets the health of a player and of the body that they control, whichever touched the item.
+priv fn set_health(mut g: Game, player: u64, health: i32) {
+    g.players[player].health = health
+    if g.players[player].mobj is .Some(id) { g.mobjs[id.index.to_u64()].health = health }
+}
+
+/// Up to 200.
+priv fn add_health(mut g: Game, player: u64, points: i32) {
+    set_health(mut g, player, std.num.min(g.players[player].health + points, 200))
+}
+
+/// Up to 100. Returns whether there was a need.
+priv fn heal(mut g: Game, player: u64, points: i32) -> bool {
+    if g.players[player].health >= 100 { return false }
+    set_health(mut g, player, std.num.min(g.players[player].health + points, 100))
+    true
+}
+
+/// Only the points decide whether it is better, not the class.
+priv fn give_armor(mut g: Game, player: u64, class: i32) -> bool {
+    if g.players[player].armor >= class * 100 { return false }
+    g.players[player].armor = class * 100
+    g.players[player].armor_class = class
+    true
+}
+
+priv fn give_loads(mut g: Game, player: u64, ammo: Ammo, loads: i32) -> bool {
+    give_ammo(mut g, player, ammo, loads * LOADS[ammo.index()])
+}
+
+/// Adds ammunition, unless it is full. A player who had none may change to a weapon that uses it.
+priv fn give_ammo(mut g: Game, player: u64, ammo: Ammo, amount: i32) -> bool {
+    let at = ammo.index()
+    let had = g.players[player].ammo[at]
+    let most = g.players[player].max_ammo[at]
+    if had == most { return false }
+    let added = if g.skill == 1 || g.skill == 5 { amount * 2 } else { amount }
+    g.players[player].ammo[at] = std.num.min(had + added, most)
+    if had != 0 { return true }
+
+    let better: Weapon = match (ammo, g.players[player].weapon) {
+        (.Bullets, .Fist) => .Chaingun
+        (.Shells, .Fist | .Pistol) => .Shotgun
+        (.Cells, .Fist | .Pistol) => .Plasma
+        (.Rockets, .Fist) => .Missile
+        _ => return true
+    }
+    if g.players[player].weapons[better.index()] {
+        g.players[player].next_weapon = .Some(better)
+    } else if ammo == .Bullets {
+        g.players[player].next_weapon = .Some(.Pistol)
+    }
+    true
+}
+
+/// The first one doubles the limits.
+priv fn give_backpack(mut g: Game, player: u64) {
+    if !g.players[player].backpack {
+        for i in 0u64..4 { g.players[player].max_ammo[i] *= 2 }
+        g.players[player].backpack = true
+    }
+    // The last one that changes the weapon wins.
+    for ammo in [Ammo.Bullets, .Shells, .Cells, .Rockets] { give_loads(mut g, player, ammo, 1) }
+}
+
+/// In co-op and deathmatch a weapon of the map stays for the others.
+priv fn give_weapon(mut g: Game, player: u64, weapon: Weapon, ammo: Option<Ammo>, dropped: bool) -> bool {
+    let is_new = !g.players[player].weapons[weapon.index()]
+    let stays = g.multiplayer && g.rules != .AltDeath && !dropped
+    if stays && !is_new { return false }
+    let loads = if dropped { 1 } else if stays && g.rules == .Deathmatch { 5 } else { 2 }
+    let loaded = if ammo is .Some(kind) { give_loads(mut g, player, kind, loads) } else { false }
+    if is_new {
+        g.players[player].weapons[weapon.index()] = true
+        g.players[player].next_weapon = .Some(weapon)
+    }
+    if stays {
+        g.players[player].bonus_count += BONUS
+        item_sound(mut g, player, .Wpnup)
+        return false
+    }
+    is_new || loaded
+}
+
+/// With several players a key stays for the others.
+priv fn give_key(mut g: Game, player: u64, key: u64, number: i32) -> bool {
+    if !g.players[player].keys[key] {
+        g.players[player].keys[key] = true
+        g.players[player].bonus_count = BONUS
+        g.players[player].message = .Some(.Item(number))
+    }
+    !g.multiplayer
+}
+
+/// Puts back the item of an altdeath that has been away for the longest time.
+priv fn return_item(mut g: Game) {
+    if g.level.returning.is_empty() || g.level.time - g.level.returning[0].time < RETURN_TICS { return }
+    let .Some(oldest) = g.level.returning.try_remove(0) else { return }
+    let gone = oldest.item.index.to_u64()
+    let x = g.mobjs[gone].spot.x << 16
+    let y = g.mobjs[gone].spot.y << 16
+    let kind = g.mobjs[gone].kind
+    let fog = spawn_mobj(mut g, x, y, .Ifog)
+    start_sound(mut g, .Itmbk, .Mobj(fog))
+    let at = spawn_mobj(mut g, x, y, kind).index.to_u64()
+    g.mobjs[at].angle = thing_angle(g.mobjs[gone].spot)
+    g.mobjs[at].spot = g.mobjs[gone].spot
+}

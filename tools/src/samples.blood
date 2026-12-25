@@ -1,0 +1,63 @@
+namespace samples
+
+pub const HELP: str = """
+Plays register writes on Boom's OPL chip and compares the hash of all samples at the chip's own
+rate. The writes are in a file, or are the first 20 seconds of a shareware track as traced by the
+reference.
+
+    build/tools samples D_E1M1 SHA256
+    build/tools samples FILE SHA256
+
+BOOM and REFERENCE name other programs to run instead, and DOOM1_WAD another shareware IWAD.
+"""
+
+/// 20 seconds with 140 ticks each.
+priv const LAST: u64 = 2800
+
+/// Writes the start of a track's trace, and returns its file.
+priv fn traced(track: str, dir: str) -> str needs { std.sys.Host } fails { tools.Error } {
+    let iwad = std.sys.Env.var_non_empty("DOOM1_WAD") ?? "${std.sys.Env.var("HOME") ?? ""}/.cache/boom/iwad/doom1.wad"
+    let played = programs.run(programs.Call {
+        words: [
+            programs.reference()?, "-iwad", iwad, "-gameversion", "1.9", "-nodeh"
+            "-playmusic", track.clone(), "-records", "opl", "-trace", "$dir/trace",
+        ]
+        environment: ["HOME=$dir", "TMPDIR=$dir"]
+        err: .MergeStdout
+    })?
+    if played.status != 0 {
+        let lines = std.text.from_utf8_lossy(played.out).lines()
+        let last = lines[std.num.max(lines.len(), 5) - 5..].to_vec()
+        fail tools.Error { message: "the reference program stopped\n${std.text.join(last, "\n")}" }
+    }
+    let writes = ""
+    for line in files.read_text("$dir/trace")?.lines() {
+        let words = tools.words(line)
+        if words.len() > 1 && words[0] == "opl" && (std.num.parse_u64(words[1]) ?? LAST + 1) <= LAST { writes.push("$line\n") }
+    }
+    files.write("$dir/writes", std.bytes.of_str(writes))?
+    "$dir/writes"
+}
+
+/// Returns how many samples there are.
+priv fn check(args: [str], dir: str) -> u64 needs { std.sys.Host } fails { tools.Error } {
+    let writes = if std.sys.Fs.exists(args[0]) ?? false { args[0].clone() } else { traced(args[0], dir)? }
+    let boom = programs.run(programs.Call { words: [programs.boom()?, "--opl", writes, "--samples", "$dir/samples"], out: .Inherit, err: .Inherit })?
+    if boom.status != 0 { fail tools.Error { message: "Boom stopped" } }
+    let made = files.read("$dir/samples")?
+    let sha = std.crypto.Sha256.new()
+    sha.update(made)
+    let hash = std.enc.hex_32(sha.finish())
+    if hash != args[1] { fail tools.Error { message: "the hash is $hash" } }
+    made.len() / 2
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 2 { fail tools.usage(HELP) }
+    let parts = args[0].split("/")
+    let name = parts[parts.len() - 1].clone()
+    let folder = programs.folder()?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let count = check(args, folder.path()) catch { e => fail programs.failure("samples $name", e, folder.path(), []) }
+    files.print("ok   samples $name: $count samples\n")?
+}

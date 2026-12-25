@@ -1,0 +1,72 @@
+namespace math
+
+priv const ANGLE_90: u32 = 0x40000000
+priv const ANGLE_180: u32 = 0x80000000
+priv const ANGLE_270: u32 = 0xc0000000
+
+/// The product of two 16.16 numbers, rounded down. Only its low 32 bits remain.
+pub fn multiply(a: i32, b: i32) -> i32 {
+    ((a.to_i64() * b.to_i64()) >> 16).to_i32()
+}
+
+/// The quotient of two 16.16 numbers, rounded towards 0. One that is nearly too large, or more,
+/// becomes the largest or smallest number.
+pub fn divide(a: i32, b: i32) -> i32 {
+    if magnitude(a) >> 14 >= magnitude(b) {
+        return if (a < 0) != (b < 0) { std.i32.MIN } else { std.i32.MAX }
+    }
+    (a.to_i64() * 65536 / b.to_i64()).to_i32()
+}
+
+/// An estimate of the length of `x`, `y`: the larger plus half of the smaller, rounded up.
+@overflow(wrap)
+pub fn distance(x: i32, y: i32) -> i32 {
+    let dx = magnitude(x)
+    let dy = magnitude(y)
+    let smaller = std.num.min(dx, dy)
+    dx + dy - (smaller >> 1)
+}
+
+/// The angle from the first point to the second.
+@overflow(wrap)
+pub fn angle(x1: i32, y1: i32, x2: i32, y2: i32) -> u32 {
+    let x = x2 - x1
+    let y = y2 - y1
+    if x == 0 && y == 0 { return 0 }
+    let dx = magnitude(x)
+    let dy = magnitude(y)
+    if dx > dy {
+        let part = slope(dy.to_u32(), dx.to_u32())
+        if x >= 0 {
+            if y >= 0 { part } else { 0 - part }
+        } else {
+            if y >= 0 { ANGLE_180 - 1 - part } else { ANGLE_180 + part }
+        }
+    } else {
+        let part = slope(dx.to_u32(), dy.to_u32())
+        if y >= 0 {
+            if x >= 0 { ANGLE_90 - 1 - part } else { ANGLE_90 + part }
+        } else {
+            if x >= 0 { ANGLE_270 + part } else { ANGLE_270 - 1 - part }
+        }
+    }
+}
+
+/// The angle whose slope is `rise / run`, up to 45 degrees. The shift loses the high bits of a
+/// large `rise`, as in v1.9.
+pub fn slope(rise: u32, run: u32) -> u32 {
+    if run < 512 { return ARCTANGENT[2048] }
+    let index = (rise << 3) / (run >> 8)
+    ARCTANGENT[std.num.min(index, 2048).to_u64()]
+}
+
+/// The smallest number has no positive counterpart and stays as it is.
+@overflow(wrap)
+pub fn magnitude(a: i32) -> i32 { if a < 0 { -a } else { a } }
+
+/// Moves a setting one step on its slider. As in v1.9, one that is beyond an end already stays there or goes on down.
+@overflow(wrap)
+pub fn slide(setting: i32, up: bool, most: i32) -> i32 {
+    if up { return if setting < most { setting + 1 } else { setting } }
+    if setting != 0 { setting - 1 } else { 0 }
+}

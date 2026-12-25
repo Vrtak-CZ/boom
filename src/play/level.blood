@@ -1,0 +1,568 @@
+namespace play
+
+/// Set in the flags of a line that is open to a second side.
+pub const TWO_SIDED: i32 = 4
+/// Set in the flags of a line that nothing but missiles can cross, and of one that also lets players through.
+priv const IMPASSABLE: i32 = 1
+priv const PLAYERS_ONLY: i32 = 2
+
+/// The largest radius of an object that the game looks for around a sector.
+priv const REACH: i32 = 32 << 16
+/// Turns a position into a number of map blocks, which are 128 units wide.
+priv const BLOCK_SHIFT: i32 = 23
+
+/// A map as it is played. Its lists have the order of the map's lumps.
+@derive(play.Listed)
+pub struct Level {
+    /// The lump that starts it, such as `E1M1`.
+    pub name: str = ""
+    /// The tics it has run.
+    pub time: i32 = 0
+    /// After how many tics a deathmatch ends it, or 0. A load starts this again, unlike `time`.
+    pub time_left: i32 = 0
+    /// The time in the last tic that ran, which animated pictures show, or -1 before the first tic of a game.
+    /// A new level goes on with that of the last one until its first tic runs.
+    pub animated: i32 = -1
+    /// How many monsters, items and secrets it has.
+    pub kills: i32 = 0
+    pub items: i32 = 0
+    pub secrets: i32 = 0
+    pub player_starts: [Option<Thing>; 4] = [.None, .None, .None, .None]
+    pub deathmatch_starts: Vec<Thing> = []
+    /// The lines whose front texture moves.
+    pub scrollers: Vec<LineId> = []
+    /// The items of an altdeath that are away, from the first to the last one taken.
+    pub returning: Vec<Returning> = []
+    /// The switches that flip back later. v1.9 has room for 16.
+    pub waiting: [Option<WaitingSwitch>; 16] = [.None; 16]
+    /// The bodies that players left behind, from the oldest on.
+    pub bodies: Vec<MobjId> = []
+    /// How a player has ended it. The next tic goes on elsewhere.
+    pub exit: Option<Exit> = .None
+    /// Where the cubes of the last map fly to.
+    pub cube_targets: Vec<MobjId> = []
+    pub vertices: Vec<Vertex> = []
+    pub sides: Vec<Side> = []
+    pub lines: Vec<Line> = []
+    /// The sides, and the specials of the lines, as the map has them.
+    pub first_sides: Vec<Side> = []
+    pub first_specials: Vec<i32> = []
+    pub sectors: Vec<Sector> = []
+    pub segs: Vec<Seg> = []
+    pub subsectors: Vec<Subsector> = []
+    /// The last one is the root. A map with a single subsector can have none.
+    pub nodes: Vec<Node> = []
+    pub blockmap: Blockmap = Blockmap {}
+    /// The ceiling that means sky. v1.9 takes any lump with the right name.
+    pub sky: FlatId = FlatId { lump: 0 }
+    /// One bit for each pair of sectors that cannot see each other.
+    pub reject: Vec<u8> = []
+}
+
+@derive(Copy, Eq)
+pub struct VertexId { pub index: u32 }
+@derive(Copy, Eq)
+pub struct SideId { pub index: u32 }
+@derive(Copy, Eq)
+pub struct LineId { pub index: u32 }
+@derive(Copy, Eq, play.Kept)
+pub struct SectorId { pub index: u32 }
+
+/// A wall texture, by its place in `Game.textures`. The first one also stands for no texture.
+@derive(Copy, Eq, play.Kept)
+pub struct TextureId { pub index: u32 }
+
+/// A floor or ceiling texture, by its lump. v1.9 takes any lump with the right name.
+@derive(Copy, Eq, play.Kept)
+pub struct FlatId { pub lump: u32 }
+
+/// An object as the map lists it, in map units and degrees.
+@derive(Copy, play.Kept)
+pub struct Thing {
+    pub x: i32
+    pub y: i32
+    pub angle: i32
+    pub number: i32
+    pub options: i32
+}
+
+@derive(Copy)
+pub struct Vertex {
+    pub x: i32
+    pub y: i32
+}
+
+@derive(Copy)
+pub struct Bounds {
+    pub top: i32
+    pub bottom: i32
+    pub left: i32
+    pub right: i32
+}
+
+@derive(Copy, play.Kept)
+pub struct Side {
+    pub x: i32
+    pub y: i32
+    pub upper: TextureId
+    pub middle: TextureId
+    pub lower: TextureId
+    /// It can be missing if no line uses this side.
+    pub sector: SectorId
+}
+
+@derive(Copy, Eq)
+pub enum Slope { Flat, Upright, Rising, Falling }
+
+@derive(play.Listed)
+pub struct Line {
+    pub from: VertexId
+    pub to: VertexId
+    pub dx: i32
+    pub dy: i32
+    pub slope: Slope
+    pub bounds: Bounds
+    pub flags: i32
+    pub special: i32
+    pub tag: i32
+    pub front: SideId
+    pub back: Option<SideId>
+    pub front_sector: SectorId
+    pub back_sector: Option<SectorId>
+}
+
+@derive(play.Listed)
+pub struct Sector {
+    pub floor: i32
+    pub ceiling: i32
+    pub floor_flat: FlatId
+    pub ceiling_flat: FlatId
+    pub light: i32
+    pub special: i32
+    pub tag: i32
+    /// Where its sounds come from.
+    pub sound_x: i32 = 0
+    pub sound_y: i32 = 0
+    /// The rows and columns of map blocks around it.
+    pub blocks: Bounds = Bounds { top: 0, bottom: 0, left: 0, right: 0 }
+    pub lines: Vec<LineId> = []
+    /// The first object in it. The others follow through `Mobj.sector_next`.
+    pub mobjs: Option<MobjId> = .None
+    /// The mover that moves it, the last one started if there are two. Lights do not count.
+    pub mover: Option<Thinker> = .None
+    /// Whose noise last alerted it.
+    pub noise: Option<MobjId> = .None
+}
+
+@derive(Copy)
+pub struct Seg {
+    pub from: VertexId
+    pub to: VertexId
+    pub angle: u32
+    pub offset: i32
+    pub side: SideId
+    pub line: LineId
+    pub front_sector: SectorId
+    /// Only behind a line marked as two-sided, and only if that has a second side.
+    pub back_sector: Option<SectorId>
+}
+
+@derive(Copy)
+pub struct Subsector {
+    /// Its first seg.
+    pub first: u32
+    pub count: u32
+    pub sector: SectorId
+}
+
+@derive(Copy)
+pub struct Node {
+    pub x: i32
+    pub y: i32
+    pub dx: i32
+    pub dy: i32
+    /// Right, then left, as in `children`.
+    pub bounds: [Bounds; 2]
+    pub children: [Child; 2]
+}
+
+@derive(Copy)
+pub enum Child {
+    Node { index: u32 }
+    Subsector { index: u32 }
+}
+
+pub struct Blockmap {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub width: i32 = 0
+    pub height: i32 = 0
+    /// The lines in each block, in rows from the bottom left. Most lists start with an extra 0.
+    pub blocks: Vec<Vec<LineId>> = []
+    /// The first object in each block. The others follow through `Mobj.block_next`.
+    pub mobjs: Vec<Option<MobjId>> = []
+}
+
+/// Most name the first record that points to something missing.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    MissingMap
+    MissingLump
+    LumpOutsideFile
+    UnknownFlat { sector: u64 }
+    UnknownTexture { side: u64 }
+    /// By its place in the order of the search.
+    UnknownSwitch { pair: u64 }
+    BadSide { side: u64 }
+    BadLine { line: u64 }
+    BadSeg { seg: u64 }
+    BadSubsector { subsector: u64 }
+    BadNode { node: u64 }
+    BadBlockmap
+    BadBlock { block: u64 }
+    UnknownThing { thing: u64 }
+    /// Players count from 1.
+    MissingStart { player: u64 }
+    MissingPlayer { player: u64 }
+    FewDeathmatchStarts
+    ManyScrollers
+}
+
+/// What a player reads about a limit of v1.9, and the name of any other error.
+pub fn Error.text(e: Error) -> str {
+    if e == .ManyScrollers { "the map has more than $MOST_SCROLLERS scrolling walls" } else { "$e" }
+}
+
+/// The names of the wall textures.
+pub fn textures(w: wad.Wad) -> Vec<[u8; 8]> fails { wad.Error } {
+    let names: Vec<[u8; 8]> = []
+    for texture in w.textures()? { names.push(texture.name) }
+    names
+}
+
+/// Reads a map. Its lumps are the ten after the one with its name, whatever they are called.
+/// Numbers of records are signed, as in v1.9, so nothing past 32,767 can be named. v1.9 reads
+/// other memory where this fails.
+pub fn level(w: wad.Wad, textures: Vec<[u8; 8]>, map: str) -> Level fails { Error } {
+    let .Some(start) = w.find(std.bytes.of_str(map)) else { fail .MissingMap }
+    if start + 10 >= w.lumps.len() { fail .MissingLump }
+    let l = Level { name: map.clone() }
+    l.vertices = vertices(bytes(w, start + 4)?)
+    l.sectors = sectors(w, bytes(w, start + 8)?)?
+    l.sides = sides(bytes(w, start + 3)?, textures)?
+    l.lines = lines(bytes(w, start + 2)?, l)?
+    l.segs = segs(bytes(w, start + 5)?, l)?
+    l.subsectors = subsectors(bytes(w, start + 6)?, l)?
+    if w.find(b"F_SKY1") is .Some(lump) { l.sky = FlatId { lump: lump.to_u32() } }
+    l.nodes = nodes(bytes(w, start + 7)?, l.subsectors.len())?
+    l.blockmap = blockmap(bytes(w, start + 10)?, l.lines.len())?
+    l.first_sides = l.sides.clone()
+    l.first_specials = [line.special for line in l.lines]
+    link_sectors(mut l)
+    l.reject = reject(bytes(w, start + 9)?, l)
+    l
+}
+
+priv fn bytes(w: wad.Wad, index: u64) -> [u8] from { w } fails { Error } {
+    w.bytes(index) catch { _ => fail .LumpOutsideFile }
+}
+
+priv fn things(data: [u8]) -> Vec<Thing> {
+    let all: Vec<Thing> = []
+    for i in 0..data.len() / 10 {
+        let at = i * 10
+        all.push(Thing {
+            x: number(data, at)
+            y: number(data, at + 2)
+            angle: number(data, at + 4)
+            number: number(data, at + 6)
+            options: number(data, at + 8)
+        })
+    }
+    all
+}
+
+priv fn vertices(data: [u8]) -> Vec<Vertex> {
+    let all: Vec<Vertex> = []
+    for i in 0..data.len() / 4 {
+        all.push(Vertex { x: fixed(data, i * 4), y: fixed(data, i * 4 + 2) })
+    }
+    all
+}
+
+priv fn sectors(w: wad.Wad, data: [u8]) -> Vec<Sector> fails { Error } {
+    let all: Vec<Sector> = []
+    for i in 0..data.len() / 26 {
+        let at = i * 26
+        let .Some(floor) = w.find(data[at + 4..at + 12]) else { fail .UnknownFlat(i) }
+        let .Some(ceiling) = w.find(data[at + 12..at + 20]) else { fail .UnknownFlat(i) }
+        all.push(Sector {
+            floor: fixed(data, at)
+            ceiling: fixed(data, at + 2)
+            floor_flat: FlatId { lump: floor.to_u32() }
+            ceiling_flat: FlatId { lump: ceiling.to_u32() }
+            light: number(data, at + 20)
+            special: number(data, at + 22)
+            tag: number(data, at + 24)
+        })
+    }
+    all
+}
+
+priv fn sides(data: [u8], textures: Vec<[u8; 8]>) -> Vec<Side> fails { Error } {
+    let all: Vec<Side> = []
+    for i in 0..data.len() / 30 {
+        let at = i * 30
+        all.push(Side {
+            x: fixed(data, at)
+            y: fixed(data, at + 2)
+            upper: find_texture(textures, data[at + 4..at + 12]) ?? fail .UnknownTexture(i)
+            lower: find_texture(textures, data[at + 12..at + 20]) ?? fail .UnknownTexture(i)
+            middle: find_texture(textures, data[at + 20..at + 28]) ?? fail .UnknownTexture(i)
+            sector: SectorId { index: number(data, at + 28).to_u32() }
+        })
+    }
+    all
+}
+
+/// The first texture with this name. Any name that starts with `-` is no texture.
+pub fn find_texture(textures: [[u8; 8]], text: [u8]) -> Option<TextureId> {
+    if text[0] == '-' { return .Some(TextureId { index: 0 }) }
+    let name = wad.lump_name(text)
+    for i in 0..textures.len() {
+        if textures[i] == name { return .Some(TextureId { index: i.to_u32() }) }
+    }
+    .None
+}
+
+@overflow(wrap)
+priv fn lines(data: [u8], l: Level) -> Vec<Line> fails { Error } {
+    let all: Vec<Line> = []
+    for i in 0..data.len() / 14 {
+        let at = i * 14
+        let from = index(data, at, l.vertices.len(), .BadLine(i))?
+        let to = index(data, at + 2, l.vertices.len(), .BadLine(i))?
+        let a: view Vertex = l.vertices[from.to_u64()]
+        let b: view Vertex = l.vertices[to.to_u64()]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let front = line_side(data, at + 10, l, i)?
+        let back: Option<SideId> = .None
+        let back_sector: Option<SectorId> = .None
+        if number(data, at + 12) != -1 {
+            let side = line_side(data, at + 12, l, i)?
+            back = .Some(side)
+            back_sector = .Some(l.sides[side.index.to_u64()].sector)
+        }
+        all.push(Line {
+            from: VertexId { index: from }
+            to: VertexId { index: to }
+            dx
+            dy
+            slope: if dx == 0 { .Upright } else if dy == 0 { .Flat }
+                else if math.divide(dy, dx) > 0 { .Rising } else { .Falling }
+            bounds: Bounds {
+                top: std.num.max(a.y, b.y)
+                bottom: std.num.min(a.y, b.y)
+                left: std.num.min(a.x, b.x)
+                right: std.num.max(a.x, b.x)
+            }
+            flags: number(data, at + 4)
+            special: number(data, at + 6)
+            tag: number(data, at + 8)
+            front
+            back
+            front_sector: l.sides[front.index.to_u64()].sector
+            back_sector
+        })
+    }
+    all
+}
+
+/// A side that a line uses, whose sector must exist.
+priv fn line_side(data: [u8], at: u64, l: Level, line: u64) -> SideId fails { Error } {
+    let side = index(data, at, l.sides.len(), .BadLine(line))?
+    let sector = l.sides[side.to_u64()].sector.index.to_u64()
+    if sector >= l.sectors.len() { fail .BadSide(side.to_u64()) }
+    SideId { index: side }
+}
+
+priv fn segs(data: [u8], l: Level) -> Vec<Seg> fails { Error } {
+    let all: Vec<Seg> = []
+    for i in 0..data.len() / 12 {
+        let at = i * 12
+        let line_index = index(data, at + 6, l.lines.len(), .BadSeg(i))?
+        let line: view Line = l.lines[line_index.to_u64()]
+        let on_back = index(data, at + 8, 2, .BadSeg(i))? == 1
+        let side = if on_back {
+            let .Some(back) = line.back else { fail .BadSeg(i) }
+            back
+        } else { line.front }
+        let behind = if on_back { Option.Some(line.front_sector) } else { line.back_sector }
+        all.push(Seg {
+            from: VertexId { index: index(data, at, l.vertices.len(), .BadSeg(i))? }
+            to: VertexId { index: index(data, at + 2, l.vertices.len(), .BadSeg(i))? }
+            angle: std.bytes.load_u16_le(data, at + 4).to_u32() << 16
+            offset: fixed(data, at + 10)
+            side
+            line: LineId { index: line_index }
+            front_sector: l.sides[side.index.to_u64()].sector
+            back_sector: if line.flags & TWO_SIDED != 0 { behind } else { .None }
+        })
+    }
+    all
+}
+
+priv fn subsectors(data: [u8], l: Level) -> Vec<Subsector> fails { Error } {
+    let all: Vec<Subsector> = []
+    for i in 0..data.len() / 4 {
+        let first = index(data, i * 4 + 2, l.segs.len(), .BadSubsector(i))?
+        let left = l.segs.len() - first.to_u64()
+        all.push(Subsector {
+            first
+            count: index(data, i * 4, left + 1, .BadSubsector(i))?
+            sector: l.segs[first.to_u64()].front_sector
+        })
+    }
+    all
+}
+
+priv fn nodes(data: [u8], subsectors: u64) -> Vec<Node> fails { Error } {
+    let all: Vec<Node> = []
+    let count = data.len() / 28
+    for i in 0..count {
+        let at = i * 28
+        all.push(Node {
+            x: fixed(data, at)
+            y: fixed(data, at + 2)
+            dx: fixed(data, at + 4)
+            dy: fixed(data, at + 6)
+            bounds: [bounds(data, at + 8), bounds(data, at + 16)]
+            children: [
+                child(data, at + 24, count, subsectors, i)?
+                child(data, at + 26, count, subsectors, i)?
+            ]
+        })
+    }
+    all
+}
+
+priv fn bounds(data: [u8], at: u64) -> Bounds {
+    Bounds {
+        top: fixed(data, at)
+        bottom: fixed(data, at + 2)
+        left: fixed(data, at + 4)
+        right: fixed(data, at + 6)
+    }
+}
+
+priv fn child(data: [u8], at: u64, nodes: u64, subsectors: u64, node: u64) -> Child fails { Error } {
+    let value = std.bytes.load_u16_le(data, at).to_u32()
+    let index = value & 0x7fff
+    let is_node = value == index
+    if index.to_u64() >= (if is_node { nodes } else { subsectors }) { fail .BadNode(node) }
+    if is_node { .Node(index) } else { .Subsector(index) }
+}
+
+priv fn blockmap(data: [u8], lines: u64) -> Blockmap fails { Error } {
+    if data.len() < 8 { fail .BadBlockmap }
+    let width = number(data, 4)
+    let height = number(data, 6)
+    if width < 0 || height < 0 { fail .BadBlockmap }
+    let count = width.to_u64() * height.to_u64()
+    let words = data.len() / 2
+    if 4 + count > words { fail .BadBlockmap }
+    let blocks: Vec<Vec<LineId>> = Vec.with_capacity(count)
+    for i in 0..count {
+        let at = index(data, 8 + i * 2, words, .BadBlock(i))?.to_u64()
+        let list: Vec<LineId> = []
+        loop {
+            if at >= words { fail .BadBlock(i) }
+            if number(data, at * 2) == -1 { break }
+            list.push(LineId { index: index(data, at * 2, lines, .BadBlock(i))? })
+            at += 1
+        }
+        blocks.push(move list)
+    }
+    let mobjs: Vec<Option<MobjId>> = [.None for _ in 0..count]
+    Blockmap { x: fixed(data, 0), y: fixed(data, 2), width, height, blocks, mobjs }
+}
+
+/// The sector on the other side of a sector's line, if the line is marked as two-sided.
+priv fn neighbour(l: Level, id: LineId, sector: SectorId) -> Option<SectorId> {
+    let line: view Line = l.lines[id.index.to_u64()]
+    if line.flags & TWO_SIDED == 0 { return .None }
+    if line.front_sector == sector { line.back_sector } else { .Some(line.front_sector) }
+}
+
+/// Finds the lines around each sector, and from them its place.
+priv fn link_sectors(mut l: Level) {
+    for i in 0..l.lines.len() {
+        let id = LineId { index: i.to_u32() }
+        let front = l.lines[i].front_sector
+        l.sectors[front.index.to_u64()].lines.push(id)
+        if l.lines[i].back_sector is .Some(back) && back != front {
+            l.sectors[back.index.to_u64()].lines.push(id)
+        }
+    }
+    for sector in mut l.sectors {
+        let box = EMPTY_BOX
+        for id in sector.lines {
+            let line: view Line = l.lines[id.index.to_u64()]
+            extend(mut box, l.vertices[line.from.index.to_u64()])
+            extend(mut box, l.vertices[line.to.index.to_u64()])
+        }
+        sector.sound_x = middle(box.left, box.right)
+        sector.sound_y = middle(box.bottom, box.top)
+        sector.blocks = blocks_around(box, l.blockmap, REACH)
+    }
+}
+
+pub const EMPTY_BOX: Bounds = Bounds { top: std.i32.MIN, bottom: std.i32.MAX, left: std.i32.MAX, right: std.i32.MIN }
+
+/// A point that lowers a minimum never raises the maximum too, as in v1.9. If every point of a
+/// sector is further left than the one before, its box has no right edge.
+pub fn extend(mut box: Bounds, v: Vertex) {
+    if v.x < box.left { box.left = v.x } else if v.x > box.right { box.right = v.x }
+    if v.y < box.bottom { box.bottom = v.y } else if v.y > box.top { box.top = v.y }
+}
+
+@overflow(wrap)
+priv fn middle(a: i32, b: i32) -> i32 { (a + b) / 2 }
+
+/// The rows and columns of map blocks that a box reaches when it grows on every side.
+@overflow(wrap)
+priv fn blocks_around(box: Bounds, map: Blockmap, reach: i32) -> Bounds {
+    Bounds {
+        top: std.num.min((box.top - map.y + reach) >> BLOCK_SHIFT, map.height - 1)
+        bottom: std.num.max((box.bottom - map.y - reach) >> BLOCK_SHIFT, 0)
+        left: std.num.max((box.left - map.x - reach) >> BLOCK_SHIFT, 0)
+        right: std.num.min((box.right - map.x + reach) >> BLOCK_SHIFT, map.width - 1)
+    }
+}
+
+/// The reject table. A short one goes on with what v1.9 has in memory after it: four numbers, the
+/// first of which depends on the lines of all sectors, and then zeros.
+priv fn reject(data: [u8], l: Level) -> Vec<u8> {
+    let size = (l.sectors.len() * l.sectors.len() + 7) / 8
+    let entries: u64 = 0
+    for sector in l.sectors { entries += sector.lines.len() }
+    let table = std.bytes.Bytes.new()
+    table.push_bytes(data)
+    for word in [entries.to_u32() * 4 + 24, 0, 50, 0x1d4a11] { table.push_u32_le(word) }
+    while table.len() < size { table.push_byte(0) }
+    table.truncate(size)
+    table.into_vec()
+}
+
+/// A number of map units as 16.16.
+priv fn fixed(data: [u8], at: u64) -> i32 { number(data, at) << 16 }
+
+priv fn number(data: [u8], at: u64) -> i32 { std.bytes.load_i16_le(data, at).to_i32() }
+
+/// The number of a record in a list with `count` of them.
+priv fn index(data: [u8], at: u64, count: u64, broken: Error) -> u32 fails { Error } {
+    let index = number(data, at)
+    if index < 0 || index.to_u64() >= count { fail broken }
+    index.to_u32()
+}

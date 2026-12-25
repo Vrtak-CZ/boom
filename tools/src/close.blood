@@ -1,0 +1,97 @@
+namespace close
+
+pub const HELP: str = """
+Asks an X window to close, as the button in its title bar does.
+
+    build/tools close WINDOW
+
+DISPLAY names an X server on this machine that asks for no password, as Xvfb.
+"""
+
+/// What the X protocol calls its requests and answers.
+priv const INTERN_ATOM: u8 = 16
+priv const SEND_EVENT: u8 = 25
+priv const GET_INPUT_FOCUS: u8 = 43
+priv const CLIENT_MESSAGE: u8 = 33
+
+priv fn bad(message: str) -> tools.Error {
+    tools.Error { message: "the X server $message" }
+}
+
+/// Exactly the next bytes from the server.
+priv fn receive(socket: std.os.Fd, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { tools.Error } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < size {
+        let got = std.sys.Fs.read_some_max(socket, mut bytes, size - bytes.len()) catch { e => fail files.failure(e) }
+        if got == 0 { fail bad("hangs up") }
+    }
+    bytes.into_vec()
+}
+
+priv fn send(socket: std.os.Fd, bytes: [u8]) needs { std.sys.Fs } fails { tools.Error } {
+    std.sys.Fs.write_all(socket, bytes) catch { e => fail files.failure(e) }
+}
+
+/// The answer to a request, which always has 32 bytes here. An error has them too, and starts with 0.
+priv fn answer(socket: std.os.Fd) -> Vec<u8> needs { std.sys.Fs } fails { tools.Error } {
+    let bytes = receive(socket, 32)?
+    if bytes[0] != 1 { fail bad("answers with error ${bytes[1]}") }
+    bytes
+}
+
+/// The number of a name.
+priv fn atom(socket: std.os.Fd, name: str) -> u32 needs { std.sys.Fs } fails { tools.Error } {
+    let request = std.bytes.Bytes.new()
+    request.push_byte(INTERN_ATOM)
+    request.push_byte(0)
+    request.push_u16_le((2 + (name.len() + 3) / 4).to_u16())
+    request.push_u16_le(name.len().to_u16())
+    request.push_u16_le(0)
+    request.push_str(name)
+    while request.len() % 4 != 0 { request.push_byte(0) }
+    send(socket, request)?
+    std.bytes.load_u32_le(answer(socket)?, 8)
+}
+
+pub fn ask(display: str, window: u32) needs { std.sys.Fs, std.sys.Unix } fails { tools.Error } {
+    if !display.starts_with(":") { fail tools.Error { message: "no display" } }
+    // Without the number of the screen.
+    let number = display.replace(":", "").split(".")[0].clone()
+    let socket = std.sys.Unix.connect("/tmp/.X11-unix/X$number") catch { _ => fail tools.Error { message: "no display" } }
+    defer std.sys.Fs.close_quiet(move socket)
+    // Little-endian, protocol 11.0, no password.
+    send(socket, b"l\x00\x0b\x00\x00\x00\x00\x00\x00\x00\x00\x00")?
+    let greeting = receive(socket, 8)?
+    let _ = receive(socket, std.bytes.load_u16_le(greeting, 6).to_u64() * 4)?
+    if greeting[0] != 1 { fail bad("refuses the connection") }
+
+    let protocols = atom(socket, "WM_PROTOCOLS")?
+    let delete = atom(socket, "WM_DELETE_WINDOW")?
+    let request = std.bytes.Bytes.new()
+    request.push_byte(SEND_EVENT)
+    request.push_byte(0)
+    request.push_u16_le(11)
+    request.push_u32_le(window)
+    // To whoever made the window.
+    request.push_u32_le(0)
+    request.push_byte(CLIENT_MESSAGE)
+    request.push_byte(32)
+    request.push_u16_le(0)
+    request.push_u32_le(window)
+    request.push_u32_le(protocols)
+    request.push_u32_le(delete)
+    for _ in 0..4 { request.push_u32_le(0) }
+    // An event has no answer, but its error comes before that of the next request.
+    request.push_byte(GET_INPUT_FOCUS)
+    request.push_byte(0)
+    request.push_u16_le(1)
+    send(socket, request)?
+    let _ = answer(socket)?
+}
+
+pub fn run(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Unix } fails { tools.Error } {
+    if args.len() != 1 { fail tools.usage(HELP) }
+    let window = std.num.parse_u64(args[0]) catch { _ => fail tools.usage(HELP) }
+    if window >> 32 != 0 { fail tools.usage(HELP) }
+    ask(std.sys.Env.var("DISPLAY") ?? "", window.to_u32())?
+}

@@ -1,0 +1,68 @@
+namespace play
+
+// The rules are those of "Missiles that follow" in docs/behaviour/monsters-later.md.
+
+/// The most that a homing missile turns at once, 16.875 degrees.
+priv const HOMING_TURN: u32 = 201326592
+
+priv fn swing(mut g: Game, id: MobjId) {
+    if g.mobjs[id.index.to_u64()].target is .None { return }
+    face_target(mut g, id)
+    start_sound(mut g, .Skeswg, .Mobj(id))
+}
+
+priv fn punch_target(mut g: Game, id: MobjId) {
+    let .Some(target) = g.mobjs[id.index.to_u64()].target else { return }
+    face_target(mut g, id)
+    if !reaches(g, id, target) { return }
+    let points = (random(mut g) % 10 + 1) * 6
+    start_sound(mut g, .Skepch, .Mobj(id))
+    damage_mobj(mut g, target, .Some(id), .Some(id), points)
+}
+
+/// Fires a missile from higher up, which then follows the target of this moment.
+@overflow(wrap)
+priv fn throw_homing(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    let target = g.mobjs[at].target
+    if target is .None { return }
+    face_target(mut g, id)
+    g.mobjs[at].z += 16 * UNIT
+    let missile = throw_missile(mut g, id, target, .HomingMissile).index.to_u64()
+    g.mobjs[at].z -= 16 * UNIT
+    // Another step, which nothing tests.
+    g.mobjs[missile].x += g.mobjs[missile].momx
+    g.mobjs[missile].y += g.mobjs[missile].momy
+    g.mobjs[missile].tracer = target
+}
+
+/// Leaves smoke and turns a missile a bit to its target, in every fourth tic of the run. The states change in
+/// every second one, so some missiles never do it.
+@overflow(wrap)
+priv fn steer(mut g: Game, id: MobjId) {
+    if g.finished_tics % 4 != 0 { return }
+    let at = id.index.to_u64()
+    spawn_puff(mut g, g.mobjs[at].x, g.mobjs[at].y, g.mobjs[at].z)
+    let smoke = spawn_mobj(mut g, g.mobjs[at].x - g.mobjs[at].momx, g.mobjs[at].y - g.mobjs[at].momy, .HomingSmoke)
+    g.mobjs[smoke.index.to_u64()].z = g.mobjs[at].z
+    g.mobjs[smoke.index.to_u64()].momz = UNIT
+    vary_tics(mut g, smoke)
+
+    let .Some(target) = g.mobjs[at].tracer else { return }
+    let to = target.index.to_u64()
+    if g.mobjs[to].health <= 0 { return }
+    let goal = math.angle(g.mobjs[at].x, g.mobjs[at].y, g.mobjs[to].x, g.mobjs[to].y)
+    if goal - g.mobjs[at].angle > HALF_TURN {
+        g.mobjs[at].angle -= HOMING_TURN
+        if goal - g.mobjs[at].angle < HALF_TURN { g.mobjs[at].angle = goal }
+    } else if goal != g.mobjs[at].angle {
+        g.mobjs[at].angle += HOMING_TURN
+        if goal - g.mobjs[at].angle > HALF_TURN { g.mobjs[at].angle = goal }
+    }
+    let speed = KINDS[g.mobjs[at].kind.index()].speed
+    fly_ahead(mut g.mobjs[at], speed)
+
+    let flight = std.num.max(distance_between(g.mobjs[at], g.mobjs[to]) / speed, 1)
+    let climb = (g.mobjs[to].z + 40 * UNIT - g.mobjs[at].z) / flight
+    g.mobjs[at].momz += if climb < g.mobjs[at].momz { -UNIT / 8 } else { UNIT / 8 }
+}

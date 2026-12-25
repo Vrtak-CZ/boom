@@ -1,0 +1,198 @@
+namespace weapons
+
+pub const HELP: str = """
+Writes the changes that make the maps of docs/behaviour/weapons.md, under "Checks", and demos in which
+players shoot each other.
+
+    build/tools weapons DIR
+
+For each map, DIR gets a file of edits for `edit-map`. The maps `coop`, `deathmatch`, `mixed`,
+`bodies`, `rocket`, `hurt`, `twice`, `deep` and `top` play the demo of the same name.
+"""
+
+priv const KIT: [i64; 6] = [2001, 2002, 2003, 2005, 2013, 2019]
+priv const CELLS_KIT: [i64; 8] = [2004, 2006, 2001, 2002, 2003, 17, 17, 2022]
+priv const SHOT: commands.Command = commands.Command { buttons: 1 }
+priv const STEP: commands.Command = commands.Command { forward: 25 }
+
+priv fn e1m1() -> edits.Thing { edits.thing(1056, -3616, 90, 1) }
+
+/// The player, what lies at the same place, then the rest.
+priv fn put(player: edits.Thing, numbers: [i64], things: [edits.Thing]) -> Vec<str> {
+    let all: Vec<edits.Thing> = [player]
+    for number in numbers { all.push(edits.Thing { angle: 0, number, ..player }) }
+    all.append_copy(things.to_vec())
+    edits.put(all)
+}
+
+priv fn barrels(places: [(i64, i64)]) -> Vec<edits.Thing> { [edits.thing(x, y, 0, 2035) for (x, y) in places] }
+
+priv fn heights(change: str, sectors: [i64]) -> Vec<str> { ["sector $sector $change" for sector in sectors] }
+
+/// The edits that make a map play a demo beside them.
+priv fn plays(dir: str, name: str) -> Vec<str> {
+    ["line all special=0", "lump DEMO1 ${std.path.join(dir, name)}.demo"]
+}
+
+/// A demo with a list of commands for each player.
+priv fn demo(rules: u8, players: [Vec<commands.Command>]) -> Vec<u8> {
+    commands.Demo { rules, players: [i.to_u8() + 1 for i in 0..players.len()] }.bytes(commands.in_turn(players))
+}
+
+/// Players who pick up what lies at their place, then run around, change weapons and shoot.
+priv fn fight(name: str, rules: u8, players: u64) -> Vec<u8> {
+    let rng = random.Random.of_text(name)
+    let all: Vec<Vec<commands.Command>> = []
+    for _ in 0..players {
+        let own = Vec.filled(3, STEP)
+        while own.len() < 700 {
+            let forward = rng.choice([0i64, 0, 25, 50, -50])
+            let side = rng.choice([0i64, 0, 24, -24])
+            let turn = 256 * rng.choice([0i64, 0, 1, -1, 3, -8])
+            let command = commands.Command { forward, side, turn, buttons: rng.choice([0i64, 1, 1, 1]) }
+            for _ in 0..rng.within(5, 60) { own.push(command) }
+            // A new weapon, and the use button that brings a dead player back.
+            own.push(commands.Command { buttons: rng.choice([4i64, 12, 20, 28, 36, 60]), ..command })
+            own.push(commands.Command { buttons: rng.choice([0i64, 2]), ..command })
+        }
+        own.truncate(700)
+        all.push(own)
+    }
+    demo(rules, all)
+}
+
+/// The maps in which one player shoots at things and walls.
+priv fn alone(mut out: Vec<files.File>, hall: Vec<str>) {
+    let bare = put(e1m1(), KIT, [])
+    let near_wall = put(edits.thing(1056, -2920, 90, 1), [2005], [])
+    near_wall.push("line 44 flags=5")
+    near_wall.push("sector 4 ceiling=72")
+    out.push(files.lines("hall", hall))
+    out.push(files.lines("window", edits.flat<str>([hall.clone(), heights("floor=20 ceiling=60", [37, 39])])))
+    out.push(files.lines("slit", edits.flat<str>([hall.clone(), heights("floor=40 ceiling=72", [39])])))
+    out.push(files.lines("ledge", edits.flat<str>([hall.clone(), heights("floor=32", [37, 39])])))
+    out.push(files.lines("bare-ledge", edits.flat<str>([bare.clone(), heights("floor=32", [37, 39])])))
+    out.push(files.lines("step", edits.flat<str>([bare, heights("floor=40", [37, 39])])))
+    out.push(files.lines("high", edits.flat<str>([hall.clone(), heights("floor=60", [37, 39])])))
+    out.push(files.lines("pit", edits.flat<str>([hall.clone(), heights("floor=-120", [39]), heights("floor=-60", [37])])))
+    out.push(files.lines("shut", edits.flat<str>([hall.clone(), heights("floor=0 ceiling=0", [37, 39])])))
+    out.push(files.lines("equal", edits.flat<str>([hall.clone(), heights("floor=36 ceiling=36", [37, 39])])))
+    out.push(files.lines("noise", edits.flat<str>([hall.clone(), ["line 39 flags=76", "line 217 flags=76"]])))
+    let wall = barrels([(1000, -3400), (1130, -3300), (1056, -3150), (985, -2950), (1120, -2920), (1056, -2840)])
+    out.push(files.lines("open-wall", edits.flat<str>([put(e1m1(), KIT, wall), ["line 44 flags=5"]])))
+    // The first blow of the chainsaw at such a wall comes before its noise, which ends at an open line here.
+    out.push(files.lines("near-wall", near_wall))
+    out.push(files.lines("switches", edits.flat<str>([hall.clone(), [
+        "line 51 special=46 tag=99", "line 50 special=24 tag=98", "line 44 special=47 tag=97",
+        "sector 14 tag=99", "sector 8 tag=98", "sector 51 tag=97",
+    ]])))
+    let e1m8 = edits.thing(416, 4400, 270, 1)
+    out.push(files.lines("sky", put(e1m8, KIT, [])))
+    out.push(files.lines("low-sky", edits.flat<str>([put(e1m8, KIT, []), heights("floor=200 ceiling=200", [30])])))
+    let two = barrels([(1066, -3556), (1020, -3380)])
+    out.push(files.lines("fist", put(e1m1(), [2005, 2023, 2013, 2019], two)))
+    out.push(files.lines("fist-weak", put(e1m1(), [2013, 2019], two)))
+    out.push(files.lines("saw", put(e1m1(), [2005, 2013, 2019], [edits.thing(1030, -3556, 0, 3003), edits.thing(1090, -3550, 0, 3002)])))
+    let asleep: Vec<edits.Thing> = [edits.thing(1056, -2920, 0, 2014) for _ in 0..15]
+    asleep.push(edits.thing(1037, -3518, 90, 3002))
+    out.push(files.lines("saw-asleep", put(e1m1(), [2005, 2013, 2019], asleep)))
+    out.push(files.lines("punch", put(e1m1(), [2023, 2013, 2019], [edits.thing(1056, -3550, 0, 3003), edits.thing(1110, -3560, 0, 3003)])))
+    let crowd: Vec<edits.Thing> = [
+        edits.thing(1000, -3300, 270, 3004), edits.thing(1060, -3300, 270, 3001), edits.thing(1120, -3300, 270, 9)
+        edits.thing(1030, -3200, 270, 3002), edits.thing(1090, -3200, 270, 58), edits.thing(1056, -2950, 270, 3003)
+    ]
+    out.push(files.lines("crowd", put(e1m1(), KIT, crowd)))
+    // Not in the note: monsters miss a player who is hard to see.
+    out.push(files.lines("unseen", put(e1m1(), [2001, 2002, 2003, 2005, 2013, 2019, 2024], crowd)))
+    out.push(files.lines("far", put(e1m1(), KIT, barrels([(1056, -2910)]))))
+    let cells = edits.thing(-1040, -16, 90, 1)
+    out.push(files.lines("cells-barrels", put(cells, CELLS_KIT, barrels([(-1040, 284), (-1140, 420), (-900, 420), (-1040, 700)]))))
+    out.push(files.lines("cells", put(cells, CELLS_KIT, [
+        edits.thing(-1040, 384, 270, 3003), edits.thing(-1140, 420, 270, 3002), edits.thing(-900, 420, 270, 2035)
+        edits.thing(-1040, 700, 270, 3003)
+    ])))
+    // Freedoom 2.
+    let double = edits.thing(-248, -2304, 90, 1)
+    let double_kit = [82i64, 2001, 2002, 2022]
+    out.push(files.lines("double-barrels", put(double, double_kit, barrels([(-248, -1904), (-300, -2050), (-190, -1950)]))))
+    out.push(files.lines("double", put(double, double_kit, [
+        edits.thing(-248, -1904, 270, 3003), edits.thing(-300, -1950, 270, 3002), edits.thing(-190, -1950, 270, 3004)
+    ])))
+    // The last line that the noise looks at has a high step now, so the order of the lines shows.
+    out.push(files.lines("near-step", edits.flat<str>([near_wall, ["sector 2 floor=48"]])))
+    // After a turn by 240 the barrel is exactly at the steepest slope at which a gun aims.
+    let limit = put(edits.thing(1056, -3420, 90, 1), [], barrels([(1051, -3204)]))
+    out.push(files.lines("limit", edits.flat<str>([limit, ["sector 39 floor=-141"]])))
+}
+
+/// The maps that play a demo, for the folder `dir`, whose name the edits need.
+priv fn played(mut out: Vec<files.File>, hall: Vec<str>, dir: str) {
+    let others: Vec<edits.Thing> = [edits.thing(1000, -3300, 0, 2), edits.thing(1130, -3150, 180, 3), edits.thing(1056, -2920, 270, 4)]
+    let things = others.clone()
+    for t in others { for number in KIT[..4] { things.push(edits.Thing { angle: 0, number, ..t }) } }
+    things.append_move(barrels([(1060, -3400), (980, -3200), (1130, -3050)]))
+    let armed = put(e1m1(), KIT[..4], things)
+    let starts: Vec<str> = []
+    for t in edits.flat<edits.Thing>([[e1m1()], others]) { starts.push("thing new x=${t.x} y=${t.y} angle=${t.angle} number=11") }
+    out.push(files.lines("coop", edits.flat<str>([armed.clone(), plays(dir, "coop")])))
+    out.push(files.File { name: "coop.demo", bytes: fight("coop", 0, 4) })
+    out.push(files.lines("deathmatch", edits.flat<str>([armed.clone(), starts, plays(dir, "deathmatch")])))
+    out.push(files.File { name: "deathmatch.demo", bytes: fight("deathmatch", 1, 4) })
+    // A sky, and walls that are marked as two-sided or that muffle.
+    out.push(files.lines("mixed", edits.flat<str>([
+        armed, ["sector 37 ceiltex=F_SKY1", "line 44 flags=5", "line 39 flags=68", "line 217 flags=68"]
+        heights("floor=16 ceiling=72", [39]), plays(dir, "mixed")
+    ])))
+    out.push(files.File { name: "mixed.demo", bytes: fight("mixed", 0, 2) })
+
+    // Player 1 pushes one body of player 2 with each hit. When it comes to rest, the other one still slides.
+    let bodies = put(e1m1(), [], [edits.thing(1056, -3400, 90, 2), edits.thing(1130, -3560, 90, 2)])
+    out.push(files.lines("bodies", edits.flat<str>([bodies, plays(dir, "bodies")])))
+    let runs: Vec<commands.Command> = [if tic % 50 < 10 { commands.Command { forward: 50 } } else { commands.WAIT } for tic in 0..300]
+    out.push(files.File { name: "bodies.demo", bytes: demo(0, [Vec.filled(300, SHOT), runs]) })
+
+    // The rocket flies through lines that players or monsters cannot cross. It kills in the first half of a move,
+    // and nothing is in the way of the second half then.
+    let rocket = put(e1m1(), [2003], [edits.thing(1056, -3200, 90, 2)])
+    out.push(files.lines("rocket", edits.flat<str>([rocket, ["line 39 flags=13", "line 51 flags=14"], plays(dir, "rocket")])))
+    let shoots = commands.play(120, [(1, 2, STEP), (61, 120, SHOT)])
+    out.push(files.File { name: "rocket.demo", bytes: demo(0, [shoots, commands.at(120, [])]) })
+
+    // The face of player 1 turns to who shoots, first to the right, then to the left.
+    let hurt = put(e1m1(), [], [edits.thing(1130, -3616, 180, 2), edits.thing(980, -3616, 0, 3)])
+    out.push(files.lines("hurt", edits.flat<str>([hurt, plays(dir, "hurt")])))
+    let shots = [commands.at(140, []), commands.at(140, [(21, SHOT)]), commands.at(140, [(81, SHOT)])]
+    out.push(files.File { name: "hurt.demo", bytes: demo(0, shots) })
+
+    // Player 2 touches a line that two map blocks list. The shot at the marked wall uses the last opening that
+    // player 2 has looked at.
+    let twice = put(edits.thing(1056, -2920, 90, 1), [], [edits.thing(232, -3277, 0, 2), edits.thing(1056, -2840, 0, 2035)])
+    let changes: Vec<str> = ["line 44 flags=5", "sector 26 floor=48", "sector 25 floor=0"]
+    out.push(files.lines("twice", edits.flat<str>([twice, changes, plays(dir, "twice")])))
+    let touches = commands.at(40, [(18, commands.Command { forward: 1 })])
+    out.push(files.File { name: "twice.demo", bytes: demo(0, [commands.at(40, [(15, SHOT)]), touches]) })
+
+    // The height of the opening between these two sectors does not fit into 32 bits, so no sound passes.
+    out.push(files.lines("deep", edits.flat<str>([hall.clone(), heights("floor=-8 ceiling=32767", [38, 40]), plays(dir, "deep")])))
+    out.push(files.File { name: "deep.demo", bytes: demo(0, [commands.at(40, [(20, SHOT)])]) })
+
+    // The pellets fly exactly as high as the top of a barrel.
+    let top = put(e1m1(), [2001], barrels([(1077, -3115), (1075, -2934)]))
+    out.push(files.lines("top", edits.flat<str>([top, heights("floor=-6", [37, 39]), plays(dir, "top")])))
+    let shoots = commands.play(200, [(1, 2, STEP), (41, 200, SHOT)])
+    out.push(files.File { name: "top.demo", bytes: demo(0, [shoots]) })
+}
+
+/// The maps and the demos, for the folder `dir`.
+pub fn maps(dir: str) -> Vec<files.File> {
+    let hall = put(e1m1(), KIT, barrels([(1000, -3400), (1130, -3300), (1056, -3150), (985, -2950), (1120, -2920)]))
+    let out: Vec<files.File> = []
+    alone(mut out, hall)
+    played(mut out, hall, dir)
+    out
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs } fails { tools.Error } {
+    if args.len() == 0 { fail tools.usage(HELP) }
+    files.write_all(args[0], maps(args[0]))?
+}

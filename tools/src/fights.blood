@@ -1,0 +1,127 @@
+namespace fights
+
+pub const HELP: str = """
+Writes a demo of two to four players who run around near each other, pick things up and fight.
+
+    build/tools fights IWAD MAP RULES PLAYERS TICS SEED VIEW DEMO
+
+RULES are coop, deathmatch or altdeath, and VIEW is the player who sees the demo, from 1. The changes for
+`edit-map` go to standard output: all starts lie around a place of the map, with items, weapons and
+barrels between them, and in co-op monsters. Only the seed decides about the rest, so demos that differ
+in VIEW alone show the same fight.
+"""
+
+// What the shareware has pictures for.
+priv const ITEMS: [i64; 18] = [2007, 2048, 2008, 2049, 2010, 2046, 8, 2011, 2012, 2013, 2014, 2015, 2018, 2019, 2024, 2025, 2026, 2045]
+priv const WEAPONS: [i64; 4] = [2001, 2002, 2003, 2005]
+priv const KEYS: [i64; 3] = [5, 6, 13]
+priv const BARREL: i64 = 2035
+priv const MONSTERS: [i64; 5] = [3004, 9, 3001, 3002, 58]
+// Where the players start, then where things lie.
+priv const STARTS: u64 = 6
+priv const SPOTS: u64 = 24
+
+pub struct Fight {
+    pub map: str
+    pub rules: str
+    pub players: u64
+    pub tics: u64
+    pub seed: str
+    /// The player who sees the demo, from 1.
+    pub view: u8
+}
+
+/// The number of the rules in a demo.
+priv fn rules(name: str) -> u8 fails { tools.Error } {
+    match name {
+        "coop" => 0
+        "deathmatch" => 1
+        "altdeath" => 2
+        _ => fail tools.Error { message: "there are no rules '$name'" }
+    }
+}
+
+/// The episode and the map of a name such as E1M1 or MAP01.
+priv fn level(name: str) -> (u8, u8) fails { tools.Error } {
+    let digits: Vec<u8> = [byte - '0' for byte in std.bytes.of_str(name) if std.text.is_ascii_digit(byte)]
+    if digits.len() != 2 || !name.starts_with("E") && !name.starts_with("MAP") { fail tools.Error { message: "'$name' is not a map" } }
+    if name.starts_with("E") { (digits[0], digits[1]) } else { (1, 10 * digits[0] + digits[1]) }
+}
+
+/// Where the map has its things, each place once.
+priv fn places(iwad: [u8], map: str) -> Vec<(i64, i64)> fails { tools.Error } {
+    let entries = wad.open(iwad)?
+    let place = wad.find(entries, map)? + 1
+    if place == entries.len() { fail tools.Error { message: "$map has no list of things" } }
+    let things = wad.part(iwad, entries[place].start.to_i64(), entries[place].size.to_i64())?
+    let result: Vec<(i64, i64)> = []
+    for i in 0..things.len() / 10 {
+        let place = (std.bytes.load_i16_le(things, 10 * i).to_i64(), std.bytes.load_i16_le(things, 10 * i + 2).to_i64())
+        if !result.contains(place) { result.push(place) }
+    }
+    if result.len() == 0 || things.len() % 10 != 0 { fail tools.Error { message: "$map has no list of things" } }
+    result
+}
+
+/// The commands of one player. The use button also brings a dead player back.
+priv fn moves(mut rng: random.Random, tics: u64) -> Vec<commands.Command> {
+    let own: Vec<commands.Command> = []
+    while own.len() < tics {
+        let forward = rng.choice([0i64, 25, 50, 50, -25, -50])
+        let side = rng.choice([0i64, 0, 40, -40])
+        let turn = 256 * rng.choice([0i64, 1, -1, 3, -3, 7, -7])
+        let command = commands.Command { forward, side, turn, buttons: rng.choice([0i64, 1, 1, 1]) }
+        for _ in 0..rng.within(3, 30) { own.push(command) }
+        let weapon = 4 + 8 * rng.choice([0i64, 1, 2, 3, 4, 7])
+        own.push(commands.Command { buttons: rng.choice([0, 2, 2, weapon]), ..command })
+        own.push(commands.Command { buttons: 0, ..command })
+    }
+    own.truncate(tics)
+    own
+}
+
+/// The changes, but for the one that puts the demo in, and the demo.
+pub fn fight(f: Fight, iwad: [u8]) -> (Vec<str>, Vec<u8>) fails { tools.Error } {
+    let (episode, map) = level(f.map)?
+    let rules = rules(f.rules)?
+    let spots = places(iwad, f.map)?
+    let rng = random.Random.of_text("${f.map} ${f.rules} ${f.players} ${f.seed}")
+    let (x, y) = rng.choice(spots)
+    spots.sort_by_key { spot => (spot.0 - x) * (spot.0 - x) + (spot.1 - y) * (spot.1 - y) }
+    let starts = std.num.min(STARTS, spots.len())
+    let edits: Vec<str> = ["thing all gone"]
+    for i in 0..std.num.min(4, starts) {
+        edits.push("thing new x=${spots[i].0} y=${spots[i].1} angle=${45 * rng.below(8)} number=${i + 1}")
+    }
+    for (x, y) in spots[..starts] { edits.push("thing new x=$x y=$y angle=${45 * rng.below(8)} number=11") }
+    for i in 0..std.num.min(SPOTS, spots.len()) {
+        let kinds = WEAPONS.to_vec()
+        if i >= starts {
+            let others = if f.rules == "coop" { MONSTERS.to_vec() } else { ITEMS.to_vec() }
+            kinds = rng.choice([ITEMS.to_vec(), ITEMS.to_vec(), ITEMS.to_vec(), WEAPONS.to_vec(), KEYS.to_vec(), [BARREL], others])
+        }
+        edits.push("thing new x=${spots[i].0} y=${spots[i].1} angle=${45 * rng.below(8)} number=${rng.choice(kinds)} options=23")
+    }
+    let header = commands.Demo {
+        skill: rng.choice([1u8, 2, 3, 4, 5]), episode, map, rules, monsters: true, view: f.view
+        players: [player.to_u8() for player in 1..=std.num.min(f.players, 4)]
+    }
+    let players: Vec<Vec<commands.Command>> = [moves(mut rng, f.tics) for _ in 0..f.players]
+    (edits, header.bytes(commands.in_turn(players)))
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { tools.Error } {
+    if args.len() != 8 { fail tools.usage(HELP) }
+    let players = files.number(args[3])?
+    let tics = files.number(args[4])?
+    let view = files.number(args[6])?
+    if players < 0 || tics < 0 || view < 1 || view > 255 { fail tools.usage(HELP) }
+    let f = Fight {
+        map: args[1].clone(), rules: args[2].clone(), players: players.to_u64(), tics: tics.to_u64()
+        seed: args[5].clone(), view: view.to_u8()
+    }
+    let (edits, demo) = fight(f, files.read(args[0])?)?
+    edits.push("lump DEMO1 ${args[7]}\n")
+    files.write(args[7], demo)?
+    files.print(std.text.join(edits, "\n"))?
+}

@@ -1,0 +1,132 @@
+namespace ui
+
+// "The cast" in docs/behaviour/intermission.md describes all of this.
+
+/// How many states a figure walks before it attacks, and after how many the attack ends at the latest.
+priv const WALK_STEPS: i32 = 12
+priv const ATTACK_STEPS: i32 = 24
+/// How long a dead figure lies there.
+priv const LAST_TICS: i32 = 15
+
+/// Where a figure stands, and its name.
+priv const FIGURE_X: i64 = 160
+priv const FIGURE_Y: i64 = 170
+priv const NAME_Y: u64 = 180
+
+/// Everybody who was in the game. The names are Boom's own, and build/tools stories gives them to the reference.
+priv const FIGURES: [(play.Kind, str); 17] = [
+    (.Possessed, "Soldier"), (.Shotguy, "Sergeant"), (.Chaingunner, "Gunner"), (.Troop, "Fire thrower")
+    (.Sergeant, "Biter"), (.Skull, "Flying skull"), (.Head, "Floating mouth"), (.HellKnight, "Young brute")
+    (.Bruiser, "Old brute"), (.Arachnotron, "Small spider"), (.PainElemental, "Skull spitter")
+    (.Revenant, "Bone boxer"), (.Mancubus, "Fat gunner"), (.Archvile, "Fire raiser")
+    (.Mastermind, "The great spider"), (.Cyberdemon, "The rocket giant"), (.Player, "You")
+]
+
+/// The figure that shows now, walks, attacks and dies.
+priv struct Cast {
+    priv on: bool = false
+    /// Its place in `FIGURES`.
+    priv figure: u64 = 0
+    priv state: play.StateId = .PossRun1
+    priv tics: i32 = 0
+    /// States since it began to walk.
+    priv steps: i32 = 0
+    priv attacks: bool = false
+    priv dies: bool = false
+    /// Whether the next attack is one at close range, of any figure.
+    priv close: bool = false
+}
+
+priv fn Cast.info(c: Cast) -> play.KindInfo { play.KINDS[FIGURES[c.figure].0.index()] }
+
+/// Brings the first figure, without its cry.
+priv fn start_cast(mut c: Cast, g: play.Game) {
+    c = Cast { on: true }
+    c.walk()
+    c.tics = play.state_tics(g, c.state)
+}
+
+priv fn Cast.walk(mut c: Cast) {
+    c.steps = 0
+    c.attacks = false
+    c.state = c.info().see ?? c.state
+}
+
+/// Lets the figure die, unless it does already. Returns its cry.
+priv fn kill_figure(mut c: Cast, g: play.Game) -> Option<play.Sound> {
+    if c.dies { return .None }
+    let info = c.info()
+    c.dies = true
+    c.steps = 0
+    c.attacks = false
+    c.state = info.death ?? c.state
+    c.tics = play.state_tics(g, c.state)
+    info.death_sound
+}
+
+/// Runs a tic. Returns what sounds in it.
+priv fn turn_cast(mut c: Cast, g: play.Game) -> Option<play.Sound> {
+    c.tics -= 1
+    if c.tics > 0 { return .None }
+    let sound: Option<play.Sound> = .None
+    if play.STATES[c.state.index()].next is .Some(following) {
+        if c.state == .PlayAtk1 {
+            c.walk()
+        } else {
+            c.state = following
+            c.steps += 1
+            sound = attack_sound(following)
+        }
+    } else {
+        c.figure = (c.figure + 1) % FIGURES.len()
+        c.dies = false
+        c.walk()
+        sound = c.info().see_sound
+    }
+    if c.steps == WALK_STEPS {
+        let info = c.info()
+        c.attacks = true
+        let (wanted, other) = if c.close { (info.melee, info.missile) } else { (info.missile, info.melee) }
+        c.state = if wanted is .Some(state) { state } else { other ?? c.state }
+        c.close = !c.close
+
+    }
+    if c.attacks && (c.steps == ATTACK_STEPS || c.info().see == .Some(c.state)) { c.walk() }
+    let length = play.state_tics(g, c.state)
+    c.tics = if length == -1 { LAST_TICS } else { length }
+    sound
+}
+
+/// What sounds when an attack reaches a state.
+priv fn attack_sound(state: play.StateId) -> Option<play.Sound> {
+    match state {
+        .PossAtk2 => .Some(.Pistol)
+        .SposAtk2 | .ChaingunnerAtk2 | .ChaingunnerAtk3 | .ChaingunnerAtk4 | .MastermindAtk2 | .MastermindAtk3 => .Some(.Shotgn)
+        .TrooAtk3 => .Some(.Claw)
+        .SargAtk2 => .Some(.Sgtatk)
+        .SkullAtk2 | .PainElementalAtk3 => .Some(.Sklatk)
+        .HeadAtk2 | .HellKnightHit2 | .BossAtk2 | .MancubusAtk2 | .MancubusAtk5 | .MancubusAtk8 => .Some(.Firsht)
+        .ArachnotronAtk2 => .Some(.Plasma)
+        .RevenantHit2 => .Some(.Skeswg)
+        .RevenantHit4 => .Some(.Skepch)
+        .RevenantAtk2 => .Some(.Skeatk)
+        .ArchvileAtk2 => .Some(.Vilatk)
+        .CyberdemonAtk2 | .CyberdemonAtk4 | .CyberdemonAtk6 => .Some(.Rlaunc)
+        _ => .None
+    }
+}
+
+/// Draws the figure with its name.
+priv fn draw_cast(mut screen: Vec<u8>, c: Cast, letters: Letters, art: draw.Art) fails { Error } {
+    draw_at(mut screen, art.wad, "BOSSBACK", 0, 0)?
+    let name = FIGURES[c.figure].1
+    let half = text_width(letters, art.wad, name)? / 2
+    // Letters this wide begin beside the screen, where v1.9 stops too.
+    if half > draw.WIDTH / 2 { fail .BadPicture(find(art.wad, "BOSSBACK")?) }
+    draw_text(letters, mut screen, art.wad, name, draw.WIDTH / 2 - half, NAME_Y)?
+    let frame = art.shown_frames[c.state.index()] ?? fail .MissingLump("a sprite of $name")
+    // From the front.
+    let turn: view draw.Turn = art.frames[frame].turns[0]
+    let data = art.wad.bytes(turn.lump) catch { _ => fail .BadPicture(turn.lump) }
+    draw.turned_picture(mut screen, data, FIGURE_X, FIGURE_Y, turn.mirrored) catch { _ => fail .BadPicture(turn.lump) }
+}

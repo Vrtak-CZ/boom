@@ -1,0 +1,323 @@
+namespace boom
+
+/// Tics in a second.
+priv const RATE: u64 = 35
+/// If the machine was busy for longer, the game goes on where it was.
+priv const MOST_TICS: u64 = 4
+/// How many keys one tic takes from SDL. The rest waits for the next one. A script has room for 60 events
+/// in a tic, and a lost focus can let go of all keys at once.
+priv const MOST_KEYS: u64 = 30
+/// How long the last sound has before the program ends, 1.5 seconds.
+priv const QUIT_TICS: u64 = 53
+
+/// What a person does at the window.
+priv struct Player {
+    /// While another window has the focus, the mouse does not count.
+    priv focused: bool = false
+    priv quit: bool = false
+    /// Everything so far, as lines of an input script.
+    priv script: str = ""
+}
+
+/// Runs a level or the title sequence in a window until it is closed, the menu ends the program or the demo of
+/// `-playdemo` is over. Then the settings go into the file.
+priv fn play_live(move files: wad.Wad, options: Options, settings: Settings, path: str) needs { std.sys.Fs, std.sys.Stdio, sdl.Sdl } fails { Error, sdl.Error, std.sys.IoError } {
+    let art = read_art(move files, options.iwad)?
+    let w: view wad.Wad = art.wad
+    let g = new_game(art, options)?
+    let a = new_app(settings)
+    a.extras = extras(options)
+    a.controls.turbo = options.turbo
+    let speaker: Option<sdl.Speaker> = .None
+    if !options.nosound {
+        speaker = try { .Some(sdl.open_speaker()?) } catch {
+            sdl.Error { message } => {
+                std.sys.Stdio.eprintln("boom: $message, so the game is silent")
+                .None
+            }
+        }
+    }
+    a.mixer.muted = speaker is .None
+    let s = new_screen(w, settings)?
+    let map = "title"
+    if in_level(options) {
+        let number = first_map(w, options)?
+        if options.demo != "" {
+            let demo = read_demo(options.demo, demo_data(w, options.demo)?)?
+            g = demo_game(art, options, demo)?
+            a.title = Title { on: true, due: false, single: true }
+            a.map.shows_all = true
+            take_demo(mut a.title, demo)
+            number = demo_map(demo)
+        }
+        if options.skill != "" { g.skill = skill(options.skill)? }
+        map = map_name(w, limited(w, number))
+        start_game(mut a, mut s, mut g, art, map, 0)?
+        follow_changes(mut a, w)?
+        a.recording = start_recording(options, g)?
+    } else {
+        a.title.on = true
+        // A broken title picture or palette stops the program before there is a window.
+        draw_title(mut s, g, w, "TITLEPIC", false)?
+        if options.loadgame != "" { load_first(mut a, options.loadgame)? }
+    }
+
+    let window = sdl.open()?
+    defer sdl.close(window)
+    let player = Player {}
+    let failure: Option<str> = .None
+    let tic: u64 = 0
+    let clock = sdl.Sdl.ticks() * RATE / 1000
+    while !player.quit && failure is .None {
+        // The sound of each tic.
+        let made: Vec<std.bytes.Bytes> = []
+        for _ in 0..std.num.min(wait(mut clock), MOST_TICS) {
+            tic += 1
+            let commands: [play.Command; 4] = [play.Command {}; 4]
+            let before = player.script.len()
+            try {
+                commands[0] = take_events(mut player, mut a, w, g, tic)?
+                if is_over(a.title) { a.quits = true } else { begin(mut a, mut s, mut g, art, options, tic)? }
+                if !a.quits {
+                    if !a.title.on { map = g.level.name.clone() }
+                    record(mut a, mut commands[0])?
+                    let asked = step(mut a, mut s, w, mut g, tic, commands)?
+                    if speaker is .Some(_) { made.push(mix(mut a, w, asked) catch { e => fail Error { message: "$e" } }) }
+                }
+            } catch {
+                Error { message } => failure = .Some("$map: tic $tic: $message")
+            }
+            if a.quits || a.recording.over {
+                // The tic has not run, so its input does not count.
+                tic -= 1
+                player.script = player.script[..before].clone()
+            }
+            if failure is .Some(_) { break }
+            if a.quits {
+                player.quit = true
+                if !ui.is_shared(g) && !is_over(a.title) { play_last_sound(mut a, speaker, mut clock) }
+                break
+            }
+            if g.refused != "" {
+                failure = .Some("$map: tic $tic: ${g.refused}")
+                break
+            }
+            // The first picture of a level comes before anything else happens.
+            if player.quit || s.started { break }
+        }
+        // Nothing may have started that could be drawn.
+        if a.quits || failure is .Some(_) { break }
+        if speaker is .Some(out) { out.play(made) }
+        try {
+            shoot(mut a, w, mut g, tic + a.wiped)?
+        } catch {
+            Error { message } => {
+                failure = .Some("$map: tic $tic: $message")
+                break
+            }
+        }
+        let started = draw_step(mut a, mut s, g, art, options, true) { _, _ => } catch {
+            Error { message } => {
+                failure = .Some("$map: tic $tic: $message")
+                break
+            }
+        }
+        try {
+            match started {
+                .Some(wipe) => show_wipe(mut a, s, g, w, window, speaker, move wipe, mut clock)?
+                .None => window.show(s.renderer.screen, s.colours.palette)?
+            }
+        } catch {
+            sdl.Error { message } => failure = .Some(message)
+            Error { message } => failure = .Some(message)
+        }
+    }
+
+    save_recording(a.recording)?
+    if options.record_script != "" {
+        std.sys.write_text(options.record_script, "${player.script}$tic end\n")?
+        let out = std.bytes.Bytes.new()
+        trace.push_hash(mut out, "state $tic", state_text(a, g, w, tic))
+        std.sys.Stdio.write_out(out)?
+    }
+    if failure is .Some(message) { fail Error { message: message.clone() } }
+    write_settings(path, current_settings(a, s)) catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("boom: $path: $kind, so the settings are not kept")
+    }
+    show_end(w)?
+}
+
+/// Waits until the clock has moved on, and gives by how many tics.
+priv fn wait(mut clock: u64) -> u64 needs { sdl.Sdl } {
+    loop {
+        let time = sdl.Sdl.ticks()
+        let now = time * RATE / 1000
+        if now > clock { return now - std.mem.replace(mut clock, now) }
+        // To the first millisecond of the next tic.
+        sdl.Sdl.delay((((clock + 1) * 1000 + RATE - 1) / RATE - time).to_u32())
+    }
+}
+
+/// Lets the sound of the menu's answer play before the program ends.
+priv fn play_last_sound(mut a: App, speaker: Option<sdl.Speaker>, mut clock: u64) needs { sdl.Sdl } {
+    let left = QUIT_TICS
+    while left > 0 {
+        let made: Vec<std.bytes.Bytes> = []
+        for _ in 0..std.num.min(wait(mut clock), left) {
+            made.push(mix_on(mut a))
+            left -= 1
+        }
+        if speaker is .Some(out) { out.play(made) }
+    }
+}
+
+/// Shows a screen wipe to its end, while the game waits. As in v1.9 a slow machine leaves out pictures, so
+/// the wipe always takes the same time. The sounds of the tic before go on.
+priv fn show_wipe(
+    mut a: App, s: Screen, g: play.Game, w: wad.Wad, window: sdl.Window, speaker: Option<sdl.Speaker>,
+    move wipe: ui.Wipe, mut clock: u64,
+) needs { sdl.Sdl } fails { sdl.Error, Error } {
+    let over = false
+    while !over {
+        let made: Vec<std.bytes.Bytes> = []
+        for _ in 0..wait(mut clock) {
+            over = wipe_step(mut a, mut wipe)
+            if speaker is .Some(_) { made.push(mix_on(mut a)) }
+            if over { break }
+        }
+        if speaker is .Some(out) { out.play(made) }
+        window.show(wipe_picture(wipe, a, s, g, w)?, s.colours.palette)?
+    }
+}
+
+/// Takes what came in since the last tic, and turns it into the command of this one.
+priv fn take_events(
+    mut p: Player, mut a: App, w: wad.Wad, g: play.Game, tic: u64,
+) -> play.Command needs { std.sys.Fs, sdl.Sdl } fails { Error } {
+    let x = 0
+    let y = 0
+    let moved = false
+    let keys: u64 = 0
+    let uses_mouse = number_of(a.settings, .UseMouse) != 0
+    while keys < MOST_KEYS && sdl.poll() is .Some(event) {
+        match event {
+            .Quit => p.quit = true
+            .Key { code, down, repeated } => {
+                // The pause key is the only one that a PC keyboard does not repeat.
+                if key_at(code) is .Some(key) && !(repeated && key == .Pause) {
+                    p.change(mut a, w, g, tic, key, down)?
+                    keys += 1
+                }
+            }
+            .Button { number, down } => {
+                if !p.focused || !uses_mouse { continue }
+                let key: Key = match number {
+                    1 => .Mouse(1)
+                    2 => .Mouse(3)
+                    3 => .Mouse(2)
+                    _ => continue
+                }
+                p.change(mut a, w, g, tic, key, down)?
+                keys += 1
+            }
+            .Motion { x: right, y: back } => {
+                if p.focused && uses_mouse {
+                    moved = true
+                    x += right
+                    y -= back
+                }
+            }
+            .Focus { gained } => {
+                p.focused = gained
+                sdl.Sdl.capture_mouse(if gained && uses_mouse { 1 } else { 0 })
+                if !gained {
+                    let held = a.controls.held.filter { key => !(key is .Mouse(_)) }
+                    for number in 1u8..=3 {
+                        if a.mouse.pressed[number.to_u64() - 1] { held.push(.Mouse(number)) }
+                    }
+                    for key in held {
+                        p.change(mut a, w, g, tic, key, false)?
+                        keys += 1
+                    }
+                }
+            }
+            .Other => {}
+        }
+    }
+    x = std.num.clamp(x, -32768, 32767)
+    y = std.num.clamp(y, -32768, 32767)
+    // Also without a movement, because each event tells which buttons are down.
+    if moved {
+        p.script.push("$tic mouse $x $y\n")
+        a.mouse = Mouse { used: true, x, y, pressed: a.mouse.pressed }
+    }
+    next_command(mut a, w, g, tic)?
+}
+
+/// Keys that scripts do not have are left out.
+priv fn Player.change(
+    mut p: Player, mut a: App, w: wad.Wad, g: play.Game, tic: u64, key: Key, down: bool,
+) needs { std.sys.Fs } fails { Error } {
+    change(mut a, w, g, key, down)?
+    if key is .Numbered(_) { return }
+    p.script.push("$tic ${if down { "down" } else { "up" }} ${key_name(key)}\n")
+}
+
+/// The key at a place on the keyboard, if v1.9 knows it.
+priv fn key_at(code: u32) -> Option<Key> {
+    match code {
+        39 => .Some(.Digit(0))
+        40 => .Some(.Enter)
+        41 => .Some(.Escape)
+        42 => .Some(.Backspace)
+        43 => .Some(.Tab)
+        44 => .Some(.Space)
+        45 => .Some(.Minus)
+        46 => .Some(.Equals)
+        47 => .Some(.LeftBracket)
+        48 => .Some(.RightBracket)
+        49 => .Some(.Backslash)
+        51 => .Some(.Semicolon)
+        52 => .Some(.Quote)
+        53 => .Some(.Backquote)
+        54 => .Some(.Comma)
+        55 => .Some(.Period)
+        56 => .Some(.Slash)
+        57 => .Some(.Numbered(58)) // Caps lock.
+        70 => .Some(.Numbered(126)) // Print screen.
+        71 => .Some(.Numbered(70)) // Scroll lock.
+        72 => .Some(.Pause)
+        73 => .Some(.Numbered(82)) // Insert.
+        74 => .Some(.Numbered(71)) // Home.
+        75 => .Some(.Numbered(73)) // Page up.
+        76 => .Some(.Numbered(83)) // Delete.
+        77 => .Some(.Numbered(79)) // End.
+        78 => .Some(.Numbered(81)) // Page down.
+        79 => .Some(.Right)
+        80 => .Some(.Left)
+        81 => .Some(.Down)
+        82 => .Some(.Up)
+        // The star, the plus and the middle of the number pad.
+        85 => .Some(.Numbered(55))
+        87 => .Some(.Numbered(78))
+        93 => .Some(.Numbered(76))
+        224 | 228 => .Some(.Ctrl)
+        225 | 229 => .Some(.Shift)
+        226 | 230 => .Some(.Alt)
+        _ if code >= 4 && code <= 29 => .Some(.Letter('a' + (code - 4).to_u8()))
+        _ if code >= 30 && code <= 38 => .Some(.Digit((code - 29).to_u8()))
+        _ if code >= 58 && code <= 69 => .Some(.Function((code - 57).to_u8()))
+        _ => .None
+    }
+}
+
+/// The name of a key in a script.
+priv fn key_name(key: Key) -> str {
+    match key {
+        .Letter(c) => std.text.from_scalar(c.to_u32())
+        .Digit(number) => "$number"
+        .Function(number) => "f$number"
+        .Mouse(number) => "mouse$number"
+        _ => std.text.ascii_lower_str("$key"["Key.".len()..].clone())
+    }
+}

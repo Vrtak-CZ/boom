@@ -1,0 +1,115 @@
+namespace play
+
+// The rules are those of "Fire and raising the dead" in docs/behaviour/monsters-later.md.
+
+/// How far in front of its target a fire burns.
+priv const FLAME_GAP: i32 = 24 * UNIT
+/// What throws a target up, for a mass of 1.
+priv const FLAME_LIFT: i32 = 1000 * UNIT
+
+/// Raises the first body that lies where the next step would lead. Returns whether there was one.
+@overflow(wrap)
+priv fn raise_body(mut g: Game, id: MobjId) -> bool {
+    let at = id.index.to_u64()
+    let .Some(way) = g.mobjs[at].move_dir else { return false }
+    let info: view KindInfo = KINDS[g.mobjs[at].kind.index()]
+    let x = g.mobjs[at].x + info.speed * STEP_X[way.index()]
+    let y = g.mobjs[at].y + info.speed * STEP_Y[way.index()]
+    let near = blocks_around(Bounds { top: y, bottom: y, left: x, right: x }, g.level.blockmap, 64 * UNIT)
+    for column in near.left..=near.right {
+        for row in near.bottom..=near.top {
+            let objects = search_block(mut g, column, row)
+            while next_object(mut g, mut objects) is .Some(body) {
+                if can_rise(mut g, body, x, y, info.radius) {
+                    bring_back(mut g, id, body)
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn can_rise(mut g: Game, id: MobjId, x: i32, y: i32, radius: i32) -> bool {
+    let at = id.index.to_u64()
+    let info: view KindInfo = KINDS[g.mobjs[at].kind.index()]
+    if !g.mobjs[at].flags.corpse || g.mobjs[at].tics != -1 || info.raise is .None { return false }
+    let reach = info.radius + radius
+    if math.magnitude(g.mobjs[at].x - x) > reach || math.magnitude(g.mobjs[at].y - y) > reach { return false }
+    g.mobjs[at].momx = 0
+    g.mobjs[at].momy = 0
+    let body_x = g.mobjs[at].x
+    let body_y = g.mobjs[at].y
+    test_place(mut g, id, body_x, body_y).free
+}
+
+/// A body crushed to nothing keeps its size of 0, as in v1.9.
+@overflow(wrap)
+priv fn bring_back(mut g: Game, id: MobjId, body: MobjId) {
+    let at = id.index.to_u64()
+    let target = g.mobjs[at].target
+    g.mobjs[at].target = .Some(body)
+    face_target(mut g, id)
+    g.mobjs[at].target = target
+    set_mobj_state(mut g, id, .Some(.ArchvileRevive1))
+    start_sound(mut g, .Slop, .Mobj(body))
+
+    let risen = body.index.to_u64()
+    let info: view KindInfo = KINDS[g.mobjs[risen].kind.index()]
+    set_mobj_state(mut g, body, info.raise)
+    g.mobjs[risen].height <<= 2
+    g.mobjs[risen].flags = info.flags
+    g.mobjs[risen].health = info.health
+    g.mobjs[risen].target = .None
+}
+
+/// Lights a fire that follows the target. A mistake in v1.9: it starts at the target's x in both directions, and
+/// keeps the floor and the ceiling of that place.
+priv fn light_flame(mut g: Game, id: MobjId) {
+    let .Some(target) = g.mobjs[id.index.to_u64()].target else { return }
+    face_target(mut g, id)
+    let to = target.index.to_u64()
+    let flame = spawn_mobj(mut g, g.mobjs[to].x, g.mobjs[to].x, .ArchvileFlame)
+    g.mobjs[flame.index.to_u64()].z = g.mobjs[to].z
+    g.mobjs[flame.index.to_u64()].target = .Some(id)
+    g.mobjs[flame.index.to_u64()].tracer = .Some(target)
+    g.mobjs[id.index.to_u64()].tracer = .Some(flame)
+    move_flame(mut g, flame)
+}
+
+/// Keeps a fire in front of its target, as long as the arch-vile sees the target.
+@overflow(wrap)
+priv fn move_flame(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    let .Some(target) = g.mobjs[at].tracer else { return }
+    let .Some(shooter) = g.mobjs[at].target else { return }
+    let to = target.index.to_u64()
+    if !sees(g.level, g.mobjs[shooter.index.to_u64()], g.mobjs[to]) { return }
+    let direction = table_index(g.mobjs[to].angle)
+    unlink(mut g, id)
+    g.mobjs[at].x = g.mobjs[to].x + math.multiply(FLAME_GAP, math.cosine(direction))
+    g.mobjs[at].y = g.mobjs[to].y + math.multiply(FLAME_GAP, math.SINE[direction])
+    g.mobjs[at].z = g.mobjs[to].z
+    g.mobjs[at].sector = sector_at(g.level, g.mobjs[at].x, g.mobjs[at].y)
+    link(mut g, id)
+}
+
+/// Hurts the target and throws it up, then lets the fire explode.
+@overflow(wrap)
+priv fn blast_target(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    let .Some(target) = g.mobjs[at].target else { return }
+    let to = target.index.to_u64()
+    face_target(mut g, id)
+    if !sees(g.level, g.mobjs[at], g.mobjs[to]) { return }
+    start_sound(mut g, .Barexp, .Mobj(id))
+    damage_mobj(mut g, target, .Some(id), .Some(id), 20)
+    g.mobjs[to].momz = FLAME_LIFT / KINDS[g.mobjs[to].kind.index()].mass
+    let .Some(flame) = g.mobjs[at].tracer else { return }
+    // It stays in the lists of its old place.
+    let direction = table_index(g.mobjs[at].angle)
+    g.mobjs[flame.index.to_u64()].x = g.mobjs[to].x - math.multiply(FLAME_GAP, math.cosine(direction))
+    g.mobjs[flame.index.to_u64()].y = g.mobjs[to].y - math.multiply(FLAME_GAP, math.SINE[direction])
+    blast(mut g, flame, .Some(id), 70)
+}

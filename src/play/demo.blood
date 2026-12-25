@@ -1,0 +1,117 @@
+namespace play
+
+priv const DEMO_HEADER: u64 = 13
+/// Ends a demo in place of a command. No movement by keys or mouse has this value.
+pub const LAST_BYTE: u8 = 0x80
+
+/// A demo of version 109.
+pub struct Demo {
+    /// 0 to 4.
+    pub skill: u8
+    /// As in the header. What a level start makes of an odd number depends on the game.
+    pub episode: u8
+    pub map: u8
+    pub rules: Rules
+    pub respawn: bool
+    pub fast: bool
+    pub nomonsters: bool
+    /// The player whose view is shown, 0 to 3.
+    pub viewpoint: u8
+    /// The players in the game, 0 to 3.
+    pub players: Vec<u8>
+    /// One per player in each tic. The last tic is incomplete if the end marker is inside it.
+    pub commands: Vec<Command>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Rules {
+    /// Also for a single player.
+    Cooperative
+    Deathmatch
+    AltDeath
+}
+
+@derive(Copy, Eq, Show)
+pub enum DemoError {
+    TruncatedHeader
+    WrongVersion { version: u8 }
+    NoPlayers
+    /// Not one of the players.
+    BadViewpoint { player: u8 }
+    /// Deathmatch without a player whose number is lower than another's.
+    MissingPlayer
+    NoEnd
+}
+
+/// Reads a demo lump. Odd headers are read as v1.9 plays them, and bytes after the end marker are
+/// ignored, see `docs/behaviour/commands.md`.
+pub fn demo(data: [u8]) -> Demo fails { DemoError } {
+    if data.len() < DEMO_HEADER { fail .TruncatedHeader }
+    if data[0] != 109 { fail .WrongVersion(data[0]) }
+    let players: Vec<u8> = []
+    for player in 0u8..4 {
+        if data[9 + player.to_u64()] != 0 { players.push(player) }
+    }
+    if players.is_empty() { fail .NoPlayers }
+    if !players.contains(data[8]) { fail .BadViewpoint(data[8]) }
+    let rules: Rules = match data[4] {
+        0 => .Cooperative
+        2 => .AltDeath
+        _ => .Deathmatch
+    }
+    let last = players[players.len() - 1].to_u64()
+    if rules != .Cooperative && last >= players.len() { fail .MissingPlayer }
+
+    let commands: Vec<Command> = []
+    let at = DEMO_HEADER
+    // No movement has the end marker's value.
+    while at < data.len() && data[at] != LAST_BYTE {
+        if at + 4 > data.len() { fail .NoEnd }
+        commands.push(command(data[at..at + 4]))
+        at += 4
+    }
+    if at == data.len() { fail .NoEnd }
+    Demo {
+        skill: std.num.min(data[1], 4)
+        episode: data[2]
+        map: data[3]
+        rules: rules
+        respawn: data[5] != 0
+        fast: data[6] != 0
+        nomonsters: data[7] != 0
+        viewpoint: data[8]
+        players: move players
+        commands: move commands
+    }
+}
+
+/// The command in four bytes of a demo.
+pub fn command(data: [u8]) -> Command {
+    Command {
+        forward: data[0].to_i8()
+        side: data[1].to_i8()
+        turn: data[2].to_i8().to_i16() * 256
+        buttons: data[3]
+    }
+}
+
+/// The four bytes of a command in a demo, which hold only whole 256ths of a turn. As in v1.9 each command is rounded
+/// alone, and the rest is lost.
+pub fn Command.bytes(c: Command) -> [u8; 4] {
+    [c.forward.to_u8(), c.side.to_u8(), ((c.turn.to_i32() + 128) >> 8).to_u8(), c.buttons]
+}
+
+/// The header of a demo of the game that has just started, in which player 1 is alone. `monsters` says whether they return, are fast, and are
+/// missing.
+pub fn demo_header(g: Game, episode: u8, map: u8, monsters: [u8; 3]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let rules: u8 = match g.rules {
+        .Cooperative => 0
+        .Deathmatch => 1
+        .AltDeath => 2
+    }
+    out.push_bytes([109, (g.skill - 1).to_u8(), episode, map, rules])
+    out.push_bytes(monsters)
+    out.push_bytes([0, 1, 0, 0, 0])
+    out
+}

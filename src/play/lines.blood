@@ -1,0 +1,239 @@
+namespace play
+
+// The rules are those of docs/behaviour/movement.md.
+
+/// Above this width or height, a trace decides which lines it hits by their ends.
+priv const LONG_TRACE: i32 = 16 << 16
+/// After this many blocks a trace ends, wherever it is.
+priv const MOST_BLOCKS: u64 = 64
+/// With more hits in one trace than this, the reference overwrites values of its own.
+priv const MOST_HITS: u64 = 189
+
+/// A line or a trace: where it starts, and how far it goes.
+@derive(Copy)
+priv struct Vector {
+    priv x: i32
+    priv y: i32
+    priv dx: i32
+    priv dy: i32
+}
+
+/// What a trace hits, and the part of the trace before it.
+@derive(Copy)
+priv struct Hit {
+    priv fraction: i32
+    priv what: Obstacle
+}
+
+@derive(Copy, Eq)
+priv enum Obstacle {
+    Line(LineId)
+    Mobj(MobjId)
+}
+
+/// The space between the sectors of a line.
+@derive(Copy)
+pub struct Opening {
+    priv top: i32 = 0
+    priv bottom: i32 = 0
+    /// The lower one of the two floors.
+    priv lowest: i32 = 0
+    /// A trace has overwritten it with a place in the memory of v1.9.
+    priv damaged: bool = false
+}
+
+priv fn line_vector(l: Level, line: Line) -> Vector {
+    let from: view Vertex = l.vertices[line.from.index.to_u64()]
+    Vector { x: from.x, y: from.y, dx: line.dx, dy: line.dy }
+}
+
+/// None if the line has no second side. Otherwise the game remembers it as the last one.
+priv fn opening(mut g: Game, id: LineId) -> Option<Opening> {
+    let line: view Line = g.level.lines[id.index.to_u64()]
+    let .Some(behind) = line.back_sector else { return .None }
+    let front: view Sector = g.level.sectors[line.front_sector.index.to_u64()]
+    let back: view Sector = g.level.sectors[behind.index.to_u64()]
+    g.last_opening = Opening {
+        top: std.num.min(front.ceiling, back.ceiling)
+        bottom: std.num.max(front.floor, back.floor)
+        lowest: std.num.min(front.floor, back.floor)
+    }
+    .Some(g.last_opening)
+}
+
+/// Whether a point is on the back of a line. A point on a sloped line is.
+@overflow(wrap)
+priv fn is_behind(line: Vector, x: i32, y: i32) -> bool {
+    if line.dx == 0 || line.dy == 0 { return is_behind_straight(line, x, y) }
+    math.multiply(line.dx >> 16, y - line.y) >= math.multiply(line.dy >> 16, x - line.x)
+}
+
+/// The same for a trace, which rounds in another way.
+@overflow(wrap)
+priv fn is_behind_trace(trace: Vector, x: i32, y: i32) -> bool {
+    if trace.dx == 0 || trace.dy == 0 { return is_behind_straight(trace, x, y) }
+    let ax = x - trace.x
+    let ay = y - trace.y
+    if (trace.dx ^ trace.dy ^ ax ^ ay) < 0 { return (trace.dy ^ ax) < 0 }
+    math.multiply(ay >> 8, trace.dx >> 8) >= math.multiply(trace.dy >> 8, ax >> 8)
+}
+
+priv fn is_behind_straight(line: Vector, x: i32, y: i32) -> bool {
+    if line.dx == 0 {
+        if x <= line.x { line.dy > 0 } else { line.dy < 0 }
+    } else {
+        if y <= line.y { line.dx < 0 } else { line.dx > 0 }
+    }
+}
+
+/// The way between two points. A start on the edge of a block moves into it.
+@overflow(wrap)
+priv fn trace_between(l: Level, x1: i32, y1: i32, x2: i32, y2: i32) -> Vector {
+    let edge = (1 << BLOCK_SHIFT) - 1
+    let x = if (x1 - l.blockmap.x) & edge == 0 { x1 + UNIT } else { x1 }
+    let y = if (y1 - l.blockmap.y) & edge == 0 { y1 + UNIT } else { y1 }
+    Vector { x, y, dx: x2 - x, dy: y2 - y }
+}
+
+/// The lines on a trace, and the objects if asked for, the nearest first.
+priv fn trace_hits(mut g: Game, trace: Vector, with_mobjs: bool) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
+    for (column, row) in blocks_along(g.level.blockmap, trace) {
+        // Its hits can change which blocks there are.
+        let .Some(block) = block_number(mut g, column, row) else { continue }
+        for id in g.level.blockmap.blocks[block] {
+            if hits.any({ hit => hit.what == .Line(id) }) { continue }
+            let line = line_vector(g.level, g.level.lines[id.index.to_u64()])
+            if crosses(trace, line) { add_hit(mut g, mut hits, fraction_before(trace, line), .Line(id)) }
+        }
+        if with_mobjs { add_mobjs(mut g, mut hits, trace, column, row) }
+    }
+    // The reference crashes before it acts on any of them.
+    if g.refused != "" { return [] }
+    // Those after the end of the trace only take up room.
+    while hits.len() > 0 && hits[hits.len() - 1].fraction > UNIT { hits.truncate(hits.len() - 1) }
+    hits
+}
+
+/// Adds the objects of a block that lie on a trace.
+priv fn add_mobjs(mut g: Game, mut hits: Vec<Hit>, trace: Vector, column: i32, row: i32) {
+    let objects = search_block(mut g, column, row)
+    while next_object(mut g, mut objects) is .Some(id) {
+        let across = diagonal(trace, g.mobjs[id.index.to_u64()])
+        if splits(trace, across) { add_hit(mut g, mut hits, fraction_before(trace, across), .Mobj(id)) }
+    }
+}
+
+priv fn add_hit(mut g: Game, mut hits: Vec<Hit>, fraction: i32, what: Obstacle) {
+    if fraction < 0 { return }
+    // Among equal ones the first stays first.
+    let at = hits.len()
+    while at > 0 && hits[at - 1].fraction > fraction { at -= 1 }
+    hits.insert(at, Hit { fraction, what }) catch { _ => assert false }
+    overwrite(mut g, hits.len(), fraction, if what is .Line(_) { 1 } else { 0 })
+}
+
+/// v1.9 has room for 128 hits, and writes all further ones over other values. See "More than 128 hits in one
+/// trace" in docs/behaviour/limits.md.
+priv fn overwrite(mut g: Game, hit: u64, fraction: i32, is_line: i32) {
+    match hit {
+        131 => g.last_opening.damaged = true
+        143 => g.slope = is_line
+        // Each one also damages the start before, except the first.
+        144 | 145 | 146 | 147 => g.level.player_starts[hit - 144] = .Some(DAMAGED_START)
+        148 => g.level.blockmap.width = is_line
+        149 => {
+            g.level.blockmap.x = fraction
+            g.level.blockmap.y = is_line
+        }
+        150 => g.level.blockmap.height = fraction
+        _ => if hit > MOST_HITS { g.refused = "a shot or a move has more than $MOST_HITS lines and objects in its way" }
+    }
+}
+
+/// The line through an object's middle, from corner to corner, that lies across a trace.
+@overflow(wrap)
+priv fn diagonal(trace: Vector, m: Mobj) -> Vector {
+    let size = 2 * m.radius
+    if trace.dx ^ trace.dy > 0 {
+        Vector { x: m.x - m.radius, y: m.y + m.radius, dx: size, dy: -size }
+    } else {
+        Vector { x: m.x - m.radius, y: m.y - m.radius, dx: size, dy: size }
+    }
+}
+
+/// The columns and rows of the blocks that a trace goes through, in its order, also outside the map.
+@overflow(wrap)
+priv fn blocks_along(map: Blockmap, trace: Vector) -> Vec<(i32, i32)> {
+    let x = trace.x - map.x
+    let y = trace.y - map.y
+    let column = x >> BLOCK_SHIFT
+    let row = y >> BLOCK_SHIFT
+    let last_column = (x + trace.dx) >> BLOCK_SHIFT
+    let last_row = (y + trace.dy) >> BLOCK_SHIFT
+    // In blocks, where the trace leaves the current column and the current row.
+    let across = axis_steps(x, last_column - column, trace.dx, trace.dy)
+    let up = axis_steps(y, last_row - row, trace.dy, trace.dx)
+    let leaves_at_row = (y >> 7) + across.first
+    let leaves_at_column = (x >> 7) + up.first
+
+    let blocks: Vec<(i32, i32)> = []
+    for _ in 0..MOST_BLOCKS {
+        blocks.push((column, row))
+        if column == last_column && row == last_row { break }
+        if leaves_at_row >> 16 == row {
+            column += across.step
+            leaves_at_row += across.slope
+        } else if leaves_at_column >> 16 == column {
+            row += up.step
+            leaves_at_column += up.slope
+        }
+    }
+    blocks
+}
+
+/// How a trace goes from one column to the next, or from one row to the next.
+@derive(Copy)
+priv struct AxisSteps {
+    priv step: i32
+    /// How far the other axis gets before the first edge, and between two.
+    priv first: i32
+    priv slope: i32
+}
+
+/// `from` is the place on this axis, `length` the way on it and `other` the way on the other axis.
+priv fn axis_steps(from: i32, blocks: i32, length: i32, other: i32) -> AxisSteps {
+    if blocks == 0 { return AxisSteps { step: 0, first: 256 * UNIT, slope: 256 * UNIT } }
+    let slope = math.divide(other, math.magnitude(length))
+    let part = from >> 7 & 0xffff
+    if blocks > 0 {
+        AxisSteps { step: 1, first: math.multiply(UNIT - part, slope), slope }
+    } else {
+        AxisSteps { step: -1, first: math.multiply(part, slope), slope }
+    }
+}
+
+/// Whether a trace hits a line. A long trace counts as endless. For a short one the line does.
+@overflow(wrap)
+priv fn crosses(trace: Vector, line: Vector) -> bool {
+    if math.magnitude(trace.dx) > LONG_TRACE || math.magnitude(trace.dy) > LONG_TRACE {
+        splits(trace, line)
+    } else {
+        is_behind(line, trace.x, trace.y) != is_behind(line, trace.x + trace.dx, trace.y + trace.dy)
+    }
+}
+
+/// Whether the ends of a line are on different sides of a trace.
+@overflow(wrap)
+priv fn splits(trace: Vector, line: Vector) -> bool {
+    is_behind_trace(trace, line.x, line.y) != is_behind_trace(trace, line.x + line.dx, line.y + line.dy)
+}
+
+/// The part of a trace before a line, or 0 if they are parallel.
+@overflow(wrap)
+priv fn fraction_before(trace: Vector, line: Vector) -> i32 {
+    let whole = math.multiply(line.dy >> 8, trace.dx) - math.multiply(line.dx >> 8, trace.dy)
+    if whole == 0 { return 0 }
+    let part = math.multiply((line.x - trace.x) >> 8, line.dy) + math.multiply((trace.y - line.y) >> 8, line.dx)
+    math.divide(part, whole)
+}

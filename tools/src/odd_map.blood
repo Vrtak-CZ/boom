@@ -1,0 +1,75 @@
+namespace odd_map
+
+pub const HELP: str = """
+Writes a PWAD whose E1M1 has oddities that v1.9 loads and no real map has.
+
+    build/tools odd-map >FILE
+"""
+
+pub fn make() -> Vec<u8> {
+    let vertexes = maps.words([
+        0, 0, 0, 100, 100, 100, 100, 0
+        -32768, -32768, 32767, 32767, 32767, -32768, -1, -32768
+    ])
+    // Any name that starts with `-` is no texture, and so is the first texture in the list.
+    let sides = maps.sides([
+        maps.Side { x: -5, y: -32768, upper: "-ABC", lower: "aastinky", middle: "startan3", sector: 0 }
+        maps.Side { upper: "STARTAN3", lower: "BROWN1\0X", sector: 1 }
+        maps.Side { sector: 2 }
+        // Sectors that do not exist, on sides that no line uses.
+        maps.Side { sector: 99 }
+        maps.Side { sector: maps.NONE }
+    ])
+    let lines = maps.words([
+        0, 1, 1, -1, -2, 0, maps.NONE
+        1, 2, 0xFF81, 0, 0, 0, maps.NONE
+        // Marked as two-sided without a second side, then the reverse.
+        2, 3, 5, 0, 0, 0, maps.NONE
+        3, 0, 1, 0, 0, 0, 1
+        // The same sector on both sides.
+        0, 2, 4, 0, 0, 0, 0
+        // Differences too large for 32 bits, and no length at all.
+        4, 5, 4, 0, 0, 1, 0
+        5, 6, 1, 0, 0, 1, maps.NONE
+        4, 6, 1, 0, 0, 1, maps.NONE
+        3, 3, 1, 0, 0, 0, maps.NONE
+        // A dy of -2147483648, which has no positive counterpart, so the line counts as falling.
+        0, 7, 1, 0, 0, 1, maps.NONE
+        // Each point of sector 2 is further left and down than the one before.
+        2, 0, 1, 0, 0, 2, maps.NONE
+    ])
+    let segs = maps.words([
+        0, 1, 0xC000, 0, 0, -3
+        2, 3, 0, 2, 0, 32767
+        0, 3, 0, 3, 1, 0
+        2, 0, 0, 4, 1, 0
+        5, 4, 0, 5, 1, 0
+    ])
+    let subsectors = maps.words([3, 0, 0, 4])
+    let nodes = maps.words([0, 0, -1, 1, 9, -9, -9, 9, 8, -8, -8, 8, 0x8001, 0x8000])
+    // A name in lower case, and lumps that are no floor textures. No line touches the last eleven.
+    let sectors: Vec<maps.Sector> = [
+        maps.Sector { below: "floor4_8", above: "PLAYPAL", light: -1, special: -2, tag: -3 }
+        maps.Sector { floor: -32768, ceiling: 32767, below: "F_START" }
+    ]
+    for _ in 0..11 { sectors.push(maps.Sector {}) }
+    // Three of its 22 bytes. The 16 that v1.9 has in memory after it do not reach the end.
+    let reject: Vec<u8> = [1, 2, 3]
+    // Lists without the first 0, without any line, and shared by two blocks.
+    let blockmap = maps.words([-8, -8, 2, 2, 8, 11, 8, 10, 3, 1, maps.NONE, 0, maps.NONE])
+
+    let lumps: Vec<Vec<u8>> = [[], lines, sides, vertexes, segs, subsectors, nodes, maps.sectors(sectors), reject, blockmap]
+    let w = wad.Writer.new("PWAD")
+    // Only the first lump has its usual name. Bytes after the last whole record do not count.
+    w.add("E1M1", [])
+    for i in 0..lumps.len() {
+        if i != 8 { lumps[i].push(1) }
+        w.add("ODD${i + 1}", lumps[i])
+    }
+    w.finish()
+}
+
+pub fn run(args: [str]) needs { std.sys.Stdio } fails { tools.Error } {
+    if args.len() != 0 { fail tools.usage(HELP) }
+    files.print(make())?
+}

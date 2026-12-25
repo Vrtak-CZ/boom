@@ -1,0 +1,127 @@
+namespace sound
+
+/// Plays the track of the moment on the OPL chip, as `docs/behaviour/sound.md` says under "Music". Its clock is
+/// that of the pairs it makes.
+pub struct MusicPlayer {
+    priv opl: Opl
+    priv chip: Chip
+    /// Without events nothing plays.
+    priv track: Music
+    priv loops: bool = false
+    priv paused: bool = false
+    /// The event that comes next. After the last one, a track that loops starts again.
+    priv next: u64 = 0
+    /// The time since the last event, and how long after that one the next comes. A microsecond has 441 parts,
+    /// and each of these as many as a quarter note of the track has ticks. So all times are whole numbers.
+    priv passed: u64 = 0
+    priv wait: u64 = 0
+    /// How long a tick of the track lasts.
+    priv tick: u64 = 0
+}
+
+/// In parts of a microsecond, 44,100 pairs last a second.
+priv const PARTS: u64 = 441
+priv const PAIR: u64 = 10000
+/// MUS has 140 ticks per second.
+priv const MUS_TICK: u64 = 1000000 * PARTS / 140
+/// Microseconds in a quarter note, until a MIDI file says something else.
+priv const QUARTER: u64 = 500000
+/// Microseconds from the end of a track to its next start.
+priv const LOOP_PAUSE: u64 = 5000
+
+priv fn silence() -> Music { Music { division: .None, events: [] } }
+
+/// The volume is the menu's, 0 to 15.
+pub fn MusicPlayer.new(volume: u8) -> MusicPlayer {
+    let p = MusicPlayer { opl: Opl.new([], volume), chip: Chip.new(), track: silence() }
+    // The setup is over before the first track starts.
+    p.pass_writes()
+    while !p.chip.due.is_empty() { p.chip.sample() }
+    p
+}
+
+/// Does what `Channels` decided, from the next pair on. As in the reference, a broken track is silent.
+pub fn MusicPlayer.follow(mut p: MusicPlayer, w: wad.Wad, change: TrackChange) fails { LumpError } {
+    match change {
+        .Start { name, loops } => {
+            p.opl.bank = bank(track_lump(w, b"GENMIDI\0")?)
+            p.track = (try music(track_lump(w, name)?)).ok().unwrap_or(silence())
+            p.loops = loops
+            p.paused = false
+            p.passed = 0
+            // A loop keeps the tempo that the track had at its end.
+            p.tick = if p.track.division is .None { MUS_TICK } else { QUARTER * PARTS }
+            if !p.track.events.is_empty() { p.begin() }
+        }
+        .Stop => {
+            p.opl.stop()
+            p.track = silence()
+        }
+        .Pause => {
+            p.paused = true
+            pause(mut p.opl)
+        }
+        .Resume => p.paused = false
+        .Volume { setting } => set_volume(mut p.opl, setting.to_u8())
+    }
+}
+
+priv fn track_lump(w: wad.Wad, name: [u8; 8]) -> [u8] from { w } fails { LumpError } {
+    let .Some(index) = w.find(name) else { fail .MissingTrack(track_name(name)) }
+    w.bytes(index) catch { _ => fail .BadTrack(track_name(name)) }
+}
+
+/// Adds the music's next pairs to `sums`, which has left and right in turn. As in the reference, a value of the
+/// chip counts as much as one of the mixed effects.
+pub fn MusicPlayer.play(mut p: MusicPlayer, mut sums: [i32]) {
+    for i in 0..sums.len() / 2 {
+        if !p.paused && !p.track.events.is_empty() { p.run_events() }
+        p.pass_writes()
+        let sample = output(mut p.chip).to_i32()
+        sums[2 * i] += sample
+        sums[2 * i + 1] += sample
+    }
+}
+
+priv fn MusicPlayer.pass_writes(mut p: MusicPlayer) {
+    for write in p.opl.writes { p.chip.write(write) }
+    p.opl.writes.clear()
+}
+
+/// Goes to the first event. Voices keep what they have.
+priv fn MusicPlayer.begin(mut p: MusicPlayer) {
+    p.opl.start(p.track)
+    p.next = 0
+    p.wait = p.tick.saturating_mul(p.track.events[0].time.to_u64())
+}
+
+/// How many ticks a quarter note has, in which MUS does not count. A MIDI file with 0 of them would never end.
+priv fn MusicPlayer.division(p: MusicPlayer) -> u64 {
+    if p.track.division is .Some(ticks) { std.num.max(ticks, 1).to_u64() } else { 1 }
+}
+
+/// Runs the events that are due at the next pair.
+priv fn MusicPlayer.run_events(mut p: MusicPlayer) {
+    while p.passed >= p.wait {
+        p.passed -= p.wait
+        if p.next == p.track.events.len() {
+            p.begin()
+            continue
+        }
+        let time = p.track.events[p.next].time
+        let kind = p.track.events[p.next].kind
+        p.opl.event(kind)
+        p.next += 1
+        if kind is .Tempo { microseconds } { p.tick = microseconds.to_u64() * PARTS }
+        if p.next < p.track.events.len() {
+            p.wait = p.tick.saturating_mul(p.track.events[p.next].time.wrapping_sub(time).to_u64())
+        } else if p.loops {
+            p.wait = LOOP_PAUSE * PARTS * p.division()
+        } else {
+            // What still sounds goes on.
+            p.track = silence()
+            return
+        }
+    }
+    p.passed += PAIR * p.division()
+}

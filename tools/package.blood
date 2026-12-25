@@ -1,0 +1,6 @@
+Package {
+    name: "tools"
+    entry: "tools.main"
+    deps: [Dep { name: "regex", source: .Blood }]
+    ffi: Ffi { symbols: ["posix_openpt", "grantpt", "unlockpt", "ptsname_r"] }
+}

@@ -1,0 +1,68 @@
+namespace play
+
+// The rules are those of docs/behaviour/cheats.md.
+
+/// What a typed code does to the local player.
+@derive(Copy, Eq)
+pub enum Cheat {
+    God
+    NoClip
+    Weapons
+    WeaponsAndKeys
+    Chainsaw
+    Invulnerable
+    Berserk
+    Invisible
+    Suit
+    Map
+    Goggles
+}
+
+/// Does what a code asks for. Returns whether it is on now, which only `God` and `NoClip` can switch.
+pub fn cheat(mut g: Game, cheat: Cheat) -> bool {
+    let p = g.viewpoint
+    match cheat {
+        .God => {
+            g.players[p].god = !g.players[p].god
+            if g.players[p].god { set_health(mut g, p, 100) }
+            return g.players[p].god
+        }
+        .NoClip => {
+            g.players[p].no_clip = !g.players[p].no_clip
+            return g.players[p].no_clip
+        }
+        .Weapons | .WeaponsAndKeys => {
+            g.players[p].armor = 200
+            g.players[p].armor_class = 2
+            // Also those that the game does not have.
+            g.players[p].weapons = [true; 9]
+            g.players[p].ammo = g.players[p].max_ammo
+            if cheat == .WeaponsAndKeys { g.players[p].keys = [true; 6] }
+        }
+        .Chainsaw => {
+            g.players[p].weapons[Weapon.Chainsaw.index()] = true
+            // As in v1.9 it ends in this tic, and a longer one with it.
+            g.players[p].invulnerable = 1
+        }
+        .Invulnerable => switch_power(mut g.players[p].invulnerable, 30 * 35)
+        .Berserk => {
+            if g.players[p].berserk == 0 {
+                heal(mut g, p, 100)
+                g.players[p].berserk = 1
+            } else {
+                g.players[p].berserk = 0
+            }
+        }
+        .Invisible => {
+            if g.players[p].invisible == 0 && g.players[p].mobj is .Some(id) { g.mobjs[id.index.to_u64()].flags.shadow = true }
+            switch_power(mut g.players[p].invisible, 60 * 35)
+        }
+        .Suit => switch_power(mut g.players[p].suit, 60 * 35)
+        .Map => switch_power(mut g.players[p].map, 1)
+        .Goggles => switch_power(mut g.players[p].goggles, 120 * 35)
+    }
+    true
+}
+
+/// Starts a power, or lets a running one end in this tic. The map never ends, because nothing counts it.
+priv fn switch_power(mut power: i32, tics: i32) { power = if power == 0 { tics } else { 1 } }

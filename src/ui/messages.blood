@@ -1,0 +1,235 @@
+namespace ui
+
+// docs/behaviour/messages.md describes all of this.
+
+/// How long a message shows.
+priv const MESSAGE_TICS: i32 = 140
+/// The width of a character without a picture.
+priv const GAP: u64 = 4
+
+@derive(Copy, Eq)
+pub enum Message {
+    /// From the simulation.
+    Game { message: play.Message }
+    Detail { low: bool }
+    Messages { on: bool }
+    /// The setting, 0 to 4.
+    Gamma { setting: u64 }
+    Follow { on: bool }
+    Grid { on: bool }
+    Mark { number: u64 }
+    MarksCleared
+    /// Players count from 0.
+    TooFast { player: u64 }
+    Cheat { cheat: play.Cheat, on: bool }
+    /// The letters that choose a power.
+    Powers
+    /// Whether the track that a code names exists.
+    Track { found: bool }
+    /// Where the player's body is, in raw numbers.
+    Position { angle: u32, x: i32, y: i32 }
+    Saved { done: bool }
+}
+
+/// The one line of messages, and what it remembers from tic to tic.
+pub struct Line {
+    /// The setting for messages: 0 is off.
+    pub setting: i32 = 1
+    /// What it shows, or showed last.
+    priv text: str = ""
+    /// Tics until it goes off.
+    priv time: i32 = 0
+    /// Only the message about messages themselves can replace what shows.
+    priv locked: bool = false
+    /// The next message shows in any case and locks the line. `toggle` asks for that, for whatever comes last.
+    priv forced: bool = false
+    /// The last one of the events so far.
+    priv waiting: Option<Message> = .None
+}
+
+pub fn Line.new() -> Line { Line {} }
+
+/// The local player starts in a level, which comes before the other events of the tic.
+pub fn Line.start(mut l: Line) {
+    l.text = ""
+    l.time = 0
+    l.locked = false
+    l.forced = false
+    l.waiting = .None
+}
+
+/// Something happened that the line tells at the end of the tic, or later.
+pub fn Line.tell(mut l: Line, message: Message) { l.waiting = .Some(message) }
+
+/// Switches messages on or off.
+pub fn Line.toggle(mut l: Line) {
+    // As in v1.9, so another number than 0 and 1 stays on.
+    l.setting = 1i32.wrapping_sub(l.setting)
+    l.tell(.Messages(l.setting != 0))
+    l.forced = true
+}
+
+/// Shows the last message again, also while messages are off.
+pub fn Line.repeat(mut l: Line) { l.time = MESSAGE_TICS }
+
+/// Goes on at the end of a level tic, also in a pause.
+pub fn Line.update(mut l: Line) {
+    if l.time > 0 {
+        l.time -= 1
+        if l.time == 0 { l.locked = false }
+    }
+    let .Some(message) = l.waiting else { return }
+    if !l.forced && (l.setting == 0 || l.locked) { return }
+    l.text = words(message)
+    l.time = MESSAGE_TICS
+    l.locked = std.mem.replace(mut l.forced, false)
+    l.waiting = .None
+}
+
+/// The pictures of the characters `!` to `_`, by lump.
+pub struct Letters {
+    priv glyphs: Vec<u64>
+}
+
+pub fn Letters.new(w: wad.Wad) -> Letters fails { Error } {
+    Letters { glyphs: numbered(w, "STCFN0", 33, 95)? }
+}
+
+/// The height of a line, which is that of the first letter.
+pub fn Letters.height(l: Letters, w: wad.Wad) -> u64 fails { Error } { size_of(w, l.glyphs[0])?.height }
+
+pub fn Letters.draw_message(l: Letters, mut screen: Vec<u8>, w: wad.Wad, line: Line) fails { Error } {
+    if line.time > 0 { draw_text(l, mut screen, w, line.text, 0, 0)? }
+}
+
+/// Draws the name of the level at the bottom of the map.
+pub fn Letters.draw_title(l: Letters, mut screen: Vec<u8>, w: wad.Wad, g: play.Game) fails { Error } {
+    let bottom = draw.STATUS_BAR_TOP - 1
+    let height = l.height(w)?
+    if height > bottom { fail .BadPicture(l.glyphs[0]) }
+    draw_text(l, mut screen, w, g.level.name, 0, bottom - height)?
+}
+
+/// The picture of a character, if it has one. Small letters use the capitals.
+priv fn Letters.glyph(l: Letters, character: u8) -> Option<u64> {
+    let c = if character >= 'a' && character <= 'z' { character - 32 } else { character }
+    if c < '!' || c > '_' { .None } else { .Some(l.glyphs[(c - '!').to_u64()]) }
+}
+
+priv fn Letters.width(l: Letters, w: wad.Wad, character: u8) -> u64 fails { Error } {
+    if l.glyph(character) is .Some(lump) { size_of(w, lump)?.width } else { GAP }
+}
+
+priv fn text_width(l: Letters, w: wad.Wad, text: str) -> u64 fails { Error } {
+    let width: u64 = 0
+    for c in std.bytes.of_str(text) { width += l.width(w, c)? }
+    width
+}
+
+/// Draws a text to the right, up to the last letter that fits on the screen.
+priv fn draw_text(l: Letters, mut screen: Vec<u8>, w: wad.Wad, text: str, x: u64, y: u64) fails { Error } {
+    let at = x
+    for c in std.bytes.of_str(text) {
+        let width = l.width(w, c)?
+        if l.glyph(c) is .Some(lump) {
+            if at + width > draw.WIDTH { return }
+            // A picture without columns shows nothing.
+            if width > 0 { draw_lump(mut screen, w, lump, at, y)? }
+        }
+        at += width
+    }
+}
+
+/// Every text that the line can show. The wording is Boom's own.
+priv fn words(message: Message) -> str {
+    match message {
+        .Game { message: .Item { number } } => item_words(number)
+        .Game { message: .Locked { key, door } } => {
+            let colour = match key {
+                .Blue => "blue"
+                .Yellow => "yellow"
+                .Red => "red"
+            }
+            "${if door { "Door" } else { "Switch" }} locked: $colour key"
+        }
+        .Detail { low } => if low { "Detail: low" } else { "Detail: high" }
+        .Messages { on } => "Messages: ${on_or_off(on)}"
+        .Gamma { setting } => "Gamma: $setting of $LARGEST_GAMMA"
+        .Follow { on } => "Follow: ${on_or_off(on)}"
+        .Grid { on } => "Grid: ${on_or_off(on)}"
+        .Mark { number } => "Mark $number"
+        .MarksCleared => "No marks"
+        .TooFast { player } => {
+            let names: [str; 4] = ["Green", "Grey", "Brown", "Red"]
+            "${names[player]} player: too fast"
+        }
+        .Cheat { cheat, on } => match cheat {
+            .God => "Nothing hurts: ${on_or_off(on)}"
+            .NoClip => "Through walls: ${on_or_off(on)}"
+            .Weapons => "All weapons"
+            .WeaponsAndKeys => "All weapons and keys"
+            .Chainsaw => "A chainsaw for you"
+            .Invulnerable | .Berserk | .Invisible | .Suit | .Map | .Goggles => "Power switched"
+        }
+        .Powers => "Power: V, S, I, R, A or L"
+        .Track { found } => if found { "Other music" } else { "No such music" }
+        .Position { angle, x, y } => "Angle ${hex(angle)} x ${hex(x.to_u32())} y ${hex(y.to_u32())}"
+        .Saved { done } => if done { "Game saved" } else { "Game not saved" }
+    }
+}
+
+/// Without leading zeros.
+priv fn hex(number: u32) -> str {
+    let digits = ""
+    let left = number
+    loop {
+        digits = "${std.text.from_scalar("0123456789abcdef".byte((left % 16).to_u64()).to_u32())}$digits"
+        left /= 16
+        if left == 0 { return digits }
+    }
+}
+
+priv fn on_or_off(on: bool) -> str { if on { "on" } else { "off" } }
+
+/// By the editor number.
+priv fn item_words(number: i32) -> str {
+    match number {
+        2014 => "Health: 1 more"
+        2015 => "Armour: 1 more"
+        2018 => "Green armour"
+        2019 => "Blue armour"
+        2011 => "Small medikit"
+        2012 => "Large medikit"
+        2013 => "Soul sphere"
+        83 => "Mega sphere"
+        5 => "Blue card"
+        6 => "Yellow card"
+        13 => "Red card"
+        40 => "Blue skull"
+        39 => "Yellow skull"
+        38 => "Red skull"
+        2022 => "Nothing hurts for 30 seconds"
+        2023 => "Strong fists and full health"
+        2024 => "Hard to see for 60 seconds"
+        2025 => "Safe floors for 60 seconds"
+        2026 => "Whole map"
+        2045 => "Bright view for 2 minutes"
+        2007 => "Bullets"
+        2048 => "Box of bullets"
+        2008 => "Shells"
+        2049 => "Box of shells"
+        2010 => "Rocket"
+        2046 => "Box of rockets"
+        2047 => "Cell"
+        17 => "Cell pack"
+        8 => "Backpack: room for twice as much"
+        2001 => "Shotgun"
+        82 => "Super shotgun"
+        2002 => "Chaingun"
+        2003 => "Rocket launcher"
+        2004 => "Plasma rifle"
+        2006 => "BFG"
+        2005 => "Chainsaw"
+        _ => assert false
+    }
+}

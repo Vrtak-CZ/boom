@@ -1,0 +1,121 @@
+namespace ui
+
+// The colours and rules are those of docs/behaviour/automap.md, for single cases.
+
+/// A level of 1,000 x 100 units with one-sided walls from south to north at these places.
+priv fn new_level(name: str, walls: Vec<i32>) -> play.Level {
+    let l = play.Level { name: name.clone() }
+    for x in [-500i32, 500] { add_ends(mut l, x) }
+    for x in walls {
+        let from = l.vertices.len().to_u32()
+        add_ends(mut l, x)
+        l.lines.push(play.Line {
+            from: play.VertexId { index: from }
+            to: play.VertexId { index: from + 1 }
+            dx: 0
+            dy: 100 << 16
+            slope: .Upright
+            bounds: play.EMPTY_BOX
+            flags: 1
+            special: 0
+            tag: 0
+            front: play.SideId { index: 0 }
+            back: .None
+            front_sector: play.SectorId { index: 0 }
+            back_sector: .None
+        })
+    }
+    l
+}
+
+priv fn add_ends(mut l: play.Level, x: i32) {
+    for y in [-50i32, 50] { l.vertices.push(play.Vertex { x: x << 16, y: y << 16 }) }
+}
+
+/// Puts a player who looks to the east into the game.
+priv fn join(mut g: play.Game, number: u64, x: i32) {
+    g.playing[number] = true
+    g.players[number].mobj = .Some(play.MobjId { index: g.mobjs.len().to_u32() })
+    g.mobjs.push(play.Mobj {
+        kind: .Player, x: x << 16, y: 0, z: 0, floor: 0, ceiling: 0, radius: 0, height: 0, state: .None, tics: -1
+        flags: play.Flags {}, health: 100, reaction: 0, looks_for: 0, sector: play.SectorId { index: 0 }
+    })
+}
+
+/// The colours in a row of the map, from left to right, without the background and repetitions.
+priv fn row(a: Automap, g: play.Game, seen: Vec<bool>, y: u64) -> Vec<u8> fails { MapError } {
+    let screen = draw.blank_screen()
+    draw_map(mut screen, a, g, seen, wad.Wad.new())?
+    let colours: Vec<u8> = []
+    let last: u8 = 0
+    for colour in screen[y * draw.WIDTH..(y + 1) * draw.WIDTH] {
+        if colour != 0 && colour != last { colours.push(colour) }
+        last = colour
+    }
+    colours
+}
+
+priv fn opened(g: play.Game) -> Automap {
+    let a = Automap.new()
+    a.press(g, .Toggle)
+    a.update(g)
+    a
+}
+
+test "several players have arrows of their own colours, and a single one has another" {
+    let g = play.Game { level: new_level("E1M1", []) }
+    join(mut g, 0, 0)
+    // The place of the player lies one row below the pixel in the middle.
+    assert row(opened(g), g, [], 85)? == [209]
+    g.multiplayer = true
+    join(mut g, 1, -64)
+    join(mut g, 2, 64)
+    join(mut g, 3, 128)
+    assert row(opened(g), g, [], 85)? == [96, 112, 64, 176]
+    g.players[2].invisible = 1
+    assert row(opened(g), g, [], 85)? == [96, 112, 246, 176]
+    g.rules = .Deathmatch
+    assert row(opened(g), g, [], 85)? == [112]
+    assert row(Automap { shows_all: true, ..opened(g) }, g, [], 85)? == [96, 112, 246, 176]
+}
+
+test "the computer map adds the lines that were not seen, but no hidden ones" {
+    let g = play.Game { level: new_level("E1M1", [50, 100, 150]) }
+    join(mut g, 0, 0)
+    g.level.lines[2].flags = 129
+    assert row(opened(g), g, [true, false, false], 70)? == [176]
+    g.players[0].map = 1
+    assert row(opened(g), g, [true, false, false], 70)? == [176, 99]
+}
+
+test "another level drops the marks and the scale, and keeps follow and grid" {
+    let g = play.Game { level: new_level("E1M1", []) }
+    join(mut g, 0, 0)
+    let a = opened(g)
+    let first_scale = a.scale
+    for key in [MapKey.Follow, .Grid, .Mark, .Closer] { a.press(g, key) }
+    a.update(g)
+    let scale = a.scale
+    // As the death of the player closes it.
+    a.open = false
+    a.press(g, .Toggle)
+    assert a.scale == scale && scale > first_scale && a.marks[0].is_some()
+    a.open = false
+    g.level = new_level("E1M2", [])
+    a.press(g, .Toggle)
+    assert a.scale == first_scale && a.marks[0].is_none() && a.next_mark == 0
+    assert !a.follow && a.grid
+}
+
+test "a grid that never ends in v1.9 is a named error" {
+    // The window reaches 350 units to the east, so to 32,700. A line lies at 32,640, and none after it.
+    let g = play.Game { level: new_level("E1M1", []) }
+    join(mut g, 0, 32350)
+    let a = opened(g)
+    assert (try row(a, g, [], 85)).is_ok()
+    a.press(g, .Grid)
+    assert (try row(a, g, [], 85)).err() == .Some(.EndlessGrid)
+    g.mobjs[0].x = 32250 << 16
+    a.update(g)
+    assert (try row(a, g, [], 85)).is_ok()
+}

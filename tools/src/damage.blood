@@ -1,0 +1,164 @@
+namespace damage
+
+pub const HELP: str = """
+Writes the changes that make the maps of docs/behaviour/damage.md, under "Checks", and demos in which
+players die on floors that hurt.
+
+    build/tools damage DIR
+
+For each map, DIR gets a file of edits for `edit-map`. The maps `coop`, `deathmatch`, `blocked`,
+`restarts`, `listener` and `rebirth` play the demo of the same name.
+"""
+
+priv const BARREL: i64 = 2035
+
+priv fn start() -> edits.Thing { edits.thing(1424, -3584, 0, 1) }
+
+/// The starts of all four players.
+priv fn four() -> Vec<edits.Thing> {
+    [start(), edits.thing(1500, -3650, 45, 2), edits.thing(1600, -3650, 90, 3), edits.thing(1700, -3600, 180, 4)]
+}
+
+priv fn row(count: i64, x: i64, step: i64, y: i64, number: i64) -> Vec<edits.Thing> {
+    [edits.thing(x + step * n, y, 0, number) for n in 0i64..count]
+}
+
+/// The edits that make a map play a demo beside them.
+priv fn plays(dir: str, name: str) -> Vec<str> {
+    ["line all special=0", "lump DEMO1 ${std.path.join(dir, name)}.demo"]
+}
+
+/// Players who run around and press use with the chance `use`. Those in `still` make one step and then only press use.
+priv fn demo(name: str, header: commands.Demo, tics: u64, still: Vec<u8>, use: f64) -> Vec<u8> {
+    let rng = random.Random.of_text(name)
+    let players: Vec<Vec<commands.Command>> = []
+    for player in header.players {
+        let own: Vec<commands.Command> = []
+        while own.len() < tics {
+            let forward = rng.choice([50i64, 50, 25, -50, 127])
+            let side = rng.choice([0i64, 0, 40, -40])
+            let turn = 256 * rng.choice([0i64, 0, 3, -3, 9, 64])
+            for _ in 0..rng.within(5, 40) {
+                // Use, also in a special command that does nothing else, and changes of the weapon.
+                let buttons = if rng.fraction() < use {
+                    rng.choice([2i64, 2, 2, 131])
+                } else if rng.fraction() < 1.0 / 50.0 {
+                    rng.choice([4i64, 12])
+                } else {
+                    0
+                }
+                own.push(commands.Command { forward, side, turn, buttons })
+            }
+        }
+        if still.contains(player) {
+            for tic in 0..own.len() {
+                own[tic] = commands.Command { forward: if tic == 1 { 25 } else { 0 }, buttons: own[tic].buttons & 2 }
+            }
+        }
+        // Every 128 tics v1.9 looks whether the command is above 50, but the reference remembers those before.
+        let turn = 32 * (player.to_u64() - 1)
+        while turn < tics {
+            for tic in std.num.max(turn, 127) - 127..turn {
+                if own[tic].forward > 50 { own[turn].forward = 127 }
+            }
+            turn += 128
+        }
+        own.truncate(tics)
+        players.push(own)
+    }
+    header.bytes(commands.in_turn(players))
+}
+
+/// Player 1 does nothing but come back, first while a message shows, then in a tic in which they are too fast.
+priv fn rebirth() -> Vec<u8> {
+    let first = Vec.filled(560, commands.WAIT)
+    let second = first.clone()
+    second[160].forward = 60
+    for use in [199u64, 383] { first[use].buttons = 2 }
+    first[384].forward = 60
+    commands.Demo { players: [1, 2] }.bytes(commands.in_turn([first, second]))
+}
+
+/// The maps and the demos, for the folder `dir`, whose name the edits need.
+pub fn maps(dir: str) -> Vec<files.File> {
+    let out: Vec<files.File> = []
+    let floors: Vec<str> = ["sector all special=16"]
+    let slime: Vec<str> = ["sector all special=5"]
+    let four = four()
+
+    let suits: Vec<edits.Thing> = [start(), edits.thing(1430, -3584, 0, 2025), edits.thing(1430, -3584, 0, 2019)]
+    let suit = edits.flat<edits.Thing>([suits, row(8, 1824, 40, -3600, 2028), row(5, 1824, 40, -3570, 2028)])
+    out.push(files.lines("suit", edits.flat<str>([edits.put(suit), floors.clone()])))
+    let kits: Vec<edits.Thing> = [start()]
+    for number in [2011i64, 2012, 2012, 2011, 2012, 2012, 2012, 2012] {
+        kits.push(edits.thing(1440 + 60 * kits.len().to_i64(), -3584, 0, number))
+    }
+    out.push(files.lines("medikits", edits.flat<str>([edits.put(kits), slime.clone()])))
+    out.push(files.lines("blast", edits.put([
+        start(), edits.thing(1800, -3584, 0, BARREL), edits.thing(1740, -3520, 0, BARREL),
+        edits.thing(1860, -3640, 0, BARREL), edits.thing(1800, -3721, 0, BARREL),
+    ])))
+    out.push(files.lines("barrels", edits.flat<str>([
+        edits.put(edits.flat<edits.Thing>([[start()], row(4, 1560, 60, -3584, BARREL)]))
+        ["thing new x=1640 y=-3500 number=3003 options=15", "thing new x=1470 y=-3500 number=3002 options=15"]
+    ])))
+    out.push(files.lines("killer", edits.put([start(), edits.thing(1390, -3520, 270, 3001), edits.thing(1390, -3650, 90, 3001)])))
+    // Arriving on a barrel and on a monster. The other two are deaf.
+    out.push(files.lines("teleport", edits.flat<str>([
+        edits.put([edits.thing(448, -3232, 0, 1), edits.thing(1056, -3500, 90, 14), edits.thing(1056, -3490, 0, BARREL)])
+        [
+            "thing new x=1090 y=-3500 number=3004 options=15", "thing new x=1056 y=-3560 number=3001 options=15",
+            "line 64 special=97 tag=77", "sector all tag=77",
+        ]
+    ])))
+
+    // Long enough for more than 32 bodies. Player 2 has two at first, and finds a shotgun at once in
+    // each life, but a key only later. The bar shows both.
+    let coop = edits.flat<edits.Thing>([[edits.thing(1560, -3500, 225, 2)], four.clone(), [
+        edits.thing(1612, -3613, 0, 5), edits.thing(1510, -3640, 0, 2001), edits.thing(1500, -3600, 0, 2018)
+        edits.thing(1650, -3600, 0, 2025), edits.thing(1600, -3560, 0, BARREL)
+    ]])
+    out.push(files.lines("coop", edits.flat<str>([edits.put(coop), floors.clone(), plays(dir, "coop")])))
+    out.push(files.File { name: "coop.demo", bytes: demo("coop", commands.Demo { view: 2, players: [1, 2, 3, 4] }, 1900, [], 1.0 / 8.0) })
+
+    // A start for each direction of the fog, one above a step down to its fog, and one on a line that
+    // monsters cannot cross, where no body without a player fits.
+    let fog: Vec<edits.Thing> = [edits.thing(1424 + 60 * n, -3584 + n % 3 * 40, 45 * n, 11) for n in 0i64..8]
+    let deathmatch = edits.flat<edits.Thing>([four.clone(), fog, [
+        edits.thing(1900, -2770, 90, 11), edits.thing(2144, -2432, 0, 11), edits.thing(1600, -3700, 0, BARREL)
+    ]])
+    let lines: Vec<str> = ["line flags=12 flags=14", "line flags=28 flags=30"]
+    out.push(files.lines("deathmatch", edits.flat<str>([edits.put(deathmatch), floors.clone(), lines, plays(dir, "deathmatch")])))
+    let nightmare = commands.Demo { skill: 5, rules: 1, players: [1, 2, 3] }
+    out.push(files.File { name: "deathmatch.demo", bytes: demo("deathmatch", nightmare, 1500, [], 1.0 / 25.0) })
+
+    // Nobody can start where a barrel stands. The place of a start that is missing is 0, 0.
+    let blocked = four[..3].to_vec()
+    for t in four[..3] { blocked.push(edits.Thing { angle: 0, number: BARREL, ..t }) }
+    out.push(files.lines("blocked", edits.flat<str>([edits.put(blocked), floors.clone(), plays(dir, "blocked")])))
+    out.push(files.File { name: "blocked.demo", bytes: demo("blocked", commands.Demo { players: [1, 2, 3] }, 500, [1, 2, 3], 1.0 / 25.0) })
+
+    // All things and lights stay, so that what one life changes shows if it survives.
+    out.push(files.lines("restarts", edits.flat<str>([["sector special=0 special=16"], plays(dir, "restarts")])))
+    out.push(files.File { name: "restarts.demo", bytes: demo("restarts", commands.Demo {}, 1500, [], 1.0 / 25.0) })
+
+    // Player 1 lives on with a chainsaw when the level starts again for player 3, who hears it.
+    let listener = edits.put([
+        start(), edits.thing(1430, -3584, 0, 2005), edits.thing(1430, -3584, 0, 2025), edits.thing(1700, -3600, 90, 3)
+    ])
+    out.push(files.lines("listener", edits.flat<str>([listener, slime, plays(dir, "listener")])))
+    let third = commands.Demo { view: 3, players: [1, 3] }
+    out.push(files.File { name: "listener.demo", bytes: demo("listener", third, 900, [1], 1.0 / 25.0) })
+
+    out.push(files.lines("rebirth", edits.flat<str>([edits.put(four[..2]), floors, plays(dir, "rebirth")])))
+    out.push(files.File { name: "rebirth.demo", bytes: rebirth() })
+    for special in [7i64, 16, 11] {
+        out.push(files.lines("floor$special", edits.flat<str>([edits.put([start()]), ["sector all special=$special"]])))
+    }
+    out
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs } fails { tools.Error } {
+    if args.len() == 0 { fail tools.usage(HELP) }
+    files.write_all(args[0], maps(args[0]))?
+}

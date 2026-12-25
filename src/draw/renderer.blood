@@ -1,0 +1,165 @@
+namespace draw
+
+/// Where a picture is seen from, and what the player's state does to its light.
+@derive(Copy)
+pub struct Eye {
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    pub angle: u32
+    /// Extra light from a shot, 0 to 2.
+    pub glare: i32 = 0
+    /// The `COLORMAP` table forced on the whole view, or 0.
+    pub colormap: u8 = 0
+}
+
+/// Everything that drawing remembers.
+pub struct Renderer {
+    /// Palette indexes in rows from the top left. What nothing covers keeps what the page had.
+    pub screen: Vec<u8>
+    pub view: View
+    /// The lines that were drawn in this level, by number. The automap shows them.
+    pub seen: Vec<bool>
+    /// The walls of the last picture, in the order of drawing.
+    pub pieces: Vec<Piece>
+    pub spans: Vec<Span>
+    /// For each column of a piece with a see-through wall, the column of its texture before it wraps.
+    pub through_columns: Vec<i16>
+    /// For each column of a piece, the rows that stayed open for what is behind it.
+    priv limits: Vec<Limits> = []
+    /// The numbers that v1.9 stores for see-through walls and `limits`.
+    priv stored: u64 = 0
+    /// The sectors whose objects are in `sprites`, by number.
+    priv reached: Vec<bool> = []
+    /// The objects in view, in the order in which the walls reach them.
+    priv sprites: Vec<Sprite> = []
+    /// The place in `SHADOW_ROWS`. It runs on from picture to picture and from level to level.
+    priv shadow: u64 = 0
+    /// The columns behind a solid wall.
+    priv covered: Vec<bool>
+    priv stretches: u64
+    /// The last row closed from above and the first closed from below, in each column. As in v1.9
+    /// they wrap at 16 bits, which happens close to an opening of more than 512 units.
+    priv above: Vec<i16>
+    priv below: Vec<i16>
+    /// The sky texture, see `Art.sky`. Whoever starts a game sets it. The next level keeps it.
+    pub sky: play.TextureId = play.TextureId { index: 0 }
+    /// The floors and ceilings of this picture, in the order of drawing.
+    priv areas: Vec<Area> = []
+    /// For each area, its rows in every column.
+    priv rows: Vec<Rows> = []
+    /// Those that the walls of the current subsector stand on and reach up to, unless they are out of sight.
+    priv floor_area: Option<u64> = .None
+    priv ceiling_area: Option<u64> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum ViewError {
+    /// v1.9 overwrites other memory in these cases.
+    TooManyStretches
+    TooManyColumns
+    OutsideScreen
+    /// v1.9 stops too, also at a floor picture outside its file.
+    TooManyAreas
+    BadFloor { lump: u32 }
+    /// A floor or ceiling has rows below the view, because a limit has wrapped. The reference stops here.
+    FloorOutsideView
+    /// v1.9 never ends here.
+    EndlessSector
+    /// v1.9 stops in these cases too.
+    MissingFrame { state: u64 }
+    OutsidePicture { lump: u64 }
+    /// v1.9 reads memory before a see-through wall that several pictures cover. The reference stops.
+    AssembledColumn { texture: u32 }
+}
+
+/// What a player reads about a limit of v1.9, and the name of any other error.
+pub fn ViewError.text(e: ViewError) -> str {
+    match e {
+        .TooManyStretches => "more than $MOST_STRETCHES separate stretches of the view are covered by walls"
+        .TooManyColumns => "more than $MOST_COLUMNS columns of walls that things can stand behind are in view"
+        .TooManyAreas => "more than $MOST_AREAS different floors and ceilings are in view"
+        .EndlessSector => "a trace has changed the map's blocks, and an object is in a sector twice"
+        _ => "$e"
+    }
+}
+
+/// Only for the start of the program: a new view size must keep `shadow`, `seen`, `sky` and `screen`.
+pub fn Renderer.new(size: u64, low_detail: bool) -> Renderer {
+    let view = View.new(size, low_detail)
+    Renderer {
+        screen: blank_screen()
+        seen: []
+        pieces: []
+        spans: []
+        through_columns: []
+        covered: [false for _ in 0..view.columns]
+        stretches: 2
+        above: [0 for _ in 0..view.columns]
+        below: [0 for _ in 0..view.columns]
+        view
+    }
+}
+
+/// The flag of a line that counts as seen from the start.
+priv const SEEN: i32 = 256
+
+/// Changes the size and detail of the 3D view.
+pub fn Renderer.resize(mut r: Renderer, size: u64, low_detail: bool) {
+    r.view = View.new(size, low_detail)
+    r.covered = [false for _ in 0..r.view.columns]
+    r.above = [0 for _ in 0..r.view.columns]
+    r.below = [0 for _ in 0..r.view.columns]
+}
+
+/// Forgets the lines of the last level.
+pub fn Renderer.enter(mut r: Renderer, l: play.Level) {
+    r.seen = [line.flags & SEEN != 0 for line in l.lines]
+    r.reached = [false for _ in 0..l.sectors.len()]
+}
+
+/// The pixels of the 3D view, in rows from its top left.
+pub fn Renderer.window(r: Renderer) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.with_capacity(r.view.width * r.view.height)
+    for row in r.view.top..r.view.top + r.view.height {
+        let start = row * WIDTH + r.view.left
+        pixels.push_bytes(r.screen[start..start + r.view.width])
+    }
+    pixels
+}
+
+/// Fills the 3D view with 0.
+pub fn Renderer.clear(mut r: Renderer) {
+    for row in r.view.top..r.view.top + r.view.height {
+        for column in r.view.left..r.view.left + r.view.width { r.screen[row * WIDTH + column] = 0 }
+    }
+}
+
+/// Draws the 3D view over the previous picture, and calls `finished` after each stage with its name
+/// in the trace.
+pub fn draw_view(mut r: Renderer, g: play.Game, art: Art, finished: (str, Renderer) -> ()) fails { ViewError } {
+    let eye = player_eye(g)
+    draw_walls(mut r, g, art, eye)?
+    finished("walls", r)
+    draw_planes(mut r, g, art, eye)?
+    finished("planes", r)
+    draw_sprites(mut r, g, art, eye)?
+    finished("sprites", r)
+    draw_weapon(mut r, g, art, eye)?
+    finished("weapon", r)
+}
+
+/// Where the player sees from whose view is shown.
+priv fn player_eye(g: play.Game) -> Eye {
+    let player: view play.Player = g.players[g.watched]
+    let .Some(id) = player.mobj else { assert false }
+    let body: view play.Mobj = g.mobjs[id.index.to_u64()]
+    Eye {
+        x: body.x
+        y: body.y
+        z: player.view_z
+        angle: body.angle
+        glare: player.extra_light
+        colormap: player.fixed_colormap.to_u8()
+    }
+}

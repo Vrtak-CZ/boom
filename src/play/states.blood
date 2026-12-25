@@ -1,0 +1,1182 @@
+namespace play
+
+// The names, order, actions and links down to `Rtorchshrt4` are those of the 3DO source, info.c, except
+// that `PlayAtk2` leads to `PlayAtk1` and not the other way round. The lengths, and the states after it,
+// are measured: see "States and kinds" in docs/trace.md. States of scenery and items have no action
+// there, so the measured ones have none either.
+
+/// A row of `STATES`.
+@derive(Copy, Eq, std.arena.Ordinal, play.Kept)
+pub enum StateId {
+    Lightdone, Punch, Punchdown, Punchup, Punch1, Punch2, Punch3, Punch4, Punch5,
+    Pistol, Pistoldown, Pistolup, Pistol1, Pistol2, Pistol3, Pistol4, Pistolflash,
+    Sgun, Sgundown, Sgunup, Sgun1, Sgun2, Sgun3, Sgun4, Sgun5, Sgun6, Sgun7, Sgun8, Sgun9,
+    Sgunflash1, Sgunflash2,
+    Chain, Chaindown, Chainup, Chain1, Chain2, Chain3, Chainflash1, Chainflash2,
+    Missile, Missiledown, Missileup, Missile1, Missile2, Missile3, Missileflash1,
+    Missileflash2, Missileflash3, Missileflash4,
+    Saw, Sawb, Sawdown, Sawup, Saw1, Saw2, Saw3,
+    Plasma, Plasmadown, Plasmaup, Plasma1, Plasma2, Plasmaflash1, Plasmaflash2,
+    Bfg, Bfgdown, Bfgup, Bfg1, Bfg2, Bfg3, Bfg4, Bfgflash1, Bfgflash2,
+    Blood1, Blood2, Blood3, Puff1, Puff2, Puff3, Puff4,
+    Tball1, Tball2, Tballx1, Tballx2, Tballx3, Rball1, Rball2,
+    Rballx1, Rballx2, Rballx3, Brball1, Brball2, Brballx1, Brballx2, Brballx3,
+    Plasball, Plasball2, Plasexp, Plasexp2, Plasexp3, Plasexp4, Plasexp5,
+    Rocket, Bfgshot, Bfgshot2, Bfgland, Bfgland2, Bfgland3, Bfgland4, Bfgland5, Bfgland6,
+    Bfgexp, Bfgexp2, Bfgexp3, Bfgexp4, Explode1, Explode2, Explode3,
+    Tfog, Tfog01, Tfog02, Tfog2, Tfog3, Tfog4, Tfog5, Tfog6, Tfog7, Tfog8, Tfog9, Tfog10,
+    Ifog, Ifog01, Ifog02, Ifog2, Ifog3, Ifog4, Ifog5,
+    Play, PlayRun1, PlayRun2, PlayRun3, PlayRun4, PlayAtk1, PlayAtk2, PlayPain, PlayPain2,
+    PlayDie1, PlayDie2, PlayDie3, PlayDie4, PlayDie5, PlayDie6, PlayDie7, PlayXdie1, PlayXdie2,
+    PlayXdie3, PlayXdie4, PlayXdie5, PlayXdie6, PlayXdie7, PlayXdie8, PlayXdie9,
+    PossStnd, PossStnd2, PossRun1, PossRun2, PossRun3, PossRun4, PossRun5, PossRun6, PossRun7,
+    PossRun8, PossAtk1, PossAtk2, PossAtk3, PossPain, PossPain2, PossDie1, PossDie2, PossDie3,
+    PossDie4, PossDie5, PossXdie1, PossXdie2, PossXdie3, PossXdie4, PossXdie5, PossXdie6,
+    PossXdie7, PossXdie8, PossXdie9,
+    SposStnd, SposStnd2, SposRun1, SposRun2, SposRun3, SposRun4, SposRun5, SposRun6, SposRun7,
+    SposRun8, SposAtk1, SposAtk2, SposAtk3, SposPain, SposPain2, SposDie1, SposDie2, SposDie3,
+    SposDie4, SposDie5, SposXdie1, SposXdie2, SposXdie3, SposXdie4, SposXdie5, SposXdie6,
+    SposXdie7, SposXdie8, SposXdie9,
+    TrooStnd, TrooStnd2, TrooRun1, TrooRun2, TrooRun3, TrooRun4, TrooRun5, TrooRun6, TrooRun7,
+    TrooRun8, TrooAtk1, TrooAtk2, TrooAtk3, TrooPain, TrooPain2, TrooDie1, TrooDie2, TrooDie3,
+    TrooDie4, TrooDie5, TrooXdie1, TrooXdie2, TrooXdie3, TrooXdie4, TrooXdie5, TrooXdie6,
+    TrooXdie7, TrooXdie8,
+    SargStnd, SargStnd2, SargRun1, SargRun2, SargRun3, SargRun4, SargRun5, SargRun6, SargRun7,
+    SargRun8, SargAtk1, SargAtk2, SargAtk3, SargPain, SargPain2, SargDie1, SargDie2, SargDie3,
+    SargDie4, SargDie5, SargDie6,
+    HeadStnd, HeadRun1, HeadAtk1, HeadAtk2, HeadAtk3, HeadPain, HeadPain2, HeadPain3, HeadDie1,
+    HeadDie2, HeadDie3, HeadDie4, HeadDie5, HeadDie6,
+    BossStnd, BossStnd2, BossRun1, BossRun2, BossRun3, BossRun4, BossRun5, BossRun6, BossRun7,
+    BossRun8, BossAtk1, BossAtk2, BossAtk3, BossPain, BossPain2, BossDie1, BossDie2, BossDie3,
+    BossDie4, BossDie5, BossDie6, BossDie7,
+    SkullStnd, SkullStnd2, SkullRun1, SkullRun2, SkullAtk1, SkullAtk2, SkullAtk3, SkullAtk4,
+    SkullPain, SkullPain2, SkullDie1, SkullDie2, SkullDie3, SkullDie4, SkullDie5, SkullDie6,
+    Arm1, Arm1a, Arm2, Arm2a, Bar1, Bar2,
+    Bexp, Bexp2, Bexp3, Bexp4, Bexp5, Bbar1, Bbar2, Bbar3,
+    Bon1, Bon1a, Bon1b, Bon1c, Bon1d, Bon1e, Bon2, Bon2a, Bon2b, Bon2c, Bon2d, Bon2e,
+    Bkey, Bkey2, Rkey, Rkey2, Ykey, Ykey2,
+    Bskull, Bskull2, Rskull, Rskull2, Yskull, Yskull2,
+    Stim, Medi, Soul, Soul2, Soul3, Soul4, Soul5, Soul6,
+    Pinv, Pinv2, Pinv3, Pinv4, Pstr, Pins, Pins2, Pins3, Pins4,
+    Suit, Pmap, Pmap2, Pmap3, Pmap4, Pmap5, Pmap6,
+    Pvis, Pvis2, Clip, Ammo, Rock, Brok,
+    Cell, Celp, Shel, Sbox, Bpak, Bfug,
+    Mgun, Csaw, Laun, Plas, Shot, Colu,
+    Stalag, Deadtorso, Deadbottom, Headsonstick, Gibs, Headonastick,
+    Deadstick, Meat5, Stalagtite, Shrtgrncol, Shrtredcol, Candlestik,
+    Candelabra, Torchtree, Techpillar, Floatskull, Floatskull2, Floatskull3,
+    Btorchshrt, Btorchshrt2, Btorchshrt3, Btorchshrt4, Gtorchshrt, Gtorchshrt2, Gtorchshrt3,
+    Gtorchshrt4,
+    Rtorchshrt, Rtorchshrt2, Rtorchshrt3, Rtorchshrt4,
+    PossRevive1, PossRevive2, PossRevive3, PossRevive4,
+    SposRevive1, SposRevive2, SposRevive3, SposRevive4, SposRevive5,
+    TrooRevive1, TrooRevive2, TrooRevive3, TrooRevive4, TrooRevive5,
+    SargRevive1, SargRevive2, SargRevive3, SargRevive4, SargRevive5, SargRevive6,
+    HeadRevive1, HeadRevive2, HeadRevive3, HeadRevive4, HeadRevive5, HeadRevive6,
+    BossRevive1, BossRevive2, BossRevive3, BossRevive4, BossRevive5, BossRevive6, BossRevive7,
+    MastermindStnd1, MastermindStnd2, MastermindRun1, MastermindRun2, MastermindRun3,
+    MastermindRun4, MastermindRun5, MastermindRun6, MastermindRun7, MastermindRun8,
+    MastermindRun9, MastermindRun10, MastermindRun11, MastermindRun12, MastermindPain1,
+    MastermindPain2, MastermindAtk1, MastermindAtk2, MastermindAtk3, MastermindAtk4,
+    MastermindDie1, MastermindDie2, MastermindDie3, MastermindDie4, MastermindDie5,
+    MastermindDie6, MastermindDie7, MastermindDie8, MastermindDie9, MastermindDie10,
+    MastermindDie11,
+    CyberdemonStnd1, CyberdemonStnd2, CyberdemonRun1, CyberdemonRun2, CyberdemonRun3,
+    CyberdemonRun4, CyberdemonRun5, CyberdemonRun6, CyberdemonRun7, CyberdemonRun8,
+    CyberdemonPain, CyberdemonAtk1, CyberdemonAtk2, CyberdemonAtk3, CyberdemonAtk4,
+    CyberdemonAtk5, CyberdemonAtk6, CyberdemonDie1, CyberdemonDie2, CyberdemonDie3,
+    CyberdemonDie4, CyberdemonDie5, CyberdemonDie6, CyberdemonDie7, CyberdemonDie8,
+    CyberdemonDie9, CyberdemonDie10,
+    WrithingOnPole1, WrithingOnPole2,
+    CandlesAndSkulls1, CandlesAndSkulls2,
+    HighGreenPillar,
+    HighRedPillar,
+    BeatingHeart1, BeatingHeart2,
+    SkullPillar,
+    WatchingEye1, WatchingEye2, WatchingEye3, WatchingEye4,
+    HighBlueTorch1, HighBlueTorch2, HighBlueTorch3, HighBlueTorch4,
+    HighGreenTorch1, HighGreenTorch2, HighGreenTorch3, HighGreenTorch4,
+    HighRedTorch1, HighRedTorch2, HighRedTorch3, HighRedTorch4,
+    SwayingBody1, SwayingBody2, SwayingBody3, SwayingBody4,
+    HangingArmsWide,
+    HangingOnOneLeg,
+    HangingLegs,
+    BroadTree,
+    ArchvileStnd1, ArchvileStnd2, ArchvileRun1, ArchvileRun2, ArchvileRun3, ArchvileRun4,
+    ArchvileRun5, ArchvileRun6, ArchvileRun7, ArchvileRun8, ArchvileRun9, ArchvileRun10,
+    ArchvileRun11, ArchvileRun12, ArchvilePain1, ArchvilePain2, ArchvileAtk1, ArchvileAtk2,
+    ArchvileAtk3, ArchvileAtk4, ArchvileAtk5, ArchvileAtk6, ArchvileAtk7, ArchvileAtk8,
+    ArchvileAtk9, ArchvileAtk10, ArchvileAtk11, ArchvileDie1, ArchvileDie2, ArchvileDie3,
+    ArchvileDie4, ArchvileDie5, ArchvileDie6, ArchvileDie7, ArchvileDie8, ArchvileDie9,
+    ArchvileDie10, ArchvileRevive1, ArchvileRevive2, ArchvileRevive3,
+    ChaingunnerStnd1, ChaingunnerStnd2, ChaingunnerRun1, ChaingunnerRun2, ChaingunnerRun3,
+    ChaingunnerRun4, ChaingunnerRun5, ChaingunnerRun6, ChaingunnerRun7, ChaingunnerRun8,
+    ChaingunnerPain1, ChaingunnerPain2, ChaingunnerAtk1, ChaingunnerAtk2, ChaingunnerAtk3,
+    ChaingunnerAtk4, ChaingunnerDie1, ChaingunnerDie2, ChaingunnerDie3, ChaingunnerDie4,
+    ChaingunnerDie5, ChaingunnerDie6, ChaingunnerDie7, ChaingunnerXdie1, ChaingunnerXdie2,
+    ChaingunnerXdie3, ChaingunnerXdie4, ChaingunnerXdie5, ChaingunnerXdie6, ChaingunnerRaise1,
+    ChaingunnerRaise2, ChaingunnerRaise3, ChaingunnerRaise4, ChaingunnerRaise5,
+    ChaingunnerRaise6, ChaingunnerRaise7,
+    RevenantStnd1, RevenantStnd2, RevenantRun1, RevenantRun2, RevenantRun3, RevenantRun4,
+    RevenantRun5, RevenantRun6, RevenantRun7, RevenantRun8, RevenantRun9, RevenantRun10,
+    RevenantRun11, RevenantRun12, RevenantPain1, RevenantPain2, RevenantHit1, RevenantHit2,
+    RevenantHit3, RevenantHit4, RevenantAtk1, RevenantAtk2, RevenantAtk3, RevenantAtk4,
+    RevenantDie1, RevenantDie2, RevenantDie3, RevenantDie4, RevenantDie5, RevenantDie6,
+    RevenantRaise1, RevenantRaise2, RevenantRaise3, RevenantRaise4, RevenantRaise5,
+    RevenantRaise6,
+    MancubusStnd1, MancubusStnd2, MancubusRun1, MancubusRun2, MancubusRun3, MancubusRun4,
+    MancubusRun5, MancubusRun6, MancubusRun7, MancubusRun8, MancubusRun9, MancubusRun10,
+    MancubusRun11, MancubusRun12, MancubusPain1, MancubusPain2, MancubusAtk1, MancubusAtk2,
+    MancubusAtk3, MancubusAtk4, MancubusAtk5, MancubusAtk6, MancubusAtk7, MancubusAtk8,
+    MancubusAtk9, MancubusAtk10, MancubusDie1, MancubusDie2, MancubusDie3, MancubusDie4,
+    MancubusDie5, MancubusDie6, MancubusDie7, MancubusDie8, MancubusDie9, MancubusDie10,
+    MancubusRaise1, MancubusRaise2, MancubusRaise3, MancubusRaise4, MancubusRaise5,
+    MancubusRaise6, MancubusRaise7, MancubusRaise8,
+    ArachnotronStnd1, ArachnotronStnd2, ArachnotronRun1, ArachnotronRun2, ArachnotronRun3,
+    ArachnotronRun4, ArachnotronRun5, ArachnotronRun6, ArachnotronRun7, ArachnotronRun8,
+    ArachnotronRun9, ArachnotronRun10, ArachnotronRun11, ArachnotronRun12, ArachnotronRun13,
+    ArachnotronPain1, ArachnotronPain2, ArachnotronAtk1, ArachnotronAtk2, ArachnotronAtk3,
+    ArachnotronAtk4, ArachnotronDie1, ArachnotronDie2, ArachnotronDie3, ArachnotronDie4,
+    ArachnotronDie5, ArachnotronDie6, ArachnotronDie7, ArachnotronRaise1, ArachnotronRaise2,
+    ArachnotronRaise3, ArachnotronRaise4, ArachnotronRaise5, ArachnotronRaise6,
+    ArachnotronRaise7,
+    HellKnightStnd1, HellKnightStnd2, HellKnightRun1, HellKnightRun2, HellKnightRun3,
+    HellKnightRun4, HellKnightRun5, HellKnightRun6, HellKnightRun7, HellKnightRun8,
+    HellKnightPain1, HellKnightPain2, HellKnightHit1, HellKnightHit2, HellKnightHit3,
+    HellKnightDie1, HellKnightDie2, HellKnightDie3, HellKnightDie4, HellKnightDie5,
+    HellKnightDie6, HellKnightDie7, HellKnightRaise1, HellKnightRaise2, HellKnightRaise3,
+    HellKnightRaise4, HellKnightRaise5, HellKnightRaise6, HellKnightRaise7,
+    PainElementalStnd, PainElementalRun1, PainElementalRun2, PainElementalRun3,
+    PainElementalRun4, PainElementalRun5, PainElementalRun6, PainElementalPain1,
+    PainElementalPain2, PainElementalAtk1, PainElementalAtk2, PainElementalAtk3,
+    PainElementalAtk4, PainElementalDie1, PainElementalDie2, PainElementalDie3,
+    PainElementalDie4, PainElementalDie5, PainElementalDie6, PainElementalRaise1,
+    PainElementalRaise2, PainElementalRaise3, PainElementalRaise4, PainElementalRaise5,
+    PainElementalRaise6,
+    CommanderKeenStnd, CommanderKeenPain1, CommanderKeenPain2, CommanderKeenDie1,
+    CommanderKeenDie2, CommanderKeenDie3, CommanderKeenDie4, CommanderKeenDie5,
+    CommanderKeenDie6, CommanderKeenDie7, CommanderKeenDie8, CommanderKeenDie9,
+    CommanderKeenDie10, CommanderKeenDie11, CommanderKeenDie12,
+    HangingOpenBelly,
+    HangingEmptyHead,
+    HangingTorsoFaceDown,
+    HangingTorsoSplitHead,
+    HangingTorsoFaceUp,
+    HangingTorsoEmptyHead,
+    BloodPuddle,
+    BloodPuddleSmall,
+    SpilledBrain,
+    Supershotgun,
+    Megasphere1, Megasphere2, Megasphere3, Megasphere4,
+    SsGuardStnd1, SsGuardStnd2, SsGuardRun1, SsGuardRun2, SsGuardRun3, SsGuardRun4,
+    SsGuardRun5, SsGuardRun6, SsGuardRun7, SsGuardRun8, SsGuardPain1, SsGuardPain2,
+    SsGuardAtk1, SsGuardAtk2, SsGuardAtk3, SsGuardAtk4, SsGuardAtk5, SsGuardAtk6, SsGuardDie1,
+    SsGuardDie2, SsGuardDie3, SsGuardDie4, SsGuardDie5, SsGuardXdie1, SsGuardXdie2,
+    SsGuardXdie3, SsGuardXdie4, SsGuardXdie5, SsGuardXdie6, SsGuardXdie7, SsGuardXdie8,
+    SsGuardXdie9, SsGuardRaise1, SsGuardRaise2, SsGuardRaise3, SsGuardRaise4, SsGuardRaise5,
+    HighLamp1, HighLamp2, HighLamp3, HighLamp4,
+    LowLamp1, LowLamp2, LowLamp3, LowLamp4,
+    IconOfSinStnd, IconOfSinPain, IconOfSinDie1, IconOfSinDie2, IconOfSinDie3, IconOfSinDie4,
+    IconOfSinBlast1, IconOfSinBlast2, IconOfSinBlast3,
+    CubeThrowerStnd, CubeThrowerRun1, CubeThrowerRun2,
+    ArachnotronPlasma1, ArachnotronPlasma2, ArachnotronPlasmaDie1, ArachnotronPlasmaDie2,
+    ArachnotronPlasmaDie3, ArachnotronPlasmaDie4, ArachnotronPlasmaDie5,
+    FlyingCube1, FlyingCube2, FlyingCube3, FlyingCube4,
+    HomingMissile1, HomingMissile2, HomingMissileDie1, HomingMissileDie2, HomingMissileDie3,
+    ArchvileFlame1, ArchvileFlame2, ArchvileFlame3, ArchvileFlame4, ArchvileFlame5,
+    ArchvileFlame6, ArchvileFlame7, ArchvileFlame8, ArchvileFlame9, ArchvileFlame10,
+    ArchvileFlame11, ArchvileFlame12, ArchvileFlame13, ArchvileFlame14, ArchvileFlame15,
+    ArchvileFlame16, ArchvileFlame17, ArchvileFlame18, ArchvileFlame19, ArchvileFlame20,
+    ArchvileFlame21, ArchvileFlame22, ArchvileFlame23, ArchvileFlame24, ArchvileFlame25,
+    ArchvileFlame26, ArchvileFlame27, ArchvileFlame28, ArchvileFlame29, ArchvileFlame30,
+    CubeFlame1, CubeFlame2, CubeFlame3, CubeFlame4, CubeFlame5, CubeFlame6, CubeFlame7,
+    CubeFlame8,
+    MancubusFireball1, MancubusFireball2, MancubusFireballDie1, MancubusFireballDie2,
+    MancubusFireballDie3,
+    HomingSmoke1, HomingSmoke2, HomingSmoke3, HomingSmoke4, HomingSmoke5,
+    SupershotgunHeld, SupershotgunDown, SupershotgunUp, SupershotgunFire1, SupershotgunFire2,
+    SupershotgunFire3, SupershotgunFire4, SupershotgunFire5, SupershotgunFire6,
+    SupershotgunFire7, SupershotgunFire8, SupershotgunFire9, SupershotgunFire10,
+    SupershotgunFlash1, SupershotgunFlash2, SupershotgunPutAway1, SupershotgunPutAway2,
+}
+
+pub const STATES: [State; 966] = [
+    state("SHTGE", 0, .Weapon(.Light0), .None), // Lightdone
+    state("PUNGA", 1, .Weapon(.WeaponReady), .Some(.Punch)), // Punch
+    state("PUNGA", 1, .Weapon(.Lower), .Some(.Punchdown)), // Punchdown
+    state("PUNGA", 1, .Weapon(.Raise), .Some(.Punchup)), // Punchup
+    state("PUNGB", 4, .None, .Some(.Punch2)), // Punch1
+    state("PUNGC", 4, .Weapon(.Punch), .Some(.Punch3)), // Punch2
+    state("PUNGD", 5, .None, .Some(.Punch4)), // Punch3
+    state("PUNGC", 4, .None, .Some(.Punch5)), // Punch4
+    state("PUNGB", 5, .Weapon(.ReFire), .Some(.Punch)), // Punch5
+    state("PISGA", 1, .Weapon(.WeaponReady), .Some(.Pistol)), // Pistol
+    state("PISGA", 1, .Weapon(.Lower), .Some(.Pistoldown)), // Pistoldown
+    state("PISGA", 1, .Weapon(.Raise), .Some(.Pistolup)), // Pistolup
+    state("PISGA", 4, .None, .Some(.Pistol2)), // Pistol1
+    state("PISGB", 6, .Weapon(.FirePistol), .Some(.Pistol3)), // Pistol2
+    state("PISGC", 4, .None, .Some(.Pistol4)), // Pistol3
+    state("PISGB", 5, .Weapon(.ReFire), .Some(.Pistol)), // Pistol4
+    state("PISFA*", 7, .Weapon(.Light1), .Some(.Lightdone)), // Pistolflash
+    state("SHTGA", 1, .Weapon(.WeaponReady), .Some(.Sgun)), // Sgun
+    state("SHTGA", 1, .Weapon(.Lower), .Some(.Sgundown)), // Sgundown
+    state("SHTGA", 1, .Weapon(.Raise), .Some(.Sgunup)), // Sgunup
+    state("SHTGA", 3, .None, .Some(.Sgun2)), // Sgun1
+    state("SHTGA", 7, .Weapon(.FireShotgun), .Some(.Sgun3)), // Sgun2
+    state("SHTGB", 5, .None, .Some(.Sgun4)), // Sgun3
+    state("SHTGC", 5, .None, .Some(.Sgun5)), // Sgun4
+    state("SHTGD", 4, .None, .Some(.Sgun6)), // Sgun5
+    state("SHTGC", 5, .None, .Some(.Sgun7)), // Sgun6
+    state("SHTGB", 5, .None, .Some(.Sgun8)), // Sgun7
+    state("SHTGA", 3, .None, .Some(.Sgun9)), // Sgun8
+    state("SHTGA", 7, .Weapon(.ReFire), .Some(.Sgun)), // Sgun9
+    state("SHTFA*", 4, .Weapon(.Light1), .Some(.Sgunflash2)), // Sgunflash1
+    state("SHTFB*", 3, .Weapon(.Light2), .Some(.Lightdone)), // Sgunflash2
+    state("CHGGA", 1, .Weapon(.WeaponReady), .Some(.Chain)), // Chain
+    state("CHGGA", 1, .Weapon(.Lower), .Some(.Chaindown)), // Chaindown
+    state("CHGGA", 1, .Weapon(.Raise), .Some(.Chainup)), // Chainup
+    state("CHGGA", 4, .Weapon(.FireCGun), .Some(.Chain2)), // Chain1
+    state("CHGGB", 4, .Weapon(.FireCGun), .Some(.Chain3)), // Chain2
+    state("CHGGB", 0, .Weapon(.ReFire), .Some(.Chain)), // Chain3
+    state("CHGFA*", 5, .Weapon(.Light1), .Some(.Lightdone)), // Chainflash1
+    state("CHGFB*", 5, .Weapon(.Light2), .Some(.Lightdone)), // Chainflash2
+    state("MISGA", 1, .Weapon(.WeaponReady), .Some(.Missile)), // Missile
+    state("MISGA", 1, .Weapon(.Lower), .Some(.Missiledown)), // Missiledown
+    state("MISGA", 1, .Weapon(.Raise), .Some(.Missileup)), // Missileup
+    state("MISGB", 8, .Weapon(.GunFlash), .Some(.Missile2)), // Missile1
+    state("MISGB", 12, .Weapon(.FireMissile), .Some(.Missile3)), // Missile2
+    state("MISGB", 0, .Weapon(.ReFire), .Some(.Missile)), // Missile3
+    state("MISFA*", 3, .Weapon(.Light1), .Some(.Missileflash2)), // Missileflash1
+    state("MISFB*", 4, .None, .Some(.Missileflash3)), // Missileflash2
+    state("MISFC*", 4, .Weapon(.Light2), .Some(.Missileflash4)), // Missileflash3
+    state("MISFD*", 4, .Weapon(.Light2), .Some(.Lightdone)), // Missileflash4
+    state("SAWGC", 4, .Weapon(.WeaponReady), .Some(.Sawb)), // Saw
+    state("SAWGD", 4, .Weapon(.WeaponReady), .Some(.Saw)), // Sawb
+    state("SAWGC", 1, .Weapon(.Lower), .Some(.Sawdown)), // Sawdown
+    state("SAWGC", 1, .Weapon(.Raise), .Some(.Sawup)), // Sawup
+    state("SAWGA", 4, .Weapon(.Saw), .Some(.Saw2)), // Saw1
+    state("SAWGB", 4, .Weapon(.Saw), .Some(.Saw3)), // Saw2
+    state("SAWGB", 0, .Weapon(.ReFire), .Some(.Saw)), // Saw3
+    state("PLSGA", 1, .Weapon(.WeaponReady), .Some(.Plasma)), // Plasma
+    state("PLSGA", 1, .Weapon(.Lower), .Some(.Plasmadown)), // Plasmadown
+    state("PLSGA", 1, .Weapon(.Raise), .Some(.Plasmaup)), // Plasmaup
+    state("PLSGA", 3, .Weapon(.FirePlasma), .Some(.Plasma2)), // Plasma1
+    state("PLSGB", 20, .Weapon(.ReFire), .Some(.Plasma)), // Plasma2
+    state("PLSFA*", 4, .Weapon(.Light1), .Some(.Lightdone)), // Plasmaflash1
+    state("PLSFB*", 4, .Weapon(.Light1), .Some(.Lightdone)), // Plasmaflash2
+    state("BFGGA", 1, .Weapon(.WeaponReady), .Some(.Bfg)), // Bfg
+    state("BFGGA", 1, .Weapon(.Lower), .Some(.Bfgdown)), // Bfgdown
+    state("BFGGA", 1, .Weapon(.Raise), .Some(.Bfgup)), // Bfgup
+    state("BFGGA", 20, .Weapon(.BfgSound), .Some(.Bfg2)), // Bfg1
+    state("BFGGB", 10, .Weapon(.GunFlash), .Some(.Bfg3)), // Bfg2
+    state("BFGGB", 10, .Weapon(.FireBfg), .Some(.Bfg4)), // Bfg3
+    state("BFGGB", 20, .Weapon(.ReFire), .Some(.Bfg)), // Bfg4
+    state("BFGFA*", 11, .Weapon(.Light1), .Some(.Bfgflash2)), // Bfgflash1
+    state("BFGFB*", 6, .Weapon(.Light2), .Some(.Lightdone)), // Bfgflash2
+    state("BLUDC", 8, .None, .Some(.Blood2)), // Blood1
+    state("BLUDB", 8, .None, .Some(.Blood3)), // Blood2
+    state("BLUDA", 8, .None, .None), // Blood3
+    state("PUFFA*", 4, .None, .Some(.Puff2)), // Puff1
+    state("PUFFB", 4, .None, .Some(.Puff3)), // Puff2
+    state("PUFFC", 4, .None, .Some(.Puff4)), // Puff3
+    state("PUFFD", 4, .None, .None), // Puff4
+    state("BAL1A*", 4, .None, .Some(.Tball2)), // Tball1
+    state("BAL1B*", 4, .None, .Some(.Tball1)), // Tball2
+    state("BAL1C*", 6, .None, .Some(.Tballx2)), // Tballx1
+    state("BAL1D*", 6, .None, .Some(.Tballx3)), // Tballx2
+    state("BAL1E*", 6, .None, .None), // Tballx3
+    state("BAL2A*", 4, .None, .Some(.Rball2)), // Rball1
+    state("BAL2B*", 4, .None, .Some(.Rball1)), // Rball2
+    state("BAL2C*", 6, .None, .Some(.Rballx2)), // Rballx1
+    state("BAL2D*", 6, .None, .Some(.Rballx3)), // Rballx2
+    state("BAL2E*", 6, .None, .None), // Rballx3
+    state("BAL7A*", 4, .None, .Some(.Brball2)), // Brball1
+    state("BAL7B*", 4, .None, .Some(.Brball1)), // Brball2
+    state("BAL7C*", 6, .None, .Some(.Brballx2)), // Brballx1
+    state("BAL7D*", 6, .None, .Some(.Brballx3)), // Brballx2
+    state("BAL7E*", 6, .None, .None), // Brballx3
+    state("PLSSA*", 6, .None, .Some(.Plasball2)), // Plasball
+    state("PLSSB*", 6, .None, .Some(.Plasball)), // Plasball2
+    state("PLSEA*", 4, .None, .Some(.Plasexp2)), // Plasexp
+    state("PLSEB*", 4, .None, .Some(.Plasexp3)), // Plasexp2
+    state("PLSEC*", 4, .None, .Some(.Plasexp4)), // Plasexp3
+    state("PLSED*", 4, .None, .Some(.Plasexp5)), // Plasexp4
+    state("PLSEE*", 4, .None, .None), // Plasexp5
+    state("MISLA*", 1, .None, .Some(.Rocket)), // Rocket
+    state("BFS1A*", 4, .None, .Some(.Bfgshot2)), // Bfgshot
+    state("BFS1B*", 4, .None, .Some(.Bfgshot)), // Bfgshot2
+    state("BFE1A*", 8, .None, .Some(.Bfgland2)), // Bfgland
+    state("BFE1B*", 8, .None, .Some(.Bfgland3)), // Bfgland2
+    state("BFE1C*", 8, .Object(.BfgSpray), .Some(.Bfgland4)), // Bfgland3
+    state("BFE1D*", 8, .None, .Some(.Bfgland5)), // Bfgland4
+    state("BFE1E*", 8, .None, .Some(.Bfgland6)), // Bfgland5
+    state("BFE1F*", 8, .None, .None), // Bfgland6
+    state("BFE2A*", 8, .None, .Some(.Bfgexp2)), // Bfgexp
+    state("BFE2B*", 8, .None, .Some(.Bfgexp3)), // Bfgexp2
+    state("BFE2C*", 8, .None, .Some(.Bfgexp4)), // Bfgexp3
+    state("BFE2D*", 8, .None, .None), // Bfgexp4
+    state("MISLB*", 8, .Object(.Explode), .Some(.Explode2)), // Explode1
+    state("MISLC*", 6, .None, .Some(.Explode3)), // Explode2
+    state("MISLD*", 4, .None, .None), // Explode3
+    state("TFOGA*", 6, .None, .Some(.Tfog01)), // Tfog
+    state("TFOGB*", 6, .None, .Some(.Tfog02)), // Tfog01
+    state("TFOGA*", 6, .None, .Some(.Tfog2)), // Tfog02
+    state("TFOGB*", 6, .None, .Some(.Tfog3)), // Tfog2
+    state("TFOGC*", 6, .None, .Some(.Tfog4)), // Tfog3
+    state("TFOGD*", 6, .None, .Some(.Tfog5)), // Tfog4
+    state("TFOGE*", 6, .None, .Some(.Tfog6)), // Tfog5
+    state("TFOGF*", 6, .None, .Some(.Tfog7)), // Tfog6
+    state("TFOGG*", 6, .None, .Some(.Tfog8)), // Tfog7
+    state("TFOGH*", 6, .None, .Some(.Tfog9)), // Tfog8
+    state("TFOGI*", 6, .None, .Some(.Tfog10)), // Tfog9
+    state("TFOGJ*", 6, .None, .None), // Tfog10
+    state("IFOGA*", 6, .None, .Some(.Ifog01)), // Ifog
+    state("IFOGB*", 6, .None, .Some(.Ifog02)), // Ifog01
+    state("IFOGA*", 6, .None, .Some(.Ifog2)), // Ifog02
+    state("IFOGB*", 6, .None, .Some(.Ifog3)), // Ifog2
+    state("IFOGC*", 6, .None, .Some(.Ifog4)), // Ifog3
+    state("IFOGD*", 6, .None, .Some(.Ifog5)), // Ifog4
+    state("IFOGE*", 6, .None, .None), // Ifog5
+    state("PLAYA", -1, .None, .None), // Play
+    state("PLAYA", 4, .None, .Some(.PlayRun2)), // PlayRun1
+    state("PLAYB", 4, .None, .Some(.PlayRun3)), // PlayRun2
+    state("PLAYC", 4, .None, .Some(.PlayRun4)), // PlayRun3
+    state("PLAYD", 4, .None, .Some(.PlayRun1)), // PlayRun4
+    state("PLAYE", 12, .None, .Some(.Play)), // PlayAtk1
+    state("PLAYF*", 6, .None, .Some(.PlayAtk1)), // PlayAtk2
+    state("PLAYG", 4, .None, .Some(.PlayPain2)), // PlayPain
+    state("PLAYG", 4, .Object(.Pain), .Some(.Play)), // PlayPain2
+    state("PLAYH", 10, .None, .Some(.PlayDie2)), // PlayDie1
+    state("PLAYI", 10, .Object(.Scream), .Some(.PlayDie3)), // PlayDie2
+    state("PLAYJ", 10, .Object(.Fall), .Some(.PlayDie4)), // PlayDie3
+    state("PLAYK", 10, .None, .Some(.PlayDie5)), // PlayDie4
+    state("PLAYL", 10, .None, .Some(.PlayDie6)), // PlayDie5
+    state("PLAYM", 10, .None, .Some(.PlayDie7)), // PlayDie6
+    state("PLAYN", -1, .None, .None), // PlayDie7
+    state("PLAYO", 5, .None, .Some(.PlayXdie2)), // PlayXdie1
+    state("PLAYP", 5, .Object(.XScream), .Some(.PlayXdie3)), // PlayXdie2
+    state("PLAYQ", 5, .Object(.Fall), .Some(.PlayXdie4)), // PlayXdie3
+    state("PLAYR", 5, .None, .Some(.PlayXdie5)), // PlayXdie4
+    state("PLAYS", 5, .None, .Some(.PlayXdie6)), // PlayXdie5
+    state("PLAYT", 5, .None, .Some(.PlayXdie7)), // PlayXdie6
+    state("PLAYU", 5, .None, .Some(.PlayXdie8)), // PlayXdie7
+    state("PLAYV", 5, .None, .Some(.PlayXdie9)), // PlayXdie8
+    state("PLAYW", -1, .None, .None), // PlayXdie9
+    state("POSSA", 10, .Object(.Look), .Some(.PossStnd2)), // PossStnd
+    state("POSSB", 10, .Object(.Look), .Some(.PossStnd)), // PossStnd2
+    state("POSSA", 4, .Object(.Chase), .Some(.PossRun2)), // PossRun1
+    state("POSSA", 4, .Object(.Chase), .Some(.PossRun3)), // PossRun2
+    state("POSSB", 4, .Object(.Chase), .Some(.PossRun4)), // PossRun3
+    state("POSSB", 4, .Object(.Chase), .Some(.PossRun5)), // PossRun4
+    state("POSSC", 4, .Object(.Chase), .Some(.PossRun6)), // PossRun5
+    state("POSSC", 4, .Object(.Chase), .Some(.PossRun7)), // PossRun6
+    state("POSSD", 4, .Object(.Chase), .Some(.PossRun8)), // PossRun7
+    state("POSSD", 4, .Object(.Chase), .Some(.PossRun1)), // PossRun8
+    state("POSSE", 10, .Object(.FaceTarget), .Some(.PossAtk2)), // PossAtk1
+    state("POSSF", 8, .Object(.PosAttack), .Some(.PossAtk3)), // PossAtk2
+    state("POSSE", 8, .None, .Some(.PossRun1)), // PossAtk3
+    state("POSSG", 3, .None, .Some(.PossPain2)), // PossPain
+    state("POSSG", 3, .Object(.Pain), .Some(.PossRun1)), // PossPain2
+    state("POSSH", 5, .None, .Some(.PossDie2)), // PossDie1
+    state("POSSI", 5, .Object(.Scream), .Some(.PossDie3)), // PossDie2
+    state("POSSJ", 5, .Object(.Fall), .Some(.PossDie4)), // PossDie3
+    state("POSSK", 5, .None, .Some(.PossDie5)), // PossDie4
+    state("POSSL", -1, .None, .None), // PossDie5
+    state("POSSM", 5, .None, .Some(.PossXdie2)), // PossXdie1
+    state("POSSN", 5, .Object(.XScream), .Some(.PossXdie3)), // PossXdie2
+    state("POSSO", 5, .Object(.Fall), .Some(.PossXdie4)), // PossXdie3
+    state("POSSP", 5, .None, .Some(.PossXdie5)), // PossXdie4
+    state("POSSQ", 5, .None, .Some(.PossXdie6)), // PossXdie5
+    state("POSSR", 5, .None, .Some(.PossXdie7)), // PossXdie6
+    state("POSSS", 5, .None, .Some(.PossXdie8)), // PossXdie7
+    state("POSST", 5, .None, .Some(.PossXdie9)), // PossXdie8
+    state("POSSU", -1, .None, .None), // PossXdie9
+    state("SPOSA", 10, .Object(.Look), .Some(.SposStnd2)), // SposStnd
+    state("SPOSB", 10, .Object(.Look), .Some(.SposStnd)), // SposStnd2
+    state("SPOSA", 3, .Object(.Chase), .Some(.SposRun2)), // SposRun1
+    state("SPOSA", 3, .Object(.Chase), .Some(.SposRun3)), // SposRun2
+    state("SPOSB", 3, .Object(.Chase), .Some(.SposRun4)), // SposRun3
+    state("SPOSB", 3, .Object(.Chase), .Some(.SposRun5)), // SposRun4
+    state("SPOSC", 3, .Object(.Chase), .Some(.SposRun6)), // SposRun5
+    state("SPOSC", 3, .Object(.Chase), .Some(.SposRun7)), // SposRun6
+    state("SPOSD", 3, .Object(.Chase), .Some(.SposRun8)), // SposRun7
+    state("SPOSD", 3, .Object(.Chase), .Some(.SposRun1)), // SposRun8
+    state("SPOSE", 10, .Object(.FaceTarget), .Some(.SposAtk2)), // SposAtk1
+    state("SPOSF*", 10, .Object(.SPosAttack), .Some(.SposAtk3)), // SposAtk2
+    state("SPOSE", 10, .None, .Some(.SposRun1)), // SposAtk3
+    state("SPOSG", 3, .None, .Some(.SposPain2)), // SposPain
+    state("SPOSG", 3, .Object(.Pain), .Some(.SposRun1)), // SposPain2
+    state("SPOSH", 5, .None, .Some(.SposDie2)), // SposDie1
+    state("SPOSI", 5, .Object(.Scream), .Some(.SposDie3)), // SposDie2
+    state("SPOSJ", 5, .Object(.Fall), .Some(.SposDie4)), // SposDie3
+    state("SPOSK", 5, .None, .Some(.SposDie5)), // SposDie4
+    state("SPOSL", -1, .None, .None), // SposDie5
+    state("SPOSM", 5, .None, .Some(.SposXdie2)), // SposXdie1
+    state("SPOSN", 5, .Object(.XScream), .Some(.SposXdie3)), // SposXdie2
+    state("SPOSO", 5, .Object(.Fall), .Some(.SposXdie4)), // SposXdie3
+    state("SPOSP", 5, .None, .Some(.SposXdie5)), // SposXdie4
+    state("SPOSQ", 5, .None, .Some(.SposXdie6)), // SposXdie5
+    state("SPOSR", 5, .None, .Some(.SposXdie7)), // SposXdie6
+    state("SPOSS", 5, .None, .Some(.SposXdie8)), // SposXdie7
+    state("SPOST", 5, .None, .Some(.SposXdie9)), // SposXdie8
+    state("SPOSU", -1, .None, .None), // SposXdie9
+    state("TROOA", 10, .Object(.Look), .Some(.TrooStnd2)), // TrooStnd
+    state("TROOB", 10, .Object(.Look), .Some(.TrooStnd)), // TrooStnd2
+    state("TROOA", 3, .Object(.Chase), .Some(.TrooRun2)), // TrooRun1
+    state("TROOA", 3, .Object(.Chase), .Some(.TrooRun3)), // TrooRun2
+    state("TROOB", 3, .Object(.Chase), .Some(.TrooRun4)), // TrooRun3
+    state("TROOB", 3, .Object(.Chase), .Some(.TrooRun5)), // TrooRun4
+    state("TROOC", 3, .Object(.Chase), .Some(.TrooRun6)), // TrooRun5
+    state("TROOC", 3, .Object(.Chase), .Some(.TrooRun7)), // TrooRun6
+    state("TROOD", 3, .Object(.Chase), .Some(.TrooRun8)), // TrooRun7
+    state("TROOD", 3, .Object(.Chase), .Some(.TrooRun1)), // TrooRun8
+    state("TROOE", 8, .Object(.FaceTarget), .Some(.TrooAtk2)), // TrooAtk1
+    state("TROOF", 8, .Object(.FaceTarget), .Some(.TrooAtk3)), // TrooAtk2
+    state("TROOG", 6, .Object(.TroopAttack), .Some(.TrooRun1)), // TrooAtk3
+    state("TROOH", 2, .None, .Some(.TrooPain2)), // TrooPain
+    state("TROOH", 2, .Object(.Pain), .Some(.TrooRun1)), // TrooPain2
+    state("TROOI", 8, .None, .Some(.TrooDie2)), // TrooDie1
+    state("TROOJ", 8, .Object(.Scream), .Some(.TrooDie3)), // TrooDie2
+    state("TROOK", 6, .None, .Some(.TrooDie4)), // TrooDie3
+    state("TROOL", 6, .Object(.Fall), .Some(.TrooDie5)), // TrooDie4
+    state("TROOM", -1, .None, .None), // TrooDie5
+    state("TROON", 5, .None, .Some(.TrooXdie2)), // TrooXdie1
+    state("TROOO", 5, .Object(.XScream), .Some(.TrooXdie3)), // TrooXdie2
+    state("TROOP", 5, .None, .Some(.TrooXdie4)), // TrooXdie3
+    state("TROOQ", 5, .Object(.Fall), .Some(.TrooXdie5)), // TrooXdie4
+    state("TROOR", 5, .None, .Some(.TrooXdie6)), // TrooXdie5
+    state("TROOS", 5, .None, .Some(.TrooXdie7)), // TrooXdie6
+    state("TROOT", 5, .None, .Some(.TrooXdie8)), // TrooXdie7
+    state("TROOU", -1, .None, .None), // TrooXdie8
+    state("SARGA", 10, .Object(.Look), .Some(.SargStnd2)), // SargStnd
+    state("SARGB", 10, .Object(.Look), .Some(.SargStnd)), // SargStnd2
+    state("SARGA", 2, .Object(.Chase), .Some(.SargRun2)), // SargRun1
+    state("SARGA", 2, .Object(.Chase), .Some(.SargRun3)), // SargRun2
+    state("SARGB", 2, .Object(.Chase), .Some(.SargRun4)), // SargRun3
+    state("SARGB", 2, .Object(.Chase), .Some(.SargRun5)), // SargRun4
+    state("SARGC", 2, .Object(.Chase), .Some(.SargRun6)), // SargRun5
+    state("SARGC", 2, .Object(.Chase), .Some(.SargRun7)), // SargRun6
+    state("SARGD", 2, .Object(.Chase), .Some(.SargRun8)), // SargRun7
+    state("SARGD", 2, .Object(.Chase), .Some(.SargRun1)), // SargRun8
+    state("SARGE", 8, .Object(.FaceTarget), .Some(.SargAtk2)), // SargAtk1
+    state("SARGF", 8, .Object(.FaceTarget), .Some(.SargAtk3)), // SargAtk2
+    state("SARGG", 8, .Object(.SargAttack), .Some(.SargRun1)), // SargAtk3
+    state("SARGH", 2, .None, .Some(.SargPain2)), // SargPain
+    state("SARGH", 2, .Object(.Pain), .Some(.SargRun1)), // SargPain2
+    state("SARGI", 8, .None, .Some(.SargDie2)), // SargDie1
+    state("SARGJ", 8, .Object(.Scream), .Some(.SargDie3)), // SargDie2
+    state("SARGK", 4, .None, .Some(.SargDie4)), // SargDie3
+    state("SARGL", 4, .Object(.Fall), .Some(.SargDie5)), // SargDie4
+    state("SARGM", 4, .None, .Some(.SargDie6)), // SargDie5
+    state("SARGN", -1, .None, .None), // SargDie6
+    state("HEADA", 10, .Object(.Look), .Some(.HeadStnd)), // HeadStnd
+    state("HEADA", 3, .Object(.Chase), .Some(.HeadRun1)), // HeadRun1
+    state("HEADB", 5, .Object(.FaceTarget), .Some(.HeadAtk2)), // HeadAtk1
+    state("HEADC", 5, .Object(.FaceTarget), .Some(.HeadAtk3)), // HeadAtk2
+    state("HEADD*", 5, .Object(.HeadAttack), .Some(.HeadRun1)), // HeadAtk3
+    state("HEADE", 3, .None, .Some(.HeadPain2)), // HeadPain
+    state("HEADE", 3, .Object(.Pain), .Some(.HeadPain3)), // HeadPain2
+    state("HEADF", 6, .None, .Some(.HeadRun1)), // HeadPain3
+    state("HEADG", 8, .None, .Some(.HeadDie2)), // HeadDie1
+    state("HEADH", 8, .Object(.Scream), .Some(.HeadDie3)), // HeadDie2
+    state("HEADI", 8, .None, .Some(.HeadDie4)), // HeadDie3
+    state("HEADJ", 8, .None, .Some(.HeadDie5)), // HeadDie4
+    state("HEADK", 8, .Object(.Fall), .Some(.HeadDie6)), // HeadDie5
+    state("HEADL", -1, .None, .None), // HeadDie6
+    state("BOSSA", 10, .Object(.Look), .Some(.BossStnd2)), // BossStnd
+    state("BOSSB", 10, .Object(.Look), .Some(.BossStnd)), // BossStnd2
+    state("BOSSA", 3, .Object(.Chase), .Some(.BossRun2)), // BossRun1
+    state("BOSSA", 3, .Object(.Chase), .Some(.BossRun3)), // BossRun2
+    state("BOSSB", 3, .Object(.Chase), .Some(.BossRun4)), // BossRun3
+    state("BOSSB", 3, .Object(.Chase), .Some(.BossRun5)), // BossRun4
+    state("BOSSC", 3, .Object(.Chase), .Some(.BossRun6)), // BossRun5
+    state("BOSSC", 3, .Object(.Chase), .Some(.BossRun7)), // BossRun6
+    state("BOSSD", 3, .Object(.Chase), .Some(.BossRun8)), // BossRun7
+    state("BOSSD", 3, .Object(.Chase), .Some(.BossRun1)), // BossRun8
+    state("BOSSE", 8, .Object(.FaceTarget), .Some(.BossAtk2)), // BossAtk1
+    state("BOSSF", 8, .Object(.FaceTarget), .Some(.BossAtk3)), // BossAtk2
+    state("BOSSG", 8, .Object(.BruisAttack), .Some(.BossRun1)), // BossAtk3
+    state("BOSSH", 2, .None, .Some(.BossPain2)), // BossPain
+    state("BOSSH", 2, .Object(.Pain), .Some(.BossRun1)), // BossPain2
+    state("BOSSI", 8, .None, .Some(.BossDie2)), // BossDie1
+    state("BOSSJ", 8, .Object(.Scream), .Some(.BossDie3)), // BossDie2
+    state("BOSSK", 8, .None, .Some(.BossDie4)), // BossDie3
+    state("BOSSL", 8, .Object(.Fall), .Some(.BossDie5)), // BossDie4
+    state("BOSSM", 8, .None, .Some(.BossDie6)), // BossDie5
+    state("BOSSN", 8, .None, .Some(.BossDie7)), // BossDie6
+    state("BOSSO", -1, .Object(.BossDeath), .None), // BossDie7
+    state("SKULA*", 10, .Object(.Look), .Some(.SkullStnd2)), // SkullStnd
+    state("SKULB*", 10, .Object(.Look), .Some(.SkullStnd)), // SkullStnd2
+    state("SKULA*", 6, .Object(.Chase), .Some(.SkullRun2)), // SkullRun1
+    state("SKULB*", 6, .Object(.Chase), .Some(.SkullRun1)), // SkullRun2
+    state("SKULC*", 10, .Object(.FaceTarget), .Some(.SkullAtk2)), // SkullAtk1
+    state("SKULD*", 4, .Object(.SkullAttack), .Some(.SkullAtk3)), // SkullAtk2
+    state("SKULC*", 4, .None, .Some(.SkullAtk4)), // SkullAtk3
+    state("SKULD*", 4, .None, .Some(.SkullAtk3)), // SkullAtk4
+    state("SKULE*", 3, .None, .Some(.SkullPain2)), // SkullPain
+    state("SKULE*", 3, .Object(.Pain), .Some(.SkullRun1)), // SkullPain2
+    state("SKULF*", 6, .None, .Some(.SkullDie2)), // SkullDie1
+    state("SKULG*", 6, .Object(.Scream), .Some(.SkullDie3)), // SkullDie2
+    state("SKULH*", 6, .None, .Some(.SkullDie4)), // SkullDie3
+    state("SKULI*", 6, .Object(.Fall), .Some(.SkullDie5)), // SkullDie4
+    state("SKULJ", 6, .None, .Some(.SkullDie6)), // SkullDie5
+    state("SKULK", 6, .None, .None), // SkullDie6
+    state("ARM1A", 6, .None, .Some(.Arm1a)), // Arm1
+    state("ARM1B*", 7, .None, .Some(.Arm1)), // Arm1a
+    state("ARM2A", 6, .None, .Some(.Arm2a)), // Arm2
+    state("ARM2B*", 6, .None, .Some(.Arm2)), // Arm2a
+    state("BAR1A", 6, .None, .Some(.Bar2)), // Bar1
+    state("BAR1B", 6, .None, .Some(.Bar1)), // Bar2
+    state("BEXPA*", 5, .None, .Some(.Bexp2)), // Bexp
+    state("BEXPB*", 5, .Object(.Scream), .Some(.Bexp3)), // Bexp2
+    state("BEXPC*", 5, .None, .Some(.Bexp4)), // Bexp3
+    state("BEXPD*", 10, .Object(.Explode), .Some(.Bexp5)), // Bexp4
+    state("BEXPE*", 10, .None, .None), // Bexp5
+    state("FCANA*", 4, .None, .Some(.Bbar2)), // Bbar1
+    state("FCANB*", 4, .None, .Some(.Bbar3)), // Bbar2
+    state("FCANC*", 4, .None, .Some(.Bbar1)), // Bbar3
+    state("BON1A", 6, .None, .Some(.Bon1a)), // Bon1
+    state("BON1B", 6, .None, .Some(.Bon1b)), // Bon1a
+    state("BON1C", 6, .None, .Some(.Bon1c)), // Bon1b
+    state("BON1D", 6, .None, .Some(.Bon1d)), // Bon1c
+    state("BON1C", 6, .None, .Some(.Bon1e)), // Bon1d
+    state("BON1B", 6, .None, .Some(.Bon1)), // Bon1e
+    state("BON2A", 6, .None, .Some(.Bon2a)), // Bon2
+    state("BON2B", 6, .None, .Some(.Bon2b)), // Bon2a
+    state("BON2C", 6, .None, .Some(.Bon2c)), // Bon2b
+    state("BON2D", 6, .None, .Some(.Bon2d)), // Bon2c
+    state("BON2C", 6, .None, .Some(.Bon2e)), // Bon2d
+    state("BON2B", 6, .None, .Some(.Bon2)), // Bon2e
+    state("BKEYA", 10, .None, .Some(.Bkey2)), // Bkey
+    state("BKEYB*", 10, .None, .Some(.Bkey)), // Bkey2
+    state("RKEYA", 10, .None, .Some(.Rkey2)), // Rkey
+    state("RKEYB*", 10, .None, .Some(.Rkey)), // Rkey2
+    state("YKEYA", 10, .None, .Some(.Ykey2)), // Ykey
+    state("YKEYB*", 10, .None, .Some(.Ykey)), // Ykey2
+    state("BSKUA", 10, .None, .Some(.Bskull2)), // Bskull
+    state("BSKUB*", 10, .None, .Some(.Bskull)), // Bskull2
+    state("RSKUA", 10, .None, .Some(.Rskull2)), // Rskull
+    state("RSKUB*", 10, .None, .Some(.Rskull)), // Rskull2
+    state("YSKUA", 10, .None, .Some(.Yskull2)), // Yskull
+    state("YSKUB*", 10, .None, .Some(.Yskull)), // Yskull2
+    state("STIMA", -1, .None, .None), // Stim
+    state("MEDIA", -1, .None, .None), // Medi
+    state("SOULA*", 6, .None, .Some(.Soul2)), // Soul
+    state("SOULB*", 6, .None, .Some(.Soul3)), // Soul2
+    state("SOULC*", 6, .None, .Some(.Soul4)), // Soul3
+    state("SOULD*", 6, .None, .Some(.Soul5)), // Soul4
+    state("SOULC*", 6, .None, .Some(.Soul6)), // Soul5
+    state("SOULB*", 6, .None, .Some(.Soul)), // Soul6
+    state("PINVA*", 6, .None, .Some(.Pinv2)), // Pinv
+    state("PINVB*", 6, .None, .Some(.Pinv3)), // Pinv2
+    state("PINVC*", 6, .None, .Some(.Pinv4)), // Pinv3
+    state("PINVD*", 6, .None, .Some(.Pinv)), // Pinv4
+    state("PSTRA*", -1, .None, .None), // Pstr
+    state("PINSA*", 6, .None, .Some(.Pins2)), // Pins
+    state("PINSB*", 6, .None, .Some(.Pins3)), // Pins2
+    state("PINSC*", 6, .None, .Some(.Pins4)), // Pins3
+    state("PINSD*", 6, .None, .Some(.Pins)), // Pins4
+    state("SUITA*", -1, .None, .None), // Suit
+    state("PMAPA*", 6, .None, .Some(.Pmap2)), // Pmap
+    state("PMAPB*", 6, .None, .Some(.Pmap3)), // Pmap2
+    state("PMAPC*", 6, .None, .Some(.Pmap4)), // Pmap3
+    state("PMAPD*", 6, .None, .Some(.Pmap5)), // Pmap4
+    state("PMAPC*", 6, .None, .Some(.Pmap6)), // Pmap5
+    state("PMAPB*", 6, .None, .Some(.Pmap)), // Pmap6
+    state("PVISA*", 6, .None, .Some(.Pvis2)), // Pvis
+    state("PVISB", 6, .None, .Some(.Pvis)), // Pvis2
+    state("CLIPA", -1, .None, .None), // Clip
+    state("AMMOA", -1, .None, .None), // Ammo
+    state("ROCKA", -1, .None, .None), // Rock
+    state("BROKA", -1, .None, .None), // Brok
+    state("CELLA", -1, .None, .None), // Cell
+    state("CELPA", -1, .None, .None), // Celp
+    state("SHELA", -1, .None, .None), // Shel
+    state("SBOXA", -1, .None, .None), // Sbox
+    state("BPAKA", -1, .None, .None), // Bpak
+    state("BFUGA", -1, .None, .None), // Bfug
+    state("MGUNA", -1, .None, .None), // Mgun
+    state("CSAWA", -1, .None, .None), // Csaw
+    state("LAUNA", -1, .None, .None), // Laun
+    state("PLASA", -1, .None, .None), // Plas
+    state("SHOTA", -1, .None, .None), // Shot
+    state("COLUA*", -1, .None, .None), // Colu
+    state("SMT2A", -1, .None, .None), // Stalag
+    state("PLAYN", -1, .None, .None), // Deadtorso
+    state("PLAYS", -1, .None, .None), // Deadbottom
+    state("POL2A", -1, .None, .None), // Headsonstick
+    state("POL5A", -1, .None, .None), // Gibs
+    state("POL4A", -1, .None, .None), // Headonastick
+    state("POL1A", -1, .None, .None), // Deadstick
+    state("GOR5A", -1, .None, .None), // Meat5
+    state("SMITA", -1, .None, .None), // Stalagtite
+    state("COL2A", -1, .None, .None), // Shrtgrncol
+    state("COL4A", -1, .None, .None), // Shrtredcol
+    state("CANDA*", -1, .None, .None), // Candlestik
+    state("CBRAA*", -1, .None, .None), // Candelabra
+    state("TRE1A", -1, .None, .None), // Torchtree
+    state("ELECA", -1, .None, .None), // Techpillar
+    state("FSKUA*", 6, .None, .Some(.Floatskull2)), // Floatskull
+    state("FSKUB*", 6, .None, .Some(.Floatskull3)), // Floatskull2
+    state("FSKUC*", 6, .None, .Some(.Floatskull)), // Floatskull3
+    state("SMBTA*", 4, .None, .Some(.Btorchshrt2)), // Btorchshrt
+    state("SMBTB*", 4, .None, .Some(.Btorchshrt3)), // Btorchshrt2
+    state("SMBTC*", 4, .None, .Some(.Btorchshrt4)), // Btorchshrt3
+    state("SMBTD*", 4, .None, .Some(.Btorchshrt)), // Btorchshrt4
+    state("SMGTA*", 4, .None, .Some(.Gtorchshrt2)), // Gtorchshrt
+    state("SMGTB*", 4, .None, .Some(.Gtorchshrt3)), // Gtorchshrt2
+    state("SMGTC*", 4, .None, .Some(.Gtorchshrt4)), // Gtorchshrt3
+    state("SMGTD*", 4, .None, .Some(.Gtorchshrt)), // Gtorchshrt4
+    state("SMRTA*", 4, .None, .Some(.Rtorchshrt2)), // Rtorchshrt
+    state("SMRTB*", 4, .None, .Some(.Rtorchshrt3)), // Rtorchshrt2
+    state("SMRTC*", 4, .None, .Some(.Rtorchshrt4)), // Rtorchshrt3
+    state("SMRTD*", 4, .None, .Some(.Rtorchshrt)), // Rtorchshrt4
+    state("POSSK", 5, .None, .Some(.PossRevive2)), // PossRevive1
+    state("POSSJ", 5, .None, .Some(.PossRevive3)), // PossRevive2
+    state("POSSI", 5, .None, .Some(.PossRevive4)), // PossRevive3
+    state("POSSH", 5, .None, .Some(.PossRun1)), // PossRevive4
+    state("SPOSL", 5, .None, .Some(.SposRevive2)), // SposRevive1
+    state("SPOSK", 5, .None, .Some(.SposRevive3)), // SposRevive2
+    state("SPOSJ", 5, .None, .Some(.SposRevive4)), // SposRevive3
+    state("SPOSI", 5, .None, .Some(.SposRevive5)), // SposRevive4
+    state("SPOSH", 5, .None, .Some(.SposRun1)), // SposRevive5
+    state("TROOM", 8, .None, .Some(.TrooRevive2)), // TrooRevive1
+    state("TROOL", 8, .None, .Some(.TrooRevive3)), // TrooRevive2
+    state("TROOK", 6, .None, .Some(.TrooRevive4)), // TrooRevive3
+    state("TROOJ", 6, .None, .Some(.TrooRevive5)), // TrooRevive4
+    state("TROOI", 6, .None, .Some(.TrooRun1)), // TrooRevive5
+    state("SARGN", 5, .None, .Some(.SargRevive2)), // SargRevive1
+    state("SARGM", 5, .None, .Some(.SargRevive3)), // SargRevive2
+    state("SARGL", 5, .None, .Some(.SargRevive4)), // SargRevive3
+    state("SARGK", 5, .None, .Some(.SargRevive5)), // SargRevive4
+    state("SARGJ", 5, .None, .Some(.SargRevive6)), // SargRevive5
+    state("SARGI", 5, .None, .Some(.SargRun1)), // SargRevive6
+    state("HEADL", 8, .None, .Some(.HeadRevive2)), // HeadRevive1
+    state("HEADK", 8, .None, .Some(.HeadRevive3)), // HeadRevive2
+    state("HEADJ", 8, .None, .Some(.HeadRevive4)), // HeadRevive3
+    state("HEADI", 8, .None, .Some(.HeadRevive5)), // HeadRevive4
+    state("HEADH", 8, .None, .Some(.HeadRevive6)), // HeadRevive5
+    state("HEADG", 8, .None, .Some(.HeadRun1)), // HeadRevive6
+    state("BOSSO", 8, .None, .Some(.BossRevive2)), // BossRevive1
+    state("BOSSN", 8, .None, .Some(.BossRevive3)), // BossRevive2
+    state("BOSSM", 8, .None, .Some(.BossRevive4)), // BossRevive3
+    state("BOSSL", 8, .None, .Some(.BossRevive5)), // BossRevive4
+    state("BOSSK", 8, .None, .Some(.BossRevive6)), // BossRevive5
+    state("BOSSJ", 8, .None, .Some(.BossRevive7)), // BossRevive6
+    state("BOSSI", 8, .None, .Some(.BossRun1)), // BossRevive7
+    state("SPIDA", 10, .Object(.Look), .Some(.MastermindStnd2)), // MastermindStnd1
+    state("SPIDB", 10, .Object(.Look), .Some(.MastermindStnd1)), // MastermindStnd2
+    state("SPIDA", 3, .Object(.MetalChase), .Some(.MastermindRun2)), // MastermindRun1
+    state("SPIDA", 3, .Object(.Chase), .Some(.MastermindRun3)), // MastermindRun2
+    state("SPIDB", 3, .Object(.Chase), .Some(.MastermindRun4)), // MastermindRun3
+    state("SPIDB", 3, .Object(.Chase), .Some(.MastermindRun5)), // MastermindRun4
+    state("SPIDC", 3, .Object(.MetalChase), .Some(.MastermindRun6)), // MastermindRun5
+    state("SPIDC", 3, .Object(.Chase), .Some(.MastermindRun7)), // MastermindRun6
+    state("SPIDD", 3, .Object(.Chase), .Some(.MastermindRun8)), // MastermindRun7
+    state("SPIDD", 3, .Object(.Chase), .Some(.MastermindRun9)), // MastermindRun8
+    state("SPIDE", 3, .Object(.MetalChase), .Some(.MastermindRun10)), // MastermindRun9
+    state("SPIDE", 3, .Object(.Chase), .Some(.MastermindRun11)), // MastermindRun10
+    state("SPIDF", 3, .Object(.Chase), .Some(.MastermindRun12)), // MastermindRun11
+    state("SPIDF", 3, .Object(.Chase), .Some(.MastermindRun1)), // MastermindRun12
+    state("SPIDI", 3, .None, .Some(.MastermindPain2)), // MastermindPain1
+    state("SPIDI", 3, .Object(.Pain), .Some(.MastermindRun1)), // MastermindPain2
+    state("SPIDA*", 20, .Object(.FaceTarget), .Some(.MastermindAtk2)), // MastermindAtk1
+    state("SPIDG*", 4, .Object(.SPosAttack), .Some(.MastermindAtk3)), // MastermindAtk2
+    state("SPIDH*", 4, .Object(.SPosAttack), .Some(.MastermindAtk4)), // MastermindAtk3
+    state("SPIDH*", 1, .Object(.KeepFiring10), .Some(.MastermindAtk2)), // MastermindAtk4
+    state("SPIDJ", 20, .Object(.Scream), .Some(.MastermindDie2)), // MastermindDie1
+    state("SPIDK", 10, .Object(.Fall), .Some(.MastermindDie3)), // MastermindDie2
+    state("SPIDL", 10, .None, .Some(.MastermindDie4)), // MastermindDie3
+    state("SPIDM", 10, .None, .Some(.MastermindDie5)), // MastermindDie4
+    state("SPIDN", 10, .None, .Some(.MastermindDie6)), // MastermindDie5
+    state("SPIDO", 10, .None, .Some(.MastermindDie7)), // MastermindDie6
+    state("SPIDP", 10, .None, .Some(.MastermindDie8)), // MastermindDie7
+    state("SPIDQ", 10, .None, .Some(.MastermindDie9)), // MastermindDie8
+    state("SPIDR", 10, .None, .Some(.MastermindDie10)), // MastermindDie9
+    state("SPIDS", 30, .None, .Some(.MastermindDie11)), // MastermindDie10
+    state("SPIDS", -1, .Object(.BossDeath), .None), // MastermindDie11
+    state("CYBRA", 10, .Object(.Look), .Some(.CyberdemonStnd2)), // CyberdemonStnd1
+    state("CYBRB", 10, .Object(.Look), .Some(.CyberdemonStnd1)), // CyberdemonStnd2
+    state("CYBRA", 3, .Object(.HoofChase), .Some(.CyberdemonRun2)), // CyberdemonRun1
+    state("CYBRA", 3, .Object(.Chase), .Some(.CyberdemonRun3)), // CyberdemonRun2
+    state("CYBRB", 3, .Object(.Chase), .Some(.CyberdemonRun4)), // CyberdemonRun3
+    state("CYBRB", 3, .Object(.Chase), .Some(.CyberdemonRun5)), // CyberdemonRun4
+    state("CYBRC", 3, .Object(.Chase), .Some(.CyberdemonRun6)), // CyberdemonRun5
+    state("CYBRC", 3, .Object(.Chase), .Some(.CyberdemonRun7)), // CyberdemonRun6
+    state("CYBRD", 3, .Object(.MetalChase), .Some(.CyberdemonRun8)), // CyberdemonRun7
+    state("CYBRD", 3, .Object(.Chase), .Some(.CyberdemonRun1)), // CyberdemonRun8
+    state("CYBRG", 10, .Object(.Pain), .Some(.CyberdemonRun1)), // CyberdemonPain
+    state("CYBRE", 6, .Object(.FaceTarget), .Some(.CyberdemonAtk2)), // CyberdemonAtk1
+    state("CYBRF", 12, .Object(.Rocket), .Some(.CyberdemonAtk3)), // CyberdemonAtk2
+    state("CYBRE", 12, .Object(.FaceTarget), .Some(.CyberdemonAtk4)), // CyberdemonAtk3
+    state("CYBRF", 12, .Object(.Rocket), .Some(.CyberdemonAtk5)), // CyberdemonAtk4
+    state("CYBRE", 12, .Object(.FaceTarget), .Some(.CyberdemonAtk6)), // CyberdemonAtk5
+    state("CYBRF", 12, .Object(.Rocket), .Some(.CyberdemonRun1)), // CyberdemonAtk6
+    state("CYBRH", 10, .None, .Some(.CyberdemonDie2)), // CyberdemonDie1
+    state("CYBRI", 10, .Object(.Scream), .Some(.CyberdemonDie3)), // CyberdemonDie2
+    state("CYBRJ", 10, .None, .Some(.CyberdemonDie4)), // CyberdemonDie3
+    state("CYBRK", 10, .None, .Some(.CyberdemonDie5)), // CyberdemonDie4
+    state("CYBRL", 10, .None, .Some(.CyberdemonDie6)), // CyberdemonDie5
+    state("CYBRM", 10, .Object(.Fall), .Some(.CyberdemonDie7)), // CyberdemonDie6
+    state("CYBRN", 10, .None, .Some(.CyberdemonDie8)), // CyberdemonDie7
+    state("CYBRO", 10, .None, .Some(.CyberdemonDie9)), // CyberdemonDie8
+    state("CYBRP", 30, .None, .Some(.CyberdemonDie10)), // CyberdemonDie9
+    state("CYBRP", -1, .Object(.BossDeath), .None), // CyberdemonDie10
+    state("POL6A", 6, .None, .Some(.WrithingOnPole2)), // WrithingOnPole1
+    state("POL6B", 8, .None, .Some(.WrithingOnPole1)), // WrithingOnPole2
+    state("POL3A*", 6, .None, .Some(.CandlesAndSkulls2)), // CandlesAndSkulls1
+    state("POL3B*", 6, .None, .Some(.CandlesAndSkulls1)), // CandlesAndSkulls2
+    state("COL1A", -1, .None, .None), // HighGreenPillar
+    state("COL3A", -1, .None, .None), // HighRedPillar
+    state("COL5A", 14, .None, .Some(.BeatingHeart2)), // BeatingHeart1
+    state("COL5B", 14, .None, .Some(.BeatingHeart1)), // BeatingHeart2
+    state("COL6A", -1, .None, .None), // SkullPillar
+    state("CEYEA*", 6, .None, .Some(.WatchingEye2)), // WatchingEye1
+    state("CEYEB*", 6, .None, .Some(.WatchingEye3)), // WatchingEye2
+    state("CEYEC*", 6, .None, .Some(.WatchingEye4)), // WatchingEye3
+    state("CEYEB*", 6, .None, .Some(.WatchingEye1)), // WatchingEye4
+    state("TBLUA*", 4, .None, .Some(.HighBlueTorch2)), // HighBlueTorch1
+    state("TBLUB*", 4, .None, .Some(.HighBlueTorch3)), // HighBlueTorch2
+    state("TBLUC*", 4, .None, .Some(.HighBlueTorch4)), // HighBlueTorch3
+    state("TBLUD*", 4, .None, .Some(.HighBlueTorch1)), // HighBlueTorch4
+    state("TGRNA*", 4, .None, .Some(.HighGreenTorch2)), // HighGreenTorch1
+    state("TGRNB*", 4, .None, .Some(.HighGreenTorch3)), // HighGreenTorch2
+    state("TGRNC*", 4, .None, .Some(.HighGreenTorch4)), // HighGreenTorch3
+    state("TGRND*", 4, .None, .Some(.HighGreenTorch1)), // HighGreenTorch4
+    state("TREDA*", 4, .None, .Some(.HighRedTorch2)), // HighRedTorch1
+    state("TREDB*", 4, .None, .Some(.HighRedTorch3)), // HighRedTorch2
+    state("TREDC*", 4, .None, .Some(.HighRedTorch4)), // HighRedTorch3
+    state("TREDD*", 4, .None, .Some(.HighRedTorch1)), // HighRedTorch4
+    state("GOR1A", 10, .None, .Some(.SwayingBody2)), // SwayingBody1
+    state("GOR1B", 15, .None, .Some(.SwayingBody3)), // SwayingBody2
+    state("GOR1C", 8, .None, .Some(.SwayingBody4)), // SwayingBody3
+    state("GOR1B", 6, .None, .Some(.SwayingBody1)), // SwayingBody4
+    state("GOR2A", -1, .None, .None), // HangingArmsWide
+    state("GOR3A", -1, .None, .None), // HangingOnOneLeg
+    state("GOR4A", -1, .None, .None), // HangingLegs
+    state("TRE2A", -1, .None, .None), // BroadTree
+    state("VILEA", 10, .Object(.Look), .Some(.ArchvileStnd2)), // ArchvileStnd1
+    state("VILEB", 10, .Object(.Look), .Some(.ArchvileStnd1)), // ArchvileStnd2
+    state("VILEA", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun2)), // ArchvileRun1
+    state("VILEA", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun3)), // ArchvileRun2
+    state("VILEB", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun4)), // ArchvileRun3
+    state("VILEB", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun5)), // ArchvileRun4
+    state("VILEC", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun6)), // ArchvileRun5
+    state("VILEC", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun7)), // ArchvileRun6
+    state("VILED", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun8)), // ArchvileRun7
+    state("VILED", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun9)), // ArchvileRun8
+    state("VILEE", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun10)), // ArchvileRun9
+    state("VILEE", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun11)), // ArchvileRun10
+    state("VILEF", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun12)), // ArchvileRun11
+    state("VILEF", 2, .Object(.RaiseOrChase), .Some(.ArchvileRun1)), // ArchvileRun12
+    state("VILEQ", 5, .None, .Some(.ArchvilePain2)), // ArchvilePain1
+    state("VILEQ", 5, .Object(.Pain), .Some(.ArchvileRun1)), // ArchvilePain2
+    state("VILEG*", 0, .Object(.Chant), .Some(.ArchvileAtk2)), // ArchvileAtk1
+    state("VILEG*", 10, .Object(.FaceTarget), .Some(.ArchvileAtk3)), // ArchvileAtk2
+    state("VILEH*", 8, .Object(.Flame), .Some(.ArchvileAtk4)), // ArchvileAtk3
+    state("VILEI*", 8, .Object(.FaceTarget), .Some(.ArchvileAtk5)), // ArchvileAtk4
+    state("VILEJ*", 8, .Object(.FaceTarget), .Some(.ArchvileAtk6)), // ArchvileAtk5
+    state("VILEK*", 8, .Object(.FaceTarget), .Some(.ArchvileAtk7)), // ArchvileAtk6
+    state("VILEL*", 8, .Object(.FaceTarget), .Some(.ArchvileAtk8)), // ArchvileAtk7
+    state("VILEM*", 8, .Object(.FaceTarget), .Some(.ArchvileAtk9)), // ArchvileAtk8
+    state("VILEN*", 8, .Object(.FaceTarget), .Some(.ArchvileAtk10)), // ArchvileAtk9
+    state("VILEO*", 8, .Object(.FlameBlast), .Some(.ArchvileAtk11)), // ArchvileAtk10
+    state("VILEP*", 20, .None, .Some(.ArchvileRun1)), // ArchvileAtk11
+    state("VILEQ", 7, .None, .Some(.ArchvileDie2)), // ArchvileDie1
+    state("VILER", 7, .Object(.Scream), .Some(.ArchvileDie3)), // ArchvileDie2
+    state("VILES", 7, .Object(.Fall), .Some(.ArchvileDie4)), // ArchvileDie3
+    state("VILET", 7, .None, .Some(.ArchvileDie5)), // ArchvileDie4
+    state("VILEU", 7, .None, .Some(.ArchvileDie6)), // ArchvileDie5
+    state("VILEV", 7, .None, .Some(.ArchvileDie7)), // ArchvileDie6
+    state("VILEW", 7, .None, .Some(.ArchvileDie8)), // ArchvileDie7
+    state("VILEX", 5, .None, .Some(.ArchvileDie9)), // ArchvileDie8
+    state("VILEY", 5, .None, .Some(.ArchvileDie10)), // ArchvileDie9
+    state("VILEZ", -1, .None, .None), // ArchvileDie10
+    state("VILE[*", 10, .None, .Some(.ArchvileRevive2)), // ArchvileRevive1
+    state("VILE\\*", 10, .None, .Some(.ArchvileRevive3)), // ArchvileRevive2
+    state("VILE]*", 10, .None, .Some(.ArchvileRun1)), // ArchvileRevive3
+    state("CPOSA", 10, .Object(.Look), .Some(.ChaingunnerStnd2)), // ChaingunnerStnd1
+    state("CPOSB", 10, .Object(.Look), .Some(.ChaingunnerStnd1)), // ChaingunnerStnd2
+    state("CPOSA", 3, .Object(.Chase), .Some(.ChaingunnerRun2)), // ChaingunnerRun1
+    state("CPOSA", 3, .Object(.Chase), .Some(.ChaingunnerRun3)), // ChaingunnerRun2
+    state("CPOSB", 3, .Object(.Chase), .Some(.ChaingunnerRun4)), // ChaingunnerRun3
+    state("CPOSB", 3, .Object(.Chase), .Some(.ChaingunnerRun5)), // ChaingunnerRun4
+    state("CPOSC", 3, .Object(.Chase), .Some(.ChaingunnerRun6)), // ChaingunnerRun5
+    state("CPOSC", 3, .Object(.Chase), .Some(.ChaingunnerRun7)), // ChaingunnerRun6
+    state("CPOSD", 3, .Object(.Chase), .Some(.ChaingunnerRun8)), // ChaingunnerRun7
+    state("CPOSD", 3, .Object(.Chase), .Some(.ChaingunnerRun1)), // ChaingunnerRun8
+    state("CPOSG", 3, .None, .Some(.ChaingunnerPain2)), // ChaingunnerPain1
+    state("CPOSG", 3, .Object(.Pain), .Some(.ChaingunnerRun1)), // ChaingunnerPain2
+    state("CPOSE", 10, .Object(.FaceTarget), .Some(.ChaingunnerAtk2)), // ChaingunnerAtk1
+    state("CPOSF*", 4, .Object(.ChaingunShot), .Some(.ChaingunnerAtk3)), // ChaingunnerAtk2
+    state("CPOSE*", 4, .Object(.ChaingunShot), .Some(.ChaingunnerAtk4)), // ChaingunnerAtk3
+    state("CPOSF", 1, .Object(.KeepFiring40), .Some(.ChaingunnerAtk2)), // ChaingunnerAtk4
+    state("CPOSH", 5, .None, .Some(.ChaingunnerDie2)), // ChaingunnerDie1
+    state("CPOSI", 5, .Object(.Scream), .Some(.ChaingunnerDie3)), // ChaingunnerDie2
+    state("CPOSJ", 5, .Object(.Fall), .Some(.ChaingunnerDie4)), // ChaingunnerDie3
+    state("CPOSK", 5, .None, .Some(.ChaingunnerDie5)), // ChaingunnerDie4
+    state("CPOSL", 5, .None, .Some(.ChaingunnerDie6)), // ChaingunnerDie5
+    state("CPOSM", 5, .None, .Some(.ChaingunnerDie7)), // ChaingunnerDie6
+    state("CPOSN", -1, .None, .None), // ChaingunnerDie7
+    state("CPOSO", 5, .None, .Some(.ChaingunnerXdie2)), // ChaingunnerXdie1
+    state("CPOSP", 5, .Object(.XScream), .Some(.ChaingunnerXdie3)), // ChaingunnerXdie2
+    state("CPOSQ", 5, .Object(.Fall), .Some(.ChaingunnerXdie4)), // ChaingunnerXdie3
+    state("CPOSR", 5, .None, .Some(.ChaingunnerXdie5)), // ChaingunnerXdie4
+    state("CPOSS", 5, .None, .Some(.ChaingunnerXdie6)), // ChaingunnerXdie5
+    state("CPOST", -1, .None, .None), // ChaingunnerXdie6
+    state("CPOSN", 5, .None, .Some(.ChaingunnerRaise2)), // ChaingunnerRaise1
+    state("CPOSM", 5, .None, .Some(.ChaingunnerRaise3)), // ChaingunnerRaise2
+    state("CPOSL", 5, .None, .Some(.ChaingunnerRaise4)), // ChaingunnerRaise3
+    state("CPOSK", 5, .None, .Some(.ChaingunnerRaise5)), // ChaingunnerRaise4
+    state("CPOSJ", 5, .None, .Some(.ChaingunnerRaise6)), // ChaingunnerRaise5
+    state("CPOSI", 5, .None, .Some(.ChaingunnerRaise7)), // ChaingunnerRaise6
+    state("CPOSH", 5, .None, .Some(.ChaingunnerRun1)), // ChaingunnerRaise7
+    state("SKELA", 10, .Object(.Look), .Some(.RevenantStnd2)), // RevenantStnd1
+    state("SKELB", 10, .Object(.Look), .Some(.RevenantStnd1)), // RevenantStnd2
+    state("SKELA", 2, .Object(.Chase), .Some(.RevenantRun2)), // RevenantRun1
+    state("SKELA", 2, .Object(.Chase), .Some(.RevenantRun3)), // RevenantRun2
+    state("SKELB", 2, .Object(.Chase), .Some(.RevenantRun4)), // RevenantRun3
+    state("SKELB", 2, .Object(.Chase), .Some(.RevenantRun5)), // RevenantRun4
+    state("SKELC", 2, .Object(.Chase), .Some(.RevenantRun6)), // RevenantRun5
+    state("SKELC", 2, .Object(.Chase), .Some(.RevenantRun7)), // RevenantRun6
+    state("SKELD", 2, .Object(.Chase), .Some(.RevenantRun8)), // RevenantRun7
+    state("SKELD", 2, .Object(.Chase), .Some(.RevenantRun9)), // RevenantRun8
+    state("SKELE", 2, .Object(.Chase), .Some(.RevenantRun10)), // RevenantRun9
+    state("SKELE", 2, .Object(.Chase), .Some(.RevenantRun11)), // RevenantRun10
+    state("SKELF", 2, .Object(.Chase), .Some(.RevenantRun12)), // RevenantRun11
+    state("SKELF", 2, .Object(.Chase), .Some(.RevenantRun1)), // RevenantRun12
+    state("SKELL", 5, .None, .Some(.RevenantPain2)), // RevenantPain1
+    state("SKELL", 5, .Object(.Pain), .Some(.RevenantRun1)), // RevenantPain2
+    state("SKELG", 0, .Object(.FaceTarget), .Some(.RevenantHit2)), // RevenantHit1
+    state("SKELG", 6, .Object(.Swing), .Some(.RevenantHit3)), // RevenantHit2
+    state("SKELH", 6, .Object(.FaceTarget), .Some(.RevenantHit4)), // RevenantHit3
+    state("SKELI", 6, .Object(.Punch), .Some(.RevenantRun1)), // RevenantHit4
+    state("SKELJ*", 0, .Object(.FaceTarget), .Some(.RevenantAtk2)), // RevenantAtk1
+    state("SKELJ*", 10, .Object(.FaceTarget), .Some(.RevenantAtk3)), // RevenantAtk2
+    state("SKELK", 10, .Object(.HomingMissile), .Some(.RevenantAtk4)), // RevenantAtk3
+    state("SKELK", 10, .Object(.FaceTarget), .Some(.RevenantRun1)), // RevenantAtk4
+    state("SKELL", 7, .None, .Some(.RevenantDie2)), // RevenantDie1
+    state("SKELM", 7, .None, .Some(.RevenantDie3)), // RevenantDie2
+    state("SKELN", 7, .Object(.Scream), .Some(.RevenantDie4)), // RevenantDie3
+    state("SKELO", 7, .Object(.Fall), .Some(.RevenantDie5)), // RevenantDie4
+    state("SKELP", 7, .None, .Some(.RevenantDie6)), // RevenantDie5
+    state("SKELQ", -1, .None, .None), // RevenantDie6
+    state("SKELQ", 5, .None, .Some(.RevenantRaise2)), // RevenantRaise1
+    state("SKELP", 5, .None, .Some(.RevenantRaise3)), // RevenantRaise2
+    state("SKELO", 5, .None, .Some(.RevenantRaise4)), // RevenantRaise3
+    state("SKELN", 5, .None, .Some(.RevenantRaise5)), // RevenantRaise4
+    state("SKELM", 5, .None, .Some(.RevenantRaise6)), // RevenantRaise5
+    state("SKELL", 5, .None, .Some(.RevenantRun1)), // RevenantRaise6
+    state("FATTA", 15, .Object(.Look), .Some(.MancubusStnd2)), // MancubusStnd1
+    state("FATTB", 15, .Object(.Look), .Some(.MancubusStnd1)), // MancubusStnd2
+    state("FATTA", 4, .Object(.Chase), .Some(.MancubusRun2)), // MancubusRun1
+    state("FATTA", 4, .Object(.Chase), .Some(.MancubusRun3)), // MancubusRun2
+    state("FATTB", 4, .Object(.Chase), .Some(.MancubusRun4)), // MancubusRun3
+    state("FATTB", 4, .Object(.Chase), .Some(.MancubusRun5)), // MancubusRun4
+    state("FATTC", 4, .Object(.Chase), .Some(.MancubusRun6)), // MancubusRun5
+    state("FATTC", 4, .Object(.Chase), .Some(.MancubusRun7)), // MancubusRun6
+    state("FATTD", 4, .Object(.Chase), .Some(.MancubusRun8)), // MancubusRun7
+    state("FATTD", 4, .Object(.Chase), .Some(.MancubusRun9)), // MancubusRun8
+    state("FATTE", 4, .Object(.Chase), .Some(.MancubusRun10)), // MancubusRun9
+    state("FATTE", 4, .Object(.Chase), .Some(.MancubusRun11)), // MancubusRun10
+    state("FATTF", 4, .Object(.Chase), .Some(.MancubusRun12)), // MancubusRun11
+    state("FATTF", 4, .Object(.Chase), .Some(.MancubusRun1)), // MancubusRun12
+    state("FATTJ", 3, .None, .Some(.MancubusPain2)), // MancubusPain1
+    state("FATTJ", 3, .Object(.Pain), .Some(.MancubusRun1)), // MancubusPain2
+    state("FATTG", 20, .Object(.Growl), .Some(.MancubusAtk2)), // MancubusAtk1
+    state("FATTH*", 10, .Object(.PairLeft), .Some(.MancubusAtk3)), // MancubusAtk2
+    state("FATTI", 5, .Object(.FaceTarget), .Some(.MancubusAtk4)), // MancubusAtk3
+    state("FATTG", 5, .Object(.FaceTarget), .Some(.MancubusAtk5)), // MancubusAtk4
+    state("FATTH*", 10, .Object(.PairRight), .Some(.MancubusAtk6)), // MancubusAtk5
+    state("FATTI", 5, .Object(.FaceTarget), .Some(.MancubusAtk7)), // MancubusAtk6
+    state("FATTG", 5, .Object(.FaceTarget), .Some(.MancubusAtk8)), // MancubusAtk7
+    state("FATTH*", 10, .Object(.PairMiddle), .Some(.MancubusAtk9)), // MancubusAtk8
+    state("FATTI", 5, .Object(.FaceTarget), .Some(.MancubusAtk10)), // MancubusAtk9
+    state("FATTG", 5, .Object(.FaceTarget), .Some(.MancubusRun1)), // MancubusAtk10
+    state("FATTK", 6, .None, .Some(.MancubusDie2)), // MancubusDie1
+    state("FATTL", 6, .Object(.Scream), .Some(.MancubusDie3)), // MancubusDie2
+    state("FATTM", 6, .Object(.Fall), .Some(.MancubusDie4)), // MancubusDie3
+    state("FATTN", 6, .None, .Some(.MancubusDie5)), // MancubusDie4
+    state("FATTO", 6, .None, .Some(.MancubusDie6)), // MancubusDie5
+    state("FATTP", 6, .None, .Some(.MancubusDie7)), // MancubusDie6
+    state("FATTQ", 6, .None, .Some(.MancubusDie8)), // MancubusDie7
+    state("FATTR", 6, .None, .Some(.MancubusDie9)), // MancubusDie8
+    state("FATTS", 6, .None, .Some(.MancubusDie10)), // MancubusDie9
+    state("FATTT", -1, .Object(.BossDeath), .None), // MancubusDie10
+    state("FATTR", 5, .None, .Some(.MancubusRaise2)), // MancubusRaise1
+    state("FATTQ", 5, .None, .Some(.MancubusRaise3)), // MancubusRaise2
+    state("FATTP", 5, .None, .Some(.MancubusRaise4)), // MancubusRaise3
+    state("FATTO", 5, .None, .Some(.MancubusRaise5)), // MancubusRaise4
+    state("FATTN", 5, .None, .Some(.MancubusRaise6)), // MancubusRaise5
+    state("FATTM", 5, .None, .Some(.MancubusRaise7)), // MancubusRaise6
+    state("FATTL", 5, .None, .Some(.MancubusRaise8)), // MancubusRaise7
+    state("FATTK", 5, .None, .Some(.MancubusRun1)), // MancubusRaise8
+    state("BSPIA", 10, .Object(.Look), .Some(.ArachnotronStnd2)), // ArachnotronStnd1
+    state("BSPIB", 10, .Object(.Look), .Some(.ArachnotronStnd1)), // ArachnotronStnd2
+    state("BSPIA", 20, .None, .Some(.ArachnotronRun2)), // ArachnotronRun1
+    state("BSPIA", 3, .Object(.LegsChase), .Some(.ArachnotronRun3)), // ArachnotronRun2
+    state("BSPIA", 3, .Object(.Chase), .Some(.ArachnotronRun4)), // ArachnotronRun3
+    state("BSPIB", 3, .Object(.Chase), .Some(.ArachnotronRun5)), // ArachnotronRun4
+    state("BSPIB", 3, .Object(.Chase), .Some(.ArachnotronRun6)), // ArachnotronRun5
+    state("BSPIC", 3, .Object(.Chase), .Some(.ArachnotronRun7)), // ArachnotronRun6
+    state("BSPIC", 3, .Object(.Chase), .Some(.ArachnotronRun8)), // ArachnotronRun7
+    state("BSPID", 3, .Object(.LegsChase), .Some(.ArachnotronRun9)), // ArachnotronRun8
+    state("BSPID", 3, .Object(.Chase), .Some(.ArachnotronRun10)), // ArachnotronRun9
+    state("BSPIE", 3, .Object(.Chase), .Some(.ArachnotronRun11)), // ArachnotronRun10
+    state("BSPIE", 3, .Object(.Chase), .Some(.ArachnotronRun12)), // ArachnotronRun11
+    state("BSPIF", 3, .Object(.Chase), .Some(.ArachnotronRun13)), // ArachnotronRun12
+    state("BSPIF", 3, .Object(.Chase), .Some(.ArachnotronRun2)), // ArachnotronRun13
+    state("BSPII", 3, .None, .Some(.ArachnotronPain2)), // ArachnotronPain1
+    state("BSPII", 3, .Object(.Pain), .Some(.ArachnotronRun2)), // ArachnotronPain2
+    state("BSPIA*", 20, .Object(.FaceTarget), .Some(.ArachnotronAtk2)), // ArachnotronAtk1
+    state("BSPIG*", 4, .Object(.Plasma), .Some(.ArachnotronAtk3)), // ArachnotronAtk2
+    state("BSPIH*", 4, .None, .Some(.ArachnotronAtk4)), // ArachnotronAtk3
+    state("BSPIH*", 1, .Object(.KeepFiring10), .Some(.ArachnotronAtk2)), // ArachnotronAtk4
+    state("BSPIJ", 20, .Object(.Scream), .Some(.ArachnotronDie2)), // ArachnotronDie1
+    state("BSPIK", 7, .Object(.Fall), .Some(.ArachnotronDie3)), // ArachnotronDie2
+    state("BSPIL", 7, .None, .Some(.ArachnotronDie4)), // ArachnotronDie3
+    state("BSPIM", 7, .None, .Some(.ArachnotronDie5)), // ArachnotronDie4
+    state("BSPIN", 7, .None, .Some(.ArachnotronDie6)), // ArachnotronDie5
+    state("BSPIO", 7, .None, .Some(.ArachnotronDie7)), // ArachnotronDie6
+    state("BSPIP", -1, .Object(.BossDeath), .None), // ArachnotronDie7
+    state("BSPIP", 5, .None, .Some(.ArachnotronRaise2)), // ArachnotronRaise1
+    state("BSPIO", 5, .None, .Some(.ArachnotronRaise3)), // ArachnotronRaise2
+    state("BSPIN", 5, .None, .Some(.ArachnotronRaise4)), // ArachnotronRaise3
+    state("BSPIM", 5, .None, .Some(.ArachnotronRaise5)), // ArachnotronRaise4
+    state("BSPIL", 5, .None, .Some(.ArachnotronRaise6)), // ArachnotronRaise5
+    state("BSPIK", 5, .None, .Some(.ArachnotronRaise7)), // ArachnotronRaise6
+    state("BSPIJ", 5, .None, .Some(.ArachnotronRun2)), // ArachnotronRaise7
+    state("BOS2A", 10, .Object(.Look), .Some(.HellKnightStnd2)), // HellKnightStnd1
+    state("BOS2B", 10, .Object(.Look), .Some(.HellKnightStnd1)), // HellKnightStnd2
+    state("BOS2A", 3, .Object(.Chase), .Some(.HellKnightRun2)), // HellKnightRun1
+    state("BOS2A", 3, .Object(.Chase), .Some(.HellKnightRun3)), // HellKnightRun2
+    state("BOS2B", 3, .Object(.Chase), .Some(.HellKnightRun4)), // HellKnightRun3
+    state("BOS2B", 3, .Object(.Chase), .Some(.HellKnightRun5)), // HellKnightRun4
+    state("BOS2C", 3, .Object(.Chase), .Some(.HellKnightRun6)), // HellKnightRun5
+    state("BOS2C", 3, .Object(.Chase), .Some(.HellKnightRun7)), // HellKnightRun6
+    state("BOS2D", 3, .Object(.Chase), .Some(.HellKnightRun8)), // HellKnightRun7
+    state("BOS2D", 3, .Object(.Chase), .Some(.HellKnightRun1)), // HellKnightRun8
+    state("BOS2H", 2, .None, .Some(.HellKnightPain2)), // HellKnightPain1
+    state("BOS2H", 2, .Object(.Pain), .Some(.HellKnightRun1)), // HellKnightPain2
+    state("BOS2E", 8, .Object(.FaceTarget), .Some(.HellKnightHit2)), // HellKnightHit1
+    state("BOS2F", 8, .Object(.FaceTarget), .Some(.HellKnightHit3)), // HellKnightHit2
+    state("BOS2G", 8, .Object(.BruisAttack), .Some(.HellKnightRun1)), // HellKnightHit3
+    state("BOS2I", 8, .None, .Some(.HellKnightDie2)), // HellKnightDie1
+    state("BOS2J", 8, .Object(.Scream), .Some(.HellKnightDie3)), // HellKnightDie2
+    state("BOS2K", 8, .None, .Some(.HellKnightDie4)), // HellKnightDie3
+    state("BOS2L", 8, .Object(.Fall), .Some(.HellKnightDie5)), // HellKnightDie4
+    state("BOS2M", 8, .None, .Some(.HellKnightDie6)), // HellKnightDie5
+    state("BOS2N", 8, .None, .Some(.HellKnightDie7)), // HellKnightDie6
+    state("BOS2O", -1, .None, .None), // HellKnightDie7
+    state("BOS2O", 8, .None, .Some(.HellKnightRaise2)), // HellKnightRaise1
+    state("BOS2N", 8, .None, .Some(.HellKnightRaise3)), // HellKnightRaise2
+    state("BOS2M", 8, .None, .Some(.HellKnightRaise4)), // HellKnightRaise3
+    state("BOS2L", 8, .None, .Some(.HellKnightRaise5)), // HellKnightRaise4
+    state("BOS2K", 8, .None, .Some(.HellKnightRaise6)), // HellKnightRaise5
+    state("BOS2J", 8, .None, .Some(.HellKnightRaise7)), // HellKnightRaise6
+    state("BOS2I", 8, .None, .Some(.HellKnightRun1)), // HellKnightRaise7
+    state("PAINA", 10, .Object(.Look), .Some(.PainElementalStnd)), // PainElementalStnd
+    state("PAINA", 3, .Object(.Chase), .Some(.PainElementalRun2)), // PainElementalRun1
+    state("PAINA", 3, .Object(.Chase), .Some(.PainElementalRun3)), // PainElementalRun2
+    state("PAINB", 3, .Object(.Chase), .Some(.PainElementalRun4)), // PainElementalRun3
+    state("PAINB", 3, .Object(.Chase), .Some(.PainElementalRun5)), // PainElementalRun4
+    state("PAINC", 3, .Object(.Chase), .Some(.PainElementalRun6)), // PainElementalRun5
+    state("PAINC", 3, .Object(.Chase), .Some(.PainElementalRun1)), // PainElementalRun6
+    state("PAING", 6, .None, .Some(.PainElementalPain2)), // PainElementalPain1
+    state("PAING", 6, .Object(.Pain), .Some(.PainElementalRun1)), // PainElementalPain2
+    state("PAIND", 5, .Object(.FaceTarget), .Some(.PainElementalAtk2)), // PainElementalAtk1
+    state("PAINE", 5, .Object(.FaceTarget), .Some(.PainElementalAtk3)), // PainElementalAtk2
+    state("PAINF*", 5, .Object(.FaceTarget), .Some(.PainElementalAtk4)), // PainElementalAtk3
+    state("PAINF*", 0, .Object(.SpitSkull), .Some(.PainElementalRun1)), // PainElementalAtk4
+    state("PAINH*", 8, .None, .Some(.PainElementalDie2)), // PainElementalDie1
+    state("PAINI*", 8, .Object(.Scream), .Some(.PainElementalDie3)), // PainElementalDie2
+    state("PAINJ*", 8, .None, .Some(.PainElementalDie4)), // PainElementalDie3
+    state("PAINK*", 8, .None, .Some(.PainElementalDie5)), // PainElementalDie4
+    state("PAINL*", 8, .Object(.Burst), .Some(.PainElementalDie6)), // PainElementalDie5
+    state("PAINM*", 8, .None, .None), // PainElementalDie6
+    state("PAINM", 8, .None, .Some(.PainElementalRaise2)), // PainElementalRaise1
+    state("PAINL", 8, .None, .Some(.PainElementalRaise3)), // PainElementalRaise2
+    state("PAINK", 8, .None, .Some(.PainElementalRaise4)), // PainElementalRaise3
+    state("PAINJ", 8, .None, .Some(.PainElementalRaise5)), // PainElementalRaise4
+    state("PAINI", 8, .None, .Some(.PainElementalRaise6)), // PainElementalRaise5
+    state("PAINH", 8, .None, .Some(.PainElementalRun1)), // PainElementalRaise6
+    state("KEENA", -1, .None, .None), // CommanderKeenStnd
+    state("KEENM", 4, .None, .Some(.CommanderKeenPain2)), // CommanderKeenPain1
+    state("KEENM", 8, .Object(.Pain), .Some(.CommanderKeenStnd)), // CommanderKeenPain2
+    state("KEENA", 6, .None, .Some(.CommanderKeenDie2)), // CommanderKeenDie1
+    state("KEENB", 6, .None, .Some(.CommanderKeenDie3)), // CommanderKeenDie2
+    state("KEENC", 6, .Object(.Scream), .Some(.CommanderKeenDie4)), // CommanderKeenDie3
+    state("KEEND", 6, .None, .Some(.CommanderKeenDie5)), // CommanderKeenDie4
+    state("KEENE", 6, .None, .Some(.CommanderKeenDie6)), // CommanderKeenDie5
+    state("KEENF", 6, .None, .Some(.CommanderKeenDie7)), // CommanderKeenDie6
+    state("KEENG", 6, .None, .Some(.CommanderKeenDie8)), // CommanderKeenDie7
+    state("KEENH", 6, .None, .Some(.CommanderKeenDie9)), // CommanderKeenDie8
+    state("KEENI", 6, .None, .Some(.CommanderKeenDie10)), // CommanderKeenDie9
+    state("KEENJ", 6, .None, .Some(.CommanderKeenDie11)), // CommanderKeenDie10
+    state("KEENK", 6, .Object(.KeenDies), .Some(.CommanderKeenDie12)), // CommanderKeenDie11
+    state("KEENL", -1, .None, .None), // CommanderKeenDie12
+    state("HDB1A", -1, .None, .None), // HangingOpenBelly
+    state("HDB2A", -1, .None, .None), // HangingEmptyHead
+    state("HDB3A", -1, .None, .None), // HangingTorsoFaceDown
+    state("HDB4A", -1, .None, .None), // HangingTorsoSplitHead
+    state("HDB5A", -1, .None, .None), // HangingTorsoFaceUp
+    state("HDB6A", -1, .None, .None), // HangingTorsoEmptyHead
+    state("POB1A", -1, .None, .None), // BloodPuddle
+    state("POB2A", -1, .None, .None), // BloodPuddleSmall
+    state("BRS1A", -1, .None, .None), // SpilledBrain
+    state("SGN2A", -1, .None, .None), // Supershotgun
+    state("MEGAA*", 6, .None, .Some(.Megasphere2)), // Megasphere1
+    state("MEGAB*", 6, .None, .Some(.Megasphere3)), // Megasphere2
+    state("MEGAC*", 6, .None, .Some(.Megasphere4)), // Megasphere3
+    state("MEGAD*", 6, .None, .Some(.Megasphere1)), // Megasphere4
+    state("SSWVA", 10, .Object(.Look), .Some(.SsGuardStnd2)), // SsGuardStnd1
+    state("SSWVB", 10, .Object(.Look), .Some(.SsGuardStnd1)), // SsGuardStnd2
+    state("SSWVA", 3, .Object(.Chase), .Some(.SsGuardRun2)), // SsGuardRun1
+    state("SSWVA", 3, .Object(.Chase), .Some(.SsGuardRun3)), // SsGuardRun2
+    state("SSWVB", 3, .Object(.Chase), .Some(.SsGuardRun4)), // SsGuardRun3
+    state("SSWVB", 3, .Object(.Chase), .Some(.SsGuardRun5)), // SsGuardRun4
+    state("SSWVC", 3, .Object(.Chase), .Some(.SsGuardRun6)), // SsGuardRun5
+    state("SSWVC", 3, .Object(.Chase), .Some(.SsGuardRun7)), // SsGuardRun6
+    state("SSWVD", 3, .Object(.Chase), .Some(.SsGuardRun8)), // SsGuardRun7
+    state("SSWVD", 3, .Object(.Chase), .Some(.SsGuardRun1)), // SsGuardRun8
+    state("SSWVH", 3, .None, .Some(.SsGuardPain2)), // SsGuardPain1
+    state("SSWVH", 3, .Object(.Pain), .Some(.SsGuardRun1)), // SsGuardPain2
+    state("SSWVE", 10, .Object(.FaceTarget), .Some(.SsGuardAtk2)), // SsGuardAtk1
+    state("SSWVF", 10, .Object(.FaceTarget), .Some(.SsGuardAtk3)), // SsGuardAtk2
+    state("SSWVG*", 4, .Object(.ChaingunShot), .Some(.SsGuardAtk4)), // SsGuardAtk3
+    state("SSWVF", 6, .Object(.FaceTarget), .Some(.SsGuardAtk5)), // SsGuardAtk4
+    state("SSWVG*", 4, .Object(.ChaingunShot), .Some(.SsGuardAtk6)), // SsGuardAtk5
+    state("SSWVF", 1, .Object(.KeepFiring40), .Some(.SsGuardAtk2)), // SsGuardAtk6
+    state("SSWVI", 5, .None, .Some(.SsGuardDie2)), // SsGuardDie1
+    state("SSWVJ", 5, .Object(.Scream), .Some(.SsGuardDie3)), // SsGuardDie2
+    state("SSWVK", 5, .Object(.Fall), .Some(.SsGuardDie4)), // SsGuardDie3
+    state("SSWVL", 5, .None, .Some(.SsGuardDie5)), // SsGuardDie4
+    state("SSWVM", -1, .None, .None), // SsGuardDie5
+    state("SSWVN", 5, .None, .Some(.SsGuardXdie2)), // SsGuardXdie1
+    state("SSWVO", 5, .Object(.XScream), .Some(.SsGuardXdie3)), // SsGuardXdie2
+    state("SSWVP", 5, .Object(.Fall), .Some(.SsGuardXdie4)), // SsGuardXdie3
+    state("SSWVQ", 5, .None, .Some(.SsGuardXdie5)), // SsGuardXdie4
+    state("SSWVR", 5, .None, .Some(.SsGuardXdie6)), // SsGuardXdie5
+    state("SSWVS", 5, .None, .Some(.SsGuardXdie7)), // SsGuardXdie6
+    state("SSWVT", 5, .None, .Some(.SsGuardXdie8)), // SsGuardXdie7
+    state("SSWVU", 5, .None, .Some(.SsGuardXdie9)), // SsGuardXdie8
+    state("SSWVV", -1, .None, .None), // SsGuardXdie9
+    state("SSWVM", 5, .None, .Some(.SsGuardRaise2)), // SsGuardRaise1
+    state("SSWVL", 5, .None, .Some(.SsGuardRaise3)), // SsGuardRaise2
+    state("SSWVK", 5, .None, .Some(.SsGuardRaise4)), // SsGuardRaise3
+    state("SSWVJ", 5, .None, .Some(.SsGuardRaise5)), // SsGuardRaise4
+    state("SSWVI", 5, .None, .Some(.SsGuardRun1)), // SsGuardRaise5
+    state("TLMPA*", 4, .None, .Some(.HighLamp2)), // HighLamp1
+    state("TLMPB*", 4, .None, .Some(.HighLamp3)), // HighLamp2
+    state("TLMPC*", 4, .None, .Some(.HighLamp4)), // HighLamp3
+    state("TLMPD*", 4, .None, .Some(.HighLamp1)), // HighLamp4
+    state("TLP2A*", 4, .None, .Some(.LowLamp2)), // LowLamp1
+    state("TLP2B*", 4, .None, .Some(.LowLamp3)), // LowLamp2
+    state("TLP2C*", 4, .None, .Some(.LowLamp4)), // LowLamp3
+    state("TLP2D*", 4, .None, .Some(.LowLamp1)), // LowLamp4
+    state("BBRNA", -1, .None, .None), // IconOfSinStnd
+    state("BBRNB", 36, .Object(.BrainHurt), .Some(.IconOfSinStnd)), // IconOfSinPain
+    state("BBRNA", 100, .Object(.BrainDies), .Some(.IconOfSinDie2)), // IconOfSinDie1
+    state("BBRNA", 10, .None, .Some(.IconOfSinDie3)), // IconOfSinDie2
+    state("BBRNA", 10, .None, .Some(.IconOfSinDie4)), // IconOfSinDie3
+    state("BBRNA", -1, .Object(.BrainEnds), .None), // IconOfSinDie4
+    state("MISLB*", 10, .None, .Some(.IconOfSinBlast2)), // IconOfSinBlast1
+    state("MISLC*", 10, .None, .Some(.IconOfSinBlast3)), // IconOfSinBlast2
+    state("MISLD*", 10, .Object(.BrainFire), .None), // IconOfSinBlast3
+    state("SSWVA", 10, .Object(.Look), .Some(.CubeThrowerStnd)), // CubeThrowerStnd
+    state("SSWVA", 181, .Object(.BrainWakes), .Some(.CubeThrowerRun2)), // CubeThrowerRun1
+    state("SSWVA", 150, .Object(.SpitCube), .Some(.CubeThrowerRun2)), // CubeThrowerRun2
+    state("APLSA*", 5, .None, .Some(.ArachnotronPlasma2)), // ArachnotronPlasma1
+    state("APLSB*", 5, .None, .Some(.ArachnotronPlasma1)), // ArachnotronPlasma2
+    state("APBXA*", 5, .None, .Some(.ArachnotronPlasmaDie2)), // ArachnotronPlasmaDie1
+    state("APBXB*", 5, .None, .Some(.ArachnotronPlasmaDie3)), // ArachnotronPlasmaDie2
+    state("APBXC*", 5, .None, .Some(.ArachnotronPlasmaDie4)), // ArachnotronPlasmaDie3
+    state("APBXD*", 5, .None, .Some(.ArachnotronPlasmaDie5)), // ArachnotronPlasmaDie4
+    state("APBXE*", 5, .None, .None), // ArachnotronPlasmaDie5
+    state("BOSFA*", 3, .Object(.CubeSound), .Some(.FlyingCube2)), // FlyingCube1
+    state("BOSFB*", 3, .Object(.CubeFlies), .Some(.FlyingCube3)), // FlyingCube2
+    state("BOSFC*", 3, .Object(.CubeFlies), .Some(.FlyingCube4)), // FlyingCube3
+    state("BOSFD*", 3, .Object(.CubeFlies), .Some(.FlyingCube1)), // FlyingCube4
+    state("FATBA*", 2, .Object(.Steer), .Some(.HomingMissile2)), // HomingMissile1
+    state("FATBB*", 2, .Object(.Steer), .Some(.HomingMissile1)), // HomingMissile2
+    state("FBXPA*", 8, .None, .Some(.HomingMissileDie2)), // HomingMissileDie1
+    state("FBXPB*", 6, .None, .Some(.HomingMissileDie3)), // HomingMissileDie2
+    state("FBXPC*", 4, .None, .None), // HomingMissileDie3
+    state("FIREA*", 2, .Object(.FlameStart), .Some(.ArchvileFlame2)), // ArchvileFlame1
+    state("FIREB*", 2, .Object(.FlameMove), .Some(.ArchvileFlame3)), // ArchvileFlame2
+    state("FIREA*", 2, .Object(.FlameMove), .Some(.ArchvileFlame4)), // ArchvileFlame3
+    state("FIREB*", 2, .Object(.FlameMove), .Some(.ArchvileFlame5)), // ArchvileFlame4
+    state("FIREC*", 2, .Object(.FlameCrackle), .Some(.ArchvileFlame6)), // ArchvileFlame5
+    state("FIREB*", 2, .Object(.FlameMove), .Some(.ArchvileFlame7)), // ArchvileFlame6
+    state("FIREC*", 2, .Object(.FlameMove), .Some(.ArchvileFlame8)), // ArchvileFlame7
+    state("FIREB*", 2, .Object(.FlameMove), .Some(.ArchvileFlame9)), // ArchvileFlame8
+    state("FIREC*", 2, .Object(.FlameMove), .Some(.ArchvileFlame10)), // ArchvileFlame9
+    state("FIRED*", 2, .Object(.FlameMove), .Some(.ArchvileFlame11)), // ArchvileFlame10
+    state("FIREC*", 2, .Object(.FlameMove), .Some(.ArchvileFlame12)), // ArchvileFlame11
+    state("FIRED*", 2, .Object(.FlameMove), .Some(.ArchvileFlame13)), // ArchvileFlame12
+    state("FIREC*", 2, .Object(.FlameMove), .Some(.ArchvileFlame14)), // ArchvileFlame13
+    state("FIRED*", 2, .Object(.FlameMove), .Some(.ArchvileFlame15)), // ArchvileFlame14
+    state("FIREE*", 2, .Object(.FlameMove), .Some(.ArchvileFlame16)), // ArchvileFlame15
+    state("FIRED*", 2, .Object(.FlameMove), .Some(.ArchvileFlame17)), // ArchvileFlame16
+    state("FIREE*", 2, .Object(.FlameMove), .Some(.ArchvileFlame18)), // ArchvileFlame17
+    state("FIRED*", 2, .Object(.FlameMove), .Some(.ArchvileFlame19)), // ArchvileFlame18
+    state("FIREE*", 2, .Object(.FlameCrackle), .Some(.ArchvileFlame20)), // ArchvileFlame19
+    state("FIREF*", 2, .Object(.FlameMove), .Some(.ArchvileFlame21)), // ArchvileFlame20
+    state("FIREE*", 2, .Object(.FlameMove), .Some(.ArchvileFlame22)), // ArchvileFlame21
+    state("FIREF*", 2, .Object(.FlameMove), .Some(.ArchvileFlame23)), // ArchvileFlame22
+    state("FIREE*", 2, .Object(.FlameMove), .Some(.ArchvileFlame24)), // ArchvileFlame23
+    state("FIREF*", 2, .Object(.FlameMove), .Some(.ArchvileFlame25)), // ArchvileFlame24
+    state("FIREG*", 2, .Object(.FlameMove), .Some(.ArchvileFlame26)), // ArchvileFlame25
+    state("FIREH*", 2, .Object(.FlameMove), .Some(.ArchvileFlame27)), // ArchvileFlame26
+    state("FIREG*", 2, .Object(.FlameMove), .Some(.ArchvileFlame28)), // ArchvileFlame27
+    state("FIREH*", 2, .Object(.FlameMove), .Some(.ArchvileFlame29)), // ArchvileFlame28
+    state("FIREG*", 2, .Object(.FlameMove), .Some(.ArchvileFlame30)), // ArchvileFlame29
+    state("FIREH*", 2, .Object(.FlameMove), .None), // ArchvileFlame30
+    state("FIREA*", 4, .Object(.FlameMove), .Some(.CubeFlame2)), // CubeFlame1
+    state("FIREB*", 4, .Object(.FlameMove), .Some(.CubeFlame3)), // CubeFlame2
+    state("FIREC*", 4, .Object(.FlameMove), .Some(.CubeFlame4)), // CubeFlame3
+    state("FIRED*", 4, .Object(.FlameMove), .Some(.CubeFlame5)), // CubeFlame4
+    state("FIREE*", 4, .Object(.FlameMove), .Some(.CubeFlame6)), // CubeFlame5
+    state("FIREF*", 4, .Object(.FlameMove), .Some(.CubeFlame7)), // CubeFlame6
+    state("FIREG*", 4, .Object(.FlameMove), .Some(.CubeFlame8)), // CubeFlame7
+    state("FIREH*", 4, .Object(.FlameMove), .None), // CubeFlame8
+    state("MANFA*", 4, .None, .Some(.MancubusFireball2)), // MancubusFireball1
+    state("MANFB*", 4, .None, .Some(.MancubusFireball1)), // MancubusFireball2
+    state("MISLB*", 8, .None, .Some(.MancubusFireballDie2)), // MancubusFireballDie1
+    state("MISLC*", 6, .None, .Some(.MancubusFireballDie3)), // MancubusFireballDie2
+    state("MISLD*", 4, .None, .None), // MancubusFireballDie3
+    state("PUFFB", 4, .None, .Some(.HomingSmoke2)), // HomingSmoke1
+    state("PUFFC", 4, .None, .Some(.HomingSmoke3)), // HomingSmoke2
+    state("PUFFB", 4, .None, .Some(.HomingSmoke4)), // HomingSmoke3
+    state("PUFFC", 4, .None, .Some(.HomingSmoke5)), // HomingSmoke4
+    state("PUFFD", 4, .None, .None), // HomingSmoke5
+    state("SHT2A", 1, .Weapon(.WeaponReady), .Some(.SupershotgunHeld)), // SupershotgunHeld
+    state("SHT2A", 1, .Weapon(.Lower), .Some(.SupershotgunDown)), // SupershotgunDown
+    state("SHT2A", 1, .Weapon(.Raise), .Some(.SupershotgunUp)), // SupershotgunUp
+    state("SHT2A", 3, .None, .Some(.SupershotgunFire2)), // SupershotgunFire1
+    state("SHT2A", 7, .Weapon(.DoubleShot), .Some(.SupershotgunFire3)), // SupershotgunFire2
+    state("SHT2B", 7, .None, .Some(.SupershotgunFire4)), // SupershotgunFire3
+    state("SHT2C", 7, .Weapon(.AmmoCheck), .Some(.SupershotgunFire5)), // SupershotgunFire4
+    state("SHT2D", 7, .Weapon(.Open), .Some(.SupershotgunFire6)), // SupershotgunFire5
+    state("SHT2E", 7, .None, .Some(.SupershotgunFire7)), // SupershotgunFire6
+    state("SHT2F", 7, .Weapon(.Load), .Some(.SupershotgunFire8)), // SupershotgunFire7
+    state("SHT2G", 6, .None, .Some(.SupershotgunFire9)), // SupershotgunFire8
+    state("SHT2H", 6, .Weapon(.Close), .Some(.SupershotgunFire10)), // SupershotgunFire9
+    state("SHT2A", 5, .Weapon(.ReFire), .Some(.SupershotgunHeld)), // SupershotgunFire10
+    state("SHT2I*", 5, .Weapon(.Light1), .Some(.SupershotgunFlash2)), // SupershotgunFlash1
+    state("SHT2J*", 4, .Weapon(.Light2), .Some(.Lightdone)), // SupershotgunFlash2
+    state("SHT2B", 7, .None, .Some(.SupershotgunPutAway2)), // SupershotgunPutAway1
+    state("SHT2A", 3, .None, .Some(.SupershotgunDown)), // SupershotgunPutAway2
+]
+
+/// A row of the table: the sprite, its frame and `*` if always bright, as the trace writes them.
+priv fn state(picture: str, tics: i32, action: Action, next: Option<StateId>) -> State {
+    State {
+        sprite: [picture.byte(0), picture.byte(1), picture.byte(2), picture.byte(3)]
+        frame: picture.byte(4) - 'A'
+        bright: picture.len() == 6
+        tics
+        action
+        next
+    }
+}

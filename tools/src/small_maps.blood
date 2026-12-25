@@ -1,0 +1,1076 @@
+namespace small_maps
+
+pub const HELP: str = """
+Writes small maps in which one wrong rule of docs/behaviour/movement.md, items.md, movers.md or damage.md shows.
+
+    build/tools small-maps DIR
+
+For each case, DIR gets NAME.wad with an E1M1 and NAME.script with the player's commands. In a case called
+`demo-NAME` a DEMO1 in the WAD has the commands instead, for two players. Every map is
+an empty square room from -384 to 384 in both directions, and its block edges are the multiples of 128.
+The walls inside are only in the blockmap, so they stop the player but are not drawn.
+"""
+
+priv const WALL: i64 = 1
+priv const OPEN: i64 = 4
+priv const PLAYERS_ONLY: i64 = 6
+
+priv const NORTH: i64 = 90
+priv const SOUTH: i64 = 270
+
+priv const WAIT: commands.Command = commands.WAIT
+priv const USE: commands.Command = commands.USE
+priv const AHEAD: commands.Command = commands.Command { forward: 50 }
+priv const BACK: commands.Command = commands.Command { forward: -50 }
+priv const TURN: commands.Command = commands.Command { turn: 16384 }
+priv const TURN_BACK: commands.Command = commands.Command { turn: -16384 }
+
+priv const SWITCH_TURN: i64 = 65536 / 17
+// All pairs of the registered game, in the order in which they count.
+priv const SWITCHES: [str; 29] = [
+    "BRCOM", "BRN1", "BRN2", "BRNGN", "BROWN", "COMM", "COMP", "DIRT", "EXIT", "GRAY", "GRAY1", "METAL", "PIPE", "SLAD"
+    "STARG", "STON1", "STON2", "STONE", "STRTN", "BLUE", "CMT", "GARG", "GSTON", "HOT", "LION", "SATYR", "SKIN", "VINE"
+    "WOOD"
+]
+
+// The places of the sectors below. The room itself is sector 0.
+priv const STEP_24: i64 = 1
+priv const STEP_25: i64 = 2
+priv const GAP_56: i64 = 3
+priv const GAP_55: i64 = 4
+priv const FIRST_TAG: i64 = 5
+priv const SECOND_TAG: i64 = 6
+priv const SECRET: i64 = 7
+priv const DAMAGE: i64 = 8
+priv const CLOSED: i64 = 9
+priv const ROOM_40: i64 = 10
+priv const DROP_35: i64 = 11
+priv const DROP_36: i64 = 12
+priv const DROP_8: i64 = 13
+priv const DROP_9: i64 = 14
+priv const STEP_56: i64 = 15
+priv const STEP_57: i64 = 16
+priv const BURNING: i64 = 17
+priv const DOOR: i64 = 18
+priv const OPEN_DOOR: i64 = 19
+priv const CLOSING: i64 = 20
+priv const DELAYED: i64 = 21
+
+priv fn common_sectors() -> Vec<maps.Sector> {
+    [
+        sector(0, 128), sector(24, 128), sector(25, 128), sector(0, 56), sector(24, 79)
+        sector(0, 64, 0, 1), sector(0, 64, 0, 2), sector(-16, 128, 9), sector(0, 128, 7)
+        sector(0, 0), sector(0, 40), sector(-35, 128), sector(-36, 128)
+        sector(-8, 128), sector(-9, 128), sector(56, 128), sector(57, 128)
+        sector(0, 128, 16), sector(0, 0, 0, 3), sector(0, 100, 0, 3), sector(0, 100, 10, 3), sector(0, 0, 14, 3)
+    ]
+}
+
+priv const OTHER: str = "NUKAGE1"
+
+priv fn sector(floor: i64, ceiling: i64, special: i64 = 0, tag: i64 = 0, below: str = "FLOOR4_8") -> maps.Sector {
+    maps.Sector { floor, ceiling, special, tag, below: below.clone() }
+}
+
+/// What a moving floor copies.
+priv fn model() -> maps.Sector {
+    sector(-16, 128, 9, 0, OTHER)
+}
+
+priv struct Line {
+    priv x1: i64
+    priv y1: i64
+    priv x2: i64
+    priv y2: i64
+    priv flags: i64 = OPEN
+    priv special: i64 = 0
+    priv tag: i64 = 0
+    priv behind: Option<i64>
+    priv upper: str = "-"
+    priv middle: str = "STARTAN3"
+    priv lower: str = "-"
+    priv front: i64 = 0
+}
+
+/// The player must be on its right to be stopped in a slide.
+priv fn wall(x1: i64, y1: i64, x2: i64, y2: i64) -> Line {
+    Line { x1, y1, x2, y2, flags: WALL, behind: .None }
+}
+
+priv fn gap(x1: i64, y1: i64, x2: i64, y2: i64, behind: i64 = 0, special: i64 = 0, tag: i64 = 0) -> Line {
+    Line { x1, y1, x2, y2, special, tag, behind: .Some(behind) }
+}
+
+@derive(Copy)
+priv enum Place {
+    East
+    North
+    West
+}
+
+priv struct Look {
+    priv behind: i64 = DOOR
+    priv upper: str = "-"
+    priv middle: str = "STARTAN3"
+    priv lower: str = "-"
+}
+
+/// A line with tag 3 in front of a player at 20, 20.
+priv fn door(place: Place, special: i64, look: Look = Look {}) -> Line {
+    let line = match place {
+        .East => gap(60, 60, 60, 0, look.behind, special, 3)
+        .North => gap(0, 60, 60, 60, look.behind, special, 3)
+        .West => gap(-20, 0, -20, 60, look.behind, special, 3)
+    }
+    Line { upper: look.upper.clone(), middle: look.middle.clone(), lower: look.lower.clone(), ..line }
+}
+
+/// The far side of the door in the east. With one line alone the sector's box has no top, and v1.9 then
+/// finds nobody in the way.
+priv fn frame(behind: i64 = DOOR) -> Line {
+    gap(90, 0, 90, 60, behind)
+}
+
+/// A line with tag 3 that a player at 20, 20 crosses with `walk`.
+priv fn cross(special: i64, front: i64 = 0) -> Line {
+    Line { front, ..gap(22, 60, 22, 0, 0, special, 3) }
+}
+
+/// A line that a player at 20, 20 crosses on the way east or back.
+priv fn over(x: i64, special: i64, tag: i64 = 3) -> Line {
+    gap(x, 60, x, 0, 0, special, tag)
+}
+
+/// Stands for the missing sector behind a line that ends one.
+priv const NOTHING: i64 = -1
+
+/// A line that only joins two sectors, or ends one, far from the player. Each has another place `at`.
+priv fn far(at: i64, front: i64, behind: i64) -> Line {
+    let x = 20 * at - 340
+    let line = if behind == NOTHING { wall(x, -300, x, -280) } else { gap(x, -300, x, -280, behind) }
+    Line { front, ..line }
+}
+
+/// A switch in front of a player at 0, 0 after `number` turns to the left. The first belongs to a sector
+/// of its own, from where the others sound.
+priv fn switch(number: u64, upper: str, lower: str = "-") -> Line {
+    let middle = (number.to_i64() * SWITCH_TURN * 360).to_f64() / 65536.0 * (std.f64.PI / 180.0)
+    let x = 48.0 * middle.cos()
+    let y = 48.0 * middle.sin()
+    let dx = -middle.sin() * 7.0
+    let dy = middle.cos() * 7.0
+    let line = gap(whole(x + dx), whole(y + dy), whole(x - dx), whole(y - dy), 0, 138, 9)
+    Line { upper: upper.clone(), lower: lower.clone(), front: if number == 0 { GAP_56 } else { 0 }, ..line }
+}
+
+priv fn whole(value: f64) -> i64 {
+    value.round_ties_even().to_i64()
+}
+
+/// Uses this many switches as fast as the button allows.
+priv fn presses(count: u64) -> Vec<(u64, commands.Command)> {
+    [(3 + i, if i % 2 == 0 { USE } else { commands.Command { turn: SWITCH_TURN } }) for i in 0..2 * count]
+}
+
+priv fn go(forward: i64, side: i64 = 0) -> commands.Command {
+    commands.Command { forward, side }
+}
+
+/// A number of tics with each command.
+priv fn moves(parts: [(u64, commands.Command)]) -> Vec<commands.Command> {
+    let all: Vec<commands.Command> = []
+    for (tics, command) in parts { all.append_move(Vec.filled(tics, command)) }
+    all
+}
+
+/// Two tics wait, then the player uses what is ahead for three.
+priv fn use_ahead(after: u64) -> Vec<commands.Command> {
+    moves([(2, WAIT), (3, USE), (after, WAIT)])
+}
+
+/// Crosses a line right ahead.
+priv fn walk(tics: u64) -> Vec<commands.Command> {
+    commands.at(tics, [(3, AHEAD)])
+}
+
+@derive(Copy)
+priv struct Thing {
+    priv x: i64
+    priv y: i64
+    priv number: i64
+}
+
+priv fn thing(x: i64, y: i64, number: i64) -> Thing {
+    Thing { x, y, number }
+}
+
+/// Where the player starts.
+@derive(Copy)
+priv struct Spot {
+    priv x: i64
+    priv y: i64
+    priv angle: i64 = 0
+}
+
+/// A sector that lies east of an x.
+@derive(Copy)
+priv struct Part {
+    priv from: i64
+    priv sector: i64
+}
+
+priv struct Case {
+    priv name: str
+    priv start: Spot = Spot { x: 20, y: 20 }
+    priv lines: Vec<Line> = []
+    /// Pairs of sectors that `far` joins, behind the other lines.
+    priv joins: Vec<(i64, i64)> = []
+    priv things: Vec<Thing> = []
+    priv moves: Vec<commands.Command>
+    priv east: Part = Part { from: 0, sector: 0 }
+    /// Its own sectors in place of the common ones.
+    priv sectors: Vec<maps.Sector> = []
+}
+
+/// Walking east or south with 1 keeps the other coordinate exact. With 100 and -100 a player who looks
+/// east goes north-east.
+priv fn movement(mut all: Vec<Case>) {
+    let slide = moves([(20, go(100, -100))])
+    let fall = moves([(60, go(25))])
+    all.append_move([
+        // The box touches two walls and a barrel, which do not count.
+        Case {
+            name: "edges-east", lines: [wall(0, 36, 90, 36), wall(90, 4, 0, 4)]
+            things: [thing(48, 46, 2035)], moves: moves([(40, go(1))])
+        }
+        Case {
+            name: "edges-south", start: Spot { x: 20, y: 20, angle: SOUTH }
+            lines: [wall(36, 90, 36, -60), wall(4, -60, 4, 90)]
+            things: [thing(46, -8, 2035)], moves: moves([(40, go(1))])
+        }
+        // 24 units are a step and 56 units enough room, but 25 and 55 are not.
+        Case {
+            name: "steps"
+            lines: [gap(60, 0, 60, 60, STEP_24), gap(130, 0, 130, 60, GAP_56), gap(200, 0, 200, 60, STEP_25)]
+            moves: fall.clone()
+        }
+        // The way in is 55 units high, but its ceiling is far above the player.
+        Case { name: "low", lines: [gap(60, 0, 60, 60, GAP_55)], moves: moves([(30, go(25))]) }
+        // A slide along the wall in the north meets these first and does not stop there either.
+        Case { name: "slide-step", lines: [wall(0, 38, 90, 38), gap(37, 0, 37, 60, STEP_24)], moves: slide.clone() }
+        Case { name: "slide-low", lines: [wall(0, 38, 90, 38), gap(37, 0, 37, 60, GAP_56)], moves: slide.clone() }
+        // The front of the box is on a block edge, two units before a wall.
+        Case {
+            name: "block-edge-x", start: Spot { x: 112, y: 20 }, lines: [wall(130, 60, 130, -20)]
+            moves: moves([(10, go(127))])
+        }
+        Case {
+            name: "block-edge-y", start: Spot { x: 20, y: 112, angle: NORTH }, lines: [wall(-20, 130, 60, 130)]
+            moves: moves([(10, go(127))])
+        }
+        // One corner starts on two lines. The first is further east, but a short trace takes it as endless.
+        Case { name: "tie-in-trace", lines: [wall(70, 36, 90, 36), wall(36, 60, 36, -20)], moves: slide.clone() }
+        // The front corner starts on the wall in the north, the west corner on one that only its block has.
+        Case {
+            name: "tie-first", start: Spot { x: 128, y: 20 }, lines: [wall(130, 36, 200, 36), wall(112, 60, 112, 90)]
+            moves: slide.clone()
+        }
+        // A barrel stops the player. The west and the south corner each start on a wall of their block.
+        Case {
+            name: "tie-others", start: Spot { x: 128, y: 128 }, lines: [wall(112, 180, 112, 200), wall(200, 112, 180, 112)]
+            things: [thing(154, 154, 2035)], moves: slide.clone()
+        }
+        // The box stands on the edge of a secret, then falls into it.
+        Case {
+            name: "secret", start: Spot { x: -40, y: 20 }, lines: [gap(0, 0, 0, 60, SECRET)], moves: fall.clone()
+            east: Part { from: 0, sector: SECRET }
+        }
+        // A fall of 36 units ends at more than 8 units per tic, which makes a sound. One of 35 does not.
+        Case {
+            name: "land-soft", start: Spot { x: -40, y: 20 }, lines: [gap(0, 0, 0, 60, DROP_35)], moves: fall.clone()
+            east: Part { from: 0, sector: DROP_35 }
+        }
+        Case {
+            name: "land-hard", start: Spot { x: -40, y: 20 }, lines: [gap(0, 0, 0, 60, DROP_36)], moves: fall.clone()
+            east: Part { from: 0, sector: DROP_36 }
+        }
+        // A closed line makes a sound, also behind an open one. One just out of reach does not.
+        Case {
+            name: "use-closed", lines: [gap(50, 0, 50, 60, GAP_56), gap(60, 60, 60, 0, CLOSED)], moves: use_ahead(20)
+        }
+        Case { name: "use-far", lines: [gap(85, 60, 85, 0, CLOSED)], moves: use_ahead(20) }
+        // From the back, a special line does nothing. It also hides the one after it.
+        Case {
+            name: "use-back", lines: [gap(50, 0, 50, 60, FIRST_TAG, 1), gap(60, 60, 60, 0, FIRST_TAG, 1)]
+            moves: use_ahead(10)
+        }
+        // A closed line in the north and a wall in the west hide the special lines behind them. In the east it
+        // is 65 units away.
+        Case {
+            name: "use-ends"
+            lines: [
+                gap(85, 60, 85, 0, 0, 1), gap(0, 40, 60, 40, CLOSED), gap(0, 60, 60, 60, 0, 1)
+                wall(0, 0, 0, 60), gap(-20, 0, -20, 60, 0, 1)
+            ]
+            moves: [WAIT, USE, TURN, USE, TURN, USE, WAIT]
+        }
+        // The eyes stay 4 units below a ceiling.
+        Case { name: "room-40", moves: moves([(5, WAIT)]), east: Part { from: 0, sector: ROOM_40 } }
+        // The west side reaches the wall exactly at the end of a move, so nothing is left to slide.
+        Case {
+            name: "slide-end", lines: [wall(1, -20, 1, 60)]
+            moves: moves([(1, go(-2)), (1, go(-19)), (1, go(-1)), (1, go(-10)), (10, WAIT)])
+        }
+        // At a momentum of exactly 4096 the player does not stop yet.
+        Case { name: "slowest", moves: moves([(1, go(1)), (1, go(56)), (60, WAIT)]) }
+        // The mark of an open line does not make up for a missing side.
+        Case { name: "no-second-side", lines: [Line { flags: OPEN, ..wall(38, 60, 38, -60) }], moves: slide }
+        // The box stands on the edge of a floor that hurts, then falls onto it.
+        Case {
+            name: "damage", start: Spot { x: -40, y: 20 }, lines: [gap(0, 0, 0, 60)]
+            moves: fall
+            east: Part { from: 0, sector: DAMAGE }
+        }
+        // A dead player slides up a step while the eyes are already low.
+        Case {
+            name: "dead-step", start: Spot { x: -300, y: 20 }, lines: [gap(-20, 0, -20, 60, STEP_24)]
+            moves: moves([(110, WAIT), (18, AHEAD), (60, WAIT)]), east: Part { from: -383, sector: BURNING }
+        }
+        // The player dies in a doorway, and the door closes on the body. Then the level starts again.
+        Case {
+            name: "dead-door", start: Spot { x: 46, y: 20 }, lines: [door(.East, 1), frame()]
+            moves: commands.at(460, [(3, USE), (430, USE)]), east: Part { from: -383, sector: BURNING }
+        }
+    ])
+    // A player beside a ledge reaches an item 8 units below or 56 units above, but no further.
+    for (name, behind) in [("8-below", DROP_8), ("9-below", DROP_9), ("56-above", STEP_56), ("57-above", STEP_57)] {
+        all.push(Case {
+            name: "item-$name", start: Spot { x: -20, y: 20 }, things: [thing(10, 20, 2014)], moves: moves([(5, go(1))])
+            east: Part { from: 0, sector: behind }
+        })
+    }
+}
+
+priv fn doors(mut all: Vec<Case>) {
+    let once = commands.at(400, [(3, USE)])
+    all.append_move([
+        // Two lines are crossed in one move, and the last one touched acts first.
+        Case {
+            name: "order-17-2", lines: [gap(22, 60, 22, 0, 0, 2, 2), gap(23, 60, 23, 0, 0, 17, 1)]
+            moves: moves([(9, go(127))])
+        }
+        Case {
+            name: "order-2-17", lines: [gap(22, 60, 22, 0, 0, 17, 1), gap(23, 60, 23, 0, 0, 2, 2)]
+            moves: moves([(9, go(127))])
+        }
+        // The two are in different blocks. The one in the north-west comes before the one in the south-east.
+        Case {
+            name: "order-blocks", start: Spot { x: 125, y: 125 }
+            lines: [gap(126, 141, 126, 130, 0, 17, 1), gap(130, 126, 141, 126, 0, 2, 2)], moves: moves([(9, go(100, -100))])
+        }
+        Case { name: "use-door", lines: [gap(40, 0, 40, 60), gap(60, 60, 60, 0, FIRST_TAG, 1)], moves: use_ahead(0) }
+        // A second door in the same sector opens and ends while the first one waits. The sector counts as free
+        // then, so the next use starts a third one. The first one ends before that, and the last use starts a fourth.
+        Case {
+            name: "door-beside", lines: [door(.East, 1), door(.North, 31), door(.West, 118)]
+            moves: commands.at(300, [
+                (3, USE), (5, TURN), (10, USE), (60, TURN), (61, TURN), (62, TURN), (180, USE), (270, USE)
+            ])
+        }
+        // The switch does nothing as long as the door moves. Its lower texture comes first among all pairs.
+        Case {
+            name: "door-busy", lines: [door(.East, 29, upper: "SW1GRAY", lower: "SW1BRN1"), door(.North, 63)]
+            moves: commands.at(360, [(3, TURN), (5, USE), (20, TURN_BACK), (22, USE), (350, USE)])
+        }
+        // A crossed special is gone even if no sector has its tag. The strobe passes over a sector with a door,
+        // and clears the special of the others. Tag 0 is one like any other.
+        Case { name: "cross-nothing", lines: [gap(22, 60, 22, 0, 0, 2, 9)], moves: walk(10) }
+        Case {
+            name: "cross-strobe", start: Spot { x: 20, y: 20, angle: NORTH }
+            lines: [door(.North, 1), gap(22, 60, 22, 0, OPEN_DOOR, 17, 3), gap(24, 60, 24, 0, 0, 17, 0)]
+            moves: commands.at(100, [(3, USE), (5, go(0, 50))])
+        }
+        // The first sector with the tag has no neighbours, so its light becomes 0 and the next one looks again.
+        Case { name: "cross-brightest", lines: [gap(22, 60, 22, 0, OPEN_DOOR, 12, 3)], moves: walk(10) }
+        // Doors that somebody turns around: those that only open stay below, and those that only close above.
+        Case {
+            name: "door-open-turned", lines: [door(.East, 1), door(.North, 31)]
+            moves: commands.at(200, [(3, TURN), (5, USE), (20, TURN_BACK), (22, USE), (60, USE), (80, USE), (90, USE)])
+        }
+        Case {
+            name: "door-fast-open-turned", lines: [door(.East, 117), door(.North, 118)]
+            moves: commands.at(100, [(3, TURN), (5, USE), (9, TURN_BACK), (11, USE), (40, USE)])
+        }
+        Case {
+            name: "door-close-turned", lines: [door(.East, 1, behind: OPEN_DOOR), door(.North, 42, behind: OPEN_DOOR)]
+            moves: commands.at(200, [(3, TURN), (5, USE), (20, TURN_BACK), (22, USE), (70, USE)])
+        }
+        Case {
+            name: "door-fast-close-turned"
+            lines: [door(.East, 117, behind: OPEN_DOOR), door(.North, 116, behind: OPEN_DOOR)]
+            moves: commands.at(100, [(3, TURN), (5, USE), (9, TURN_BACK), (11, USE), (40, USE)])
+        }
+        Case {
+            name: "door-reopen-turned", lines: [door(.East, 1, behind: OPEN_DOOR), gap(22, 60, 22, 0, OPEN_DOOR, 76, 3)]
+            moves: commands.at(1300, [(3, AHEAD), (30, USE), (60, BACK), (160, USE)])
+        }
+        // The two timed doors. The first has no height, so its ceiling jumps to 0 when somebody turns it up.
+        Case {
+            name: "door-closing", lines: [door(.East, 1, behind: CLOSING)]
+            moves: commands.at(1150, [(1060, USE), (1100, USE), (1120, USE)])
+        }
+        Case {
+            name: "door-delayed", lines: [door(.East, 1, behind: DELAYED)]
+            moves: commands.at(200, [(5, USE), (20, USE), (100, USE)])
+        }
+        // The box of the player, of a barrel, of an item and of a hanging thing is in the way of a door that
+        // closes. The mark for monsters hides the door from the barrel.
+        Case {
+            name: "blocked-normal", start: Spot { x: 46, y: 20 }
+            lines: [door(.East, 1), frame()], moves: commands.at(500, [(3, USE)])
+        }
+        Case {
+            name: "blocked-close", start: Spot { x: 46, y: 20 }
+            lines: [door(.East, 42, behind: OPEN_DOOR), frame(OPEN_DOOR)]
+            moves: commands.at(120, [(3, USE), (40, BACK)])
+        }
+        Case {
+            name: "blocked-fast", start: Spot { x: 46, y: 20 }, lines: [door(.East, 117), frame()]
+            moves: once.clone()
+        }
+        Case {
+            name: "blocked-fast-close", start: Spot { x: 46, y: 20 }
+            lines: [door(.East, 116, behind: OPEN_DOOR), frame(OPEN_DOOR)]
+            moves: commands.at(60, [(3, USE), (40, BACK)])
+        }
+        Case {
+            name: "blocked-reopen", start: Spot { x: 40, y: 20 }
+            lines: [door(.East, 76, behind: OPEN_DOOR), frame(OPEN_DOOR)]
+            moves: commands.at(100, [(3, AHEAD), (5, AHEAD)])
+        }
+        Case {
+            name: "blocked-barrel", lines: [door(.East, 1), frame()], things: [thing(66, 40, 2035)], moves: once.clone()
+        }
+        Case {
+            name: "blocked-hidden", lines: [Line { flags: PLAYERS_ONLY, ..gap(70, 60, 70, 0) }, door(.East, 1), frame()]
+            things: [thing(66, 40, 2035)], moves: once.clone()
+        }
+        Case {
+            name: "not-blocked", lines: [door(.East, 1), frame()], things: [thing(66, 40, 2014), thing(66, 20, 63)]
+            moves: once.clone()
+        }
+        // The hanging thing comes after the barrel that blocks, and still goes down with the ceiling.
+        Case {
+            name: "blocked-first", lines: [door(.East, 1), frame()], things: [thing(75, 12, 63), thing(66, 55, 2035)]
+            moves: once
+        }
+        // A demo of two players, who both reach an item that nobody has touched. When the first one opens the
+        // door, the one in the western column of blocks gets it, not the one in the southern row.
+        Case {
+            name: "demo-columns", start: Spot { x: 110, y: 146 }
+            lines: [gap(150, 170, 150, 130, DOOR, 1), gap(190, 130, 190, 170, DOOR)]
+            things: [thing(146, 110, 2), thing(128, 128, 2014)], moves: commands.at(10, [(3, USE)])
+        }
+    ])
+    // The item is picked up in the second tic.
+    let keys = commands.at(20, [(2, go(1)), (4, USE), (5, TURN), (7, USE), (8, TURN), (10, USE)])
+    // A skull fits like the card of its colour.
+    for skull in [38i64, 39, 40] {
+        all.push(Case {
+            name: "key-$skull", lines: [door(.East, 26), door(.North, 27), door(.West, 28)]
+            things: [thing(20, 20, skull)], moves: keys.clone()
+        })
+    }
+    // Each card opens one of three doors, blue in the east, yellow in the north and red in the west.
+    for card in [5i64, 6, 13] {
+        for (blue, yellow, red) in [(32i64, 34i64, 33i64), (99, 136, 134), (133, 137, 135)] {
+            all.push(Case {
+                name: "key-$card-$blue", lines: [door(.East, blue), door(.North, yellow), door(.West, red)]
+                things: [thing(20, 20, card)], moves: keys.clone()
+            })
+        }
+    }
+}
+
+priv fn switches(mut all: Vec<Case>) {
+    // 16 switches wait at once. The first press has no place, and each flips back at 0, 0.
+    all.push(Case {
+        name: "switches", start: Spot { x: 0, y: 0 }
+        lines: [switch(i, "SW1${SWITCHES[SWITCHES.len() - 16 + i]}") for i in 0..16]
+        moves: commands.at(80, presses(16))
+    })
+    // Each side has two switches. The lower one belongs to the pair before that of the upper one, and flips.
+    for first in [0u64, 14] {
+        all.push(Case {
+            name: "switch-pairs-$first", start: Spot { x: 0, y: 0 }
+            lines: [switch(i, "SW1${SWITCHES[first + i + 1]}", "SW1${SWITCHES[first + i]}") for i in 0..14]
+            moves: commands.at(35, presses(14))
+        })
+    }
+    // The "on" of a pair comes before the "off" of the next, but after its own. Of three equal textures the
+    // upper one flips first, then the middle one, then the lower one.
+    all.push(Case {
+        name: "switch-parts"
+        lines: [
+            door(.East, 138, upper: "SW1BRN2", lower: "SW2BRN1"), door(.North, 138, upper: "SW2COMP", lower: "SW1COMP")
+            door(.West, 138, upper: "SW1EXIT", middle: "SW1EXIT", lower: "SW1EXIT")
+        ]
+        moves: commands.at(60, [(3, USE), (4, TURN), (6, USE), (7, TURN), (9, USE), (11, USE), (13, USE)])
+    })
+}
+
+/// Cases of moving floors. Each has its own sectors, whose tag 3 is that of the lines.
+priv fn floors(mut all: Vec<Case>) {
+    let slant = go(-50, 30)
+    all.append_move([
+        // The room rises with everything in it until the player has no room left. The hanging thing does not
+        // follow, and the lamp and the item are never in the way. Meanwhile the line does nothing.
+        Case {
+            name: "floor-all", sectors: [sector(0, 100, 0, 3), sector(0, 128)]
+            lines: [door(.East, 64, behind: 1, upper: "SW1BRN1")]
+            things: [thing(100, 100, 2035), thing(-100, 0, 2014), thing(-100, 100, 2028), thing(0, 120, 63)]
+            moves: commands.at(100, [(3, USE), (20, USE), (60, slant), (61, slant), (80, AHEAD)])
+        }
+        // A barrel below a lower ceiling is in the way. The item that overlaps it only sees its own sector.
+        Case {
+            name: "floor-barrel", sectors: [sector(0, 128, 0, 3), sector(0, 64)]
+            lines: [door(.East, 64, behind: 0), gap(100, 60, 100, 140, 1)]
+            things: [thing(100, 100, 2035), thing(100, 80, 2014), thing(-100, 0, 2035)], moves: commands.at(80, [(3, USE)])
+        }
+        Case {
+            name: "floor-items", sectors: [sector(0, 128, 0, 3), sector(0, 64)]
+            lines: [door(.East, 64, behind: 0), gap(100, 60, 100, 140, 1)]
+            things: [thing(100, 100, 2014), thing(100, 70, 2028), thing(100, 130, 2007)], moves: commands.at(80, [(3, USE)])
+        }
+        // A barrel that never fits stops a floor on its way down too.
+        Case {
+            name: "floor-stuck", sectors: [sector(0, 128, 0, 3), sector(0, 30), sector(-40, 128)]
+            lines: [door(.East, 60, behind: 2), gap(100, 60, 100, 140, 1)], things: [thing(100, 100, 2035)]
+            moves: commands.at(30, [(3, USE)])
+        }
+        // The last step would take away the player's room, so the floor arrives without reaching its goal.
+        Case {
+            name: "floor-short", sectors: [sector(0, 100, 0, 3), sector(47, 128)], lines: [door(.East, 132, behind: 1)]
+            moves: commands.at(40, [(3, USE), (30, USE)])
+        }
+        // So does a crushing one, before it can hurt anybody.
+        Case {
+            name: "crush-arrive", sectors: [sector(0, 4, 0, 3)], lines: [door(.East, 55, behind: 0)]
+            moves: commands.at(10, [(3, USE)])
+        }
+        // The floor jumps up to 8 units above the highest neighbour, goes down to it, and then stays there.
+        Case {
+            name: "floor-jump", sectors: [sector(0, 128, 0, 3), sector(16, 128), sector(-90, 128)]
+            lines: [door(.East, 70, behind: 1), door(.North, 45, behind: 2)]
+            moves: commands.at(50, [(3, USE), (5, TURN), (7, USE), (30, TURN_BACK), (32, USE)])
+        }
+        // Without neighbours the goals are -500 units, the own ceiling, the own floor, and a sum that wraps.
+        Case {
+            name: "floor-alone-30", sectors: [sector(0, 128), sector(1, 128, 0, 3)], lines: [cross(30)]
+            joins: [(1, NOTHING)], moves: walk(20)
+        }
+        // The lower textures of both sides count, and none counts as the first one, which is 72 units high.
+        Case {
+            name: "floor-texture", sectors: [sector(0, 128), sector(0, 200, 0, 3), sector(0, 128), sector(0, 200, 0, 3)]
+            lines: [cross(96), Line { lower: "STEP1", ..far(0, 1, 2) }, far(1, 1, 2), far(2, 3, 2)], moves: walk(90)
+        }
+        // The model is the first neighbour that is as low as the goal.
+        Case {
+            name: "copy-model"
+            sectors: [sector(0, 128), sector(0, 128, 0, 3), sector(0, 128), model(), sector(-16, 128)]
+            lines: [cross(84)], joins: [(2, 1), (3, 1), (1, 4), (2, 4)], moves: walk(40)
+        }
+        // The neighbour before the model has a single line, so the search ends before the model.
+        Case {
+            name: "copy-cut", sectors: [sector(0, 128), sector(0, 128, 9, 3), sector(0, 128), model()]
+            lines: [cross(84)], joins: [(1, 2), (1, 3)], moves: walk(40)
+        }
+        // The neighbour has more lines than the sector. The search goes on with those of the next sector.
+        Case {
+            name: "copy-past", sectors: [sector(0, 128), sector(-16, 128, 0, 3), sector(0, 128), model(), sector(0, 128)]
+            lines: [cross(84)], joins: [(1, 4), (3, 2), (4, 4), (4, 4), (4, 4), (4, 4), (4, 4), (4, 4)], moves: walk(10)
+        }
+        // The room takes the texture and the special of the front at once, and the player finds the secret.
+        Case {
+            name: "copy-front", sectors: [sector(0, 128, 0, 3), sector(0, 128, 0, 3), model()], lines: [cross(93, 2)]
+            joins: [(1, 2)], moves: walk(40)
+        }
+        Case {
+            name: "floor-not-turned", sectors: [sector(0, 128), sector(0, 128, 0, 3)]
+            lines: [door(.North, 64, behind: 1), door(.East, 117, behind: 1)]
+            moves: commands.at(60, [(3, TURN), (5, USE), (7, TURN_BACK), (9, USE), (12, USE)])
+        }
+        // A door starts in a sector whose floor moves. When it ends, the sector is free for a second floor.
+        Case {
+            name: "floor-beside", sectors: [sector(0, 128), sector(0, 40, 0, 3), sector(0, 64)]
+            lines: [door(.North, 64, behind: 1), door(.East, 118, behind: 1)], joins: [(1, 2)]
+            moves: commands.at(80, [(3, TURN), (5, USE), (7, TURN_BACK), (9, USE), (20, TURN), (22, USE)])
+        }
+        // Here the floor ends first. A second one starts although the door still moves.
+        Case {
+            name: "floor-before-door", sectors: [sector(0, 128), sector(0, 0, 0, 3), sector(10, 128), sector(20, 128)]
+            lines: [door(.North, 69, behind: 1), door(.East, 31, behind: 1)], joins: [(1, 2), (1, 3)]
+            moves: commands.at(80, [(3, TURN), (5, USE), (7, TURN_BACK), (9, USE), (11, TURN), (22, USE)])
+        }
+    ])
+    for special in [45i64, 64, 69] {
+        all.push(Case {
+            name: "floor-alone-$special", sectors: [sector(0, 128), sector(-490, -440, 0, 3)]
+            lines: [door(.East, special, behind: 0)], joins: [(1, NOTHING)], moves: commands.at(70, [(3, USE)])
+        })
+    }
+    // 22 neighbours are higher, and the last of them hides the one after it, which is lower.
+    let heights: Vec<maps.Sector> = [sector(0, 128), sector(0, 128, 0, 3)]
+    for i in 0..21i64 { heights.push(sector(60 + i, 128)) }
+    heights.push(sector(50, 128))
+    heights.push(sector(40, 128))
+    all.push(Case {
+        name: "floor-next", sectors: heights, lines: [door(.East, 69, behind: 0)], joins: [(1, 2 + i) for i in 0..23i64]
+        moves: commands.at(60, [(3, USE)])
+    })
+    // A door's special on a moving floor changes only what the floor sets on arrival, if anything.
+    for uses in [1u64, 2] {
+        let given = [(8 + 3 * use, USE) for use in 0..uses]
+        given.push((3, AHEAD))
+        all.push(Case {
+            name: "floor-turned-$uses", sectors: [sector(0, 128), sector(0, 128, 0, 3), model()]
+            lines: [far(0, 1, 2), cross(84), door(.East, 1, behind: 1)], moves: commands.at(40, given)
+        })
+    }
+}
+
+priv fn stairs(mut all: Vec<Case>) {
+    all.append_move([
+        // The stairs pass over another texture, a wall and a line from its back. A line with the step on both
+        // sides and one back to the step before make the next one higher. The last one jumps down to its height,
+        // and the search goes on after it. Then they rise again, faster.
+        Case {
+            name: "stairs"
+            sectors: [
+                sector(0, 128), sector(0, 200, 0, 3), sector(8, 200), sector(0, 200, 0, 0, OTHER), sector(60, 200)
+                sector(0, 200), sector(0, 200, 0, 3)
+            ]
+            lines: [
+                door(.East, 7, behind: 0, upper: "SW1BRN1"), door(.North, 127, behind: 0, upper: "SW1BRN1")
+                far(0, 1, 3), far(1, 1, NOTHING), far(2, 5, 1), far(3, 1, 1), far(4, 1, 2), far(5, 2, 1), far(6, 2, 4)
+                far(7, 3, 4), gap(100, 60, 100, 140, 1)
+            ]
+            things: [thing(100, 100, 2035), thing(100, 130, 2014)]
+            moves: commands.at(230, [(3, USE), (5, TURN), (200, USE)])
+        }
+        // The first staircase ends at 5 and hides 4. The second ends at 3, so the search finds 4 after all.
+        Case {
+            name: "stairs-order"
+            sectors: [
+                sector(0, 128), sector(0, 128), sector(0, 128, 0, 3), sector(0, 128), sector(0, 128, 0, 3), sector(0, 128)
+                sector(0, 128, 0, 3)
+            ]
+            lines: [door(.East, 127, behind: 0)], joins: [(2, 5), (6, 3), (4, 1)], moves: commands.at(30, [(3, USE)])
+        }
+        // Without the mark for two sides, a line does not lead to the next step.
+        Case {
+            name: "stairs-mark", sectors: [sector(0, 128), sector(0, 128, 0, 3), sector(0, 128), sector(0, 128)]
+            lines: [door(.East, 7, behind: 0), Line { flags: WALL, ..far(2, 1, 2) }, far(3, 1, 3)]
+            moves: commands.at(80, [(3, USE)])
+        }
+        // The next tagged sector is the second step, so it already moves.
+        Case {
+            name: "stairs-tagged", sectors: [sector(0, 128), sector(0, 128, 0, 3), sector(0, 128, 0, 3), sector(0, 128)]
+            lines: [door(.East, 7, behind: 0)], joins: [(1, 2), (2, 3)], moves: commands.at(110, [(3, USE)])
+        }
+        // The first ring rises to its other neighbour and looks like it, and the pool sinks to the same height.
+        // The second ring is on the back of its first line, so it is its own model.
+        Case {
+            name: "donut"
+            sectors: [
+                sector(0, 128), sector(40, 128, 0, 3), sector(0, 128, 9), sector(24, 128, 9, 0, OTHER), sector(10, 128, 9)
+                sector(30, 128, 0, 3)
+            ]
+            lines: [door(.East, 9, behind: 0, upper: "SW1BRN1")], joins: [(2, 1), (2, 3), (5, 4), (4, 3)]
+            moves: commands.at(60, [(3, USE)])
+        }
+        // A ring that ends at a wall rises to 0 and gets a texture by its number.
+        Case {
+            name: "donut-wall", sectors: [sector(0, 128), sector(0, 128, 0, 3), sector(-16, 128), sector(24, 128)]
+            lines: [door(.East, 9, behind: 0)], joins: [(2, 1), (2, NOTHING), (2, 3)], moves: commands.at(50, [(3, USE)])
+        }
+        // The first line of the first sector is a wall, so the second one gets nothing. The switch changes.
+        Case {
+            name: "donut-closed"
+            sectors: [sector(0, 128), sector(0, 128, 0, 3), sector(0, 128, 0, 3), sector(0, 128), sector(24, 128)]
+            lines: [door(.East, 9, behind: 0, upper: "SW1BRN1")], joins: [(1, NOTHING), (3, 2), (3, 4)]
+            moves: commands.at(20, [(3, USE)])
+        }
+        // A sector without lines has the next one's.
+        Case {
+            name: "donut-empty"
+            sectors: [sector(0, 128), sector(0, 128, 0, 3), sector(8, 128), sector(24, 128, 0, 0, OTHER)]
+            lines: [door(.East, 9, behind: 0)], joins: [(2, 3)], moves: commands.at(50, [(3, USE)])
+        }
+        // The pool already moves, so nothing starts.
+        Case {
+            name: "donut-pool-busy"
+            sectors: [sector(0, 128), sector(0, 128, 0, 3), sector(0, 128), sector(24, 128, 0, 0, OTHER)]
+            lines: [over(60, 64), door(.North, 9, behind: 0)], joins: [(2, 1), (2, 3)]
+            moves: commands.at(60, [(3, USE), (5, TURN), (7, USE)])
+        }
+        // The ring already moves. After the donut, its other floor goes on.
+        Case {
+            name: "donut-busy"
+            sectors: [sector(0, 128), sector(0, 128, 0, 3), sector(0, 128, 0, 4), sector(8, 128, 0, 0, OTHER)]
+            lines: [over(60, 64, 4), door(.North, 9, behind: 0)], joins: [(2, 1), (2, 3)]
+            moves: commands.at(60, [(3, USE), (5, TURN), (7, USE)])
+        }
+        // The stairs hurt only in every fourth tic.
+        Case {
+            name: "crush-stairs", sectors: [sector(0, 60, 0, 3)], lines: [door(.East, 7, behind: 0)]
+            moves: commands.at(60, [(3, USE)])
+        }
+    ])
+}
+
+/// Mostly the room itself moves, with everything in it.
+priv fn lifts(mut all: Vec<Case>) {
+    all.append_move([
+        // Everything goes down, waits and comes back, but for the thing that hangs. The line does nothing meanwhile.
+        Case {
+            name: "lift-ride", sectors: [sector(0, 128, 0, 3), sector(-66, 128)]
+            lines: [door(.East, 62, behind: 0, upper: "SW1BRN1")], joins: [(0, 1)]
+            things: [thing(100, 100, 2035), thing(-100, 0, 2014), thing(-100, 100, 2028), thing(0, 120, 63)]
+            moves: commands.at(170, [(3, USE), (40, USE), (60, AHEAD)])
+        }
+        // The player walks below a low ceiling, so the lift comes up only after the way back.
+        Case {
+            name: "lift-below", sectors: [sector(0, 128, 0, 3), sector(-64, 128), sector(-64, 0)]
+            lines: [door(.East, 123, behind: 0), gap(100, 60, 100, 0, 2)], joins: [(0, 1)]
+            moves: commands.play(290, [(3, 3, USE), (20, 29, go(25)), (180, 199, go(-25))])
+        }
+        // It rises beside the player, who stands on its edge and goes up with it.
+        Case {
+            name: "lift-beside", sectors: [sector(0, 128), sector(20, 128, 0, 3), sector(-40, 128)]
+            lines: [door(.East, 21, behind: 1), gap(30, 0, 30, 60, 1)], joins: [(1, 2)], things: [thing(100, 100, 2035)]
+            moves: commands.play(170, [(3, 3, USE), (145, 147, BACK)])
+        }
+        // A lift that only rises is stopped by a low ceiling. It sinks to height 0 and stays there for good. From
+        // below 0 it would jump there, but nobody has room for that.
+        Case {
+            name: "raise-blocked", sectors: [sector(0, 128, 0, 3), sector(0, 70), model()]
+            lines: [door(.East, 66, behind: 0), gap(30, 0, 30, 60, 1)]
+            moves: commands.at(80, [(3, USE), (60, BACK), (61, BACK), (70, USE)])
+        }
+        Case {
+            name: "raise-jump", sectors: [sector(-40, 128, 0, 3), sector(-40, 30)]
+            lines: [door(.East, 14, behind: 0), gap(100, 60, 100, 140, 1)], things: [thing(100, 100, 2035)]
+            moves: commands.at(60, [(3, USE)])
+        }
+    ])
+    // It looks like the front of its line at once, and loses its special or keeps it.
+    let used = Line { middle: "-", front: 2, ..gap(60, 60, 60, 0, 1, 67, 3) }
+    for (name, line) in [("raise-copy-67", used), ("raise-copy-95", cross(95, 2))] {
+        all.push(Case {
+            name: name.clone(), sectors: [sector(0, 128), sector(0, 128, 9, 3), sector(16, 128, 9, 0, OTHER)]
+            lines: [line.clone()], joins: [(1, 2)], moves: commands.at(50, [(3, AHEAD), (6, USE)])
+        })
+    }
+    // A door's special on a lift changes how long it waits: for ever, then a tic. On a ceiling it changes the
+    // speed to almost nothing backwards, then forwards. The second line stops the mover first.
+    for (special, stop) in [(88i64, 0i64), (88, 89), (73, 0), (73, 74)] {
+        for uses in [1u64, 2] {
+            let given = [(17 + 3 * use, USE) for use in 0..uses]
+            given.push((3, AHEAD))
+            given.push((15, TURN))
+            all.push(Case {
+                name: "turned-$special-$stop-$uses", sectors: [sector(0, 128, 0, 3), sector(-20, 128)]
+                lines: [over(22, special), over(28, stop), door(.North, 1, behind: 0)], joins: [(0, 1)]
+                moves: commands.at(50, given)
+            })
+        }
+    }
+    // v1.9 has room for 30 lifts. It has it for 30 ceilings too, but more of them move, and never stop or end.
+    // The next two find room only if the first 30 have ended.
+    for (name, count) in [("lift-30", 30i64), ("stop-lift-31", 31)] {
+        let sectors: Vec<maps.Sector> = [sector(0, 128)]
+        for _ in 0..count { sectors.push(sector(0, 128, 0, 3)) }
+        all.push(Case {
+            name: name.clone(), sectors, lines: [door(.East, 62, behind: 0)], joins: [(at, 0) for at in 1..=count]
+            moves: commands.at(20, [(3, USE)])
+        })
+    }
+}
+
+priv fn ceilings(mut all: Vec<Case>) {
+    // The player crosses seven lines, one after the other. Both tags start, one of them stops, a line of another
+    // kind and one with the other tag do not wake it, and one of its own does. Then the other tag stops.
+    for (name, cycle, other, stop, once) in [("lift", 87i64, 53i64, 89i64, 88i64), ("ceiling", 73, 77, 74, 72)] {
+        let lines: Vec<Line> = []
+        for (special, tag) in [(cycle, 3i64), (other, 4), (stop, 3), (once, 3), (other, 4), (cycle, 3), (stop, 4)] {
+            lines.push(over(28 + 17 * lines.len().to_i64(), special, tag))
+        }
+        all.push(Case {
+            name: "$name-cycle"
+            sectors: [sector(0, 128), sector(0, 128, 0, 3), sector(-20, 100), sector(30, 128, 0, 3), sector(0, 90, 0, 4)]
+            lines, joins: [(1, 2), (3, 2), (4, 2)], moves: commands.at(320, [(3 + 17 * at, AHEAD) for at in 0..7])
+        })
+    }
+    for stop in [0i64, 74] {
+        let sectors: Vec<maps.Sector> = [sector(0, 128)]
+        for i in 0..34 { sectors.push(sector(0, 20, 0, if i < 32 { 3 } else { 4 })) }
+        all.push(Case {
+            name: "ceiling-34-$stop", sectors
+            lines: [door(.East, 43, behind: 0), over(10, stop), gap(0, 60, 60, 60, 0, 43, 4)]
+            joins: [(at, 0) for at in 1..35i64], moves: commands.at(70, [(3, USE), (5, BACK), (30, TURN), (32, USE)])
+        })
+    }
+    // A crusher hurts the player and a barrel, whose blast hurts too, and goes over what is left of them. On its
+    // way up it hurts nobody. The ceiling is low, so that it soon comes down again.
+    for special in [73i64, 77, 141] {
+        all.push(Case {
+            name: "crush-$special", sectors: [sector(0, 80, 0, 3)], lines: [over(22, special)]
+            things: [thing(100, 20, 2035), thing(-100, 0, 2014), thing(-100, 100, 2028), thing(-300, -300, 2035)]
+            moves: walk(450)
+        })
+    }
+    all.append_move([
+        // Stopped after the barrel's first wound and started again, it goes on slowly.
+        Case {
+            name: "crush-stop", sectors: [sector(0, 128), sector(0, 80, 0, 3)]
+            lines: [over(24, 73), over(48, 74), gap(100, 60, 100, 140, 1)], things: [thing(100, 100, 2035)]
+            moves: commands.play(140, [(3, 3, AHEAD), (40, 41, AHEAD), (80, 82, BACK)])
+        }
+        // These two stop at whoever stands below, and go on afterwards, the second one slowly.
+        Case {
+            name: "lower-41", sectors: [sector(0, 128), sector(0, 70, 0, 3)]
+            lines: [door(.East, 41, behind: 0), gap(30, 0, 30, 60, 1)]
+            moves: commands.play(160, [(3, 3, USE), (60, 62, BACK)])
+        }
+        Case {
+            name: "lower-72", sectors: [sector(0, 128), sector(0, 70, 0, 3)], lines: [over(22, 72), gap(30, 0, 30, 60, 1)]
+            moves: commands.play(160, [(3, 3, AHEAD), (60, 62, BACK)])
+        }
+        // The highest neighbour lies below the ceiling, so it jumps down there. Without neighbours it goes to 0.
+        Case {
+            name: "ceiling-raise"
+            sectors: [sector(0, 128), sector(0, 200, 0, 3), sector(0, 100, 0, 3), sector(-90, -30, 0, 3)]
+            lines: [over(22, 40)], joins: [(1, 0), (2, 0), (3, NOTHING)], moves: walk(50)
+        }
+    ])
+}
+
+priv fn teleports(mut all: Vec<Case>) {
+    all.append_move([
+        // A player arrives in a wall, on an item that stays, and on two barrels, first the one in the west. A third one
+        // is just not in the way.
+        Case {
+            name: "teleport-barrels", sectors: [sector(0, 128, 0, 3)], lines: [over(22, 97), wall(-128, -170, -128, -90)]
+            things: [
+                thing(-128, -128, 14), thing(-108, -148, 2035), thing(-150, -108, 2035), thing(-128, -128, 2014)
+                thing(-102, -128, 2035), thing(200, 200, 14)
+            ]
+            moves: walk(60)
+        }
+        // From behind, nothing happens, but the special is gone. A second one works again.
+        Case {
+            name: "teleport-back", sectors: [sector(0, 128, 0, 3)]
+            lines: [gap(22, 0, 22, 60, 0, 39, 3), gap(30, 0, 30, 60, 0, 97, 3)], things: [thing(-200, -200, 14)]
+            moves: commands.at(60, [(3, AHEAD), (30, BACK), (31, BACK)])
+        }
+        // A pushed barrel crosses a teleporter and a lift's line in one move. Another one at the destination blocks it, but
+        // the lift's line no longer counts.
+        Case {
+            name: "teleport-blocked", sectors: [sector(0, 128, 0, 3), sector(0, 128, 0, 4), sector(0, 128, 0, 5)]
+            lines: [over(22, 97), gap(-240, -73, -140, -73, 0, 88, 5), gap(-240, -72, -140, -72, 0, 97, 4)]
+            things: [
+                thing(-200, -200, 14), thing(300, 0, 14), thing(310, 0, 2035), thing(-200, -200, 2035)
+                thing(-200, -75, 2035)
+            ]
+            moves: walk(60), east: Part { from: 200, sector: 1 }
+        }
+        // The player falls over a teleporter, faster than what makes a sound on landing.
+        Case {
+            name: "teleport-falling", sectors: [sector(0, 128, 0, 3), sector(-400, 128)]
+            lines: [Line { middle: "-", front: 1, ..gap(150, 60, 150, 0, 1, 97, 3) }], things: [thing(-200, -200, 14)]
+            moves: commands.play(60, [(1, 39, AHEAD)]), east: Part { from: 40, sector: 1 }
+        }
+    ])
+    // One move crosses several lines, the last one first. After a teleport the others no longer count. If it
+    // leads nowhere or does not work for players, they do.
+    for (special, place) in [(97i64, 14i64), (97, 2014), (126, 14)] {
+        all.push(Case {
+            name: "teleport-lines-$special-$place", sectors: [sector(0, 128, 0, 3), sector(0, 128, 0, 4)]
+            lines: [over(21, 81, 4), over(22, special), over(23, 88, 4)], things: [thing(200, -200, place)]
+            moves: commands.at(20, [(9, go(127))])
+        })
+    }
+    // The blast of the barrel where the player arrives pushes two others over lines, of which the first is only for
+    // players. One of them arrives in the east, and then it is in the way of the other.
+    for (special, lift) in [(39i64, 10i64), (97, 88), (125, 4), (126, 2)] {
+        all.push(Case {
+            name: "teleport-pushed-$special", sectors: [sector(0, 128, 0, 3), sector(0, 128, 0, 4), sector(0, 128, 0, 5)]
+            lines: [
+                over(22, 97), gap(-240, -72, -140, -72, 0, 86, 5), gap(-240, -70, -140, -70, 0, lift, 5)
+                gap(-240, -68, -140, -68, 0, special, 4)
+            ]
+            things: [
+                thing(-200, -200, 14), thing(300, 0, 14), thing(-200, -200, 2035), thing(-200, -75, 2035)
+                thing(-176, -75, 2035)
+            ]
+            moves: walk(60), east: Part { from: 200, sector: 1 }
+        })
+    }
+}
+
+priv fn exits(mut all: Vec<Case>) {
+    // The second exit of a move decides. The next two presses of use end the intermission.
+    for (first, second) in [(52i64, 124i64), (124, 52)] {
+        all.push(Case {
+            name: "exit-$first-$second", sectors: [sector(0, 128)], lines: [over(21, second), over(22, first)]
+            moves: commands.at(60, [(20, go(127)), (23, USE), (25, USE), (27, USE), (45, AHEAD)])
+        })
+    }
+    let next: Vec<(u64, commands.Command)> = [(140, USE), (142, USE), (144, USE)]
+    all.append_move([
+        // The game stands still in the tic in which the player would cross an exit, and in the first ones of the next level.
+        Case {
+            name: "exit-paused", sectors: [sector(0, 128)], lines: [over(26, 52)]
+            moves: commands.at(80, [
+                (20, go(127)), (21, commands.PAUSE), (26, commands.PAUSE), (28, USE), (30, USE), (32, USE)
+                (43, commands.PAUSE), (50, commands.PAUSE)
+            ])
+        }
+        // The floor kills a running player, whose body slides over an exit later or in the tic of the death. If the
+        // player presses use in the tic of the exit, this level starts again.
+        Case { name: "exit-dead", sectors: [sector(0, 128, 16)], lines: [over(100, 52)], moves: dying(next) }
+        Case { name: "exit-dying", sectors: [sector(0, 128, 16)], lines: [over(70, 52)], moves: dying(next) }
+        Case { name: "restart-exit", sectors: [sector(0, 128, 16)], lines: [over(100, 52)], moves: dying([(133, USE)]) }
+        // The floor kills the player, who still uses an exit in the same turn.
+        Case {
+            name: "exit-dying-use", sectors: [sector(0, 128, 16)], lines: [door(.East, 11, behind: 0)]
+            moves: commands.play(180, [(129, 129, USE), (131, 131, USE), (133, 133, USE), (135, 145, USE)])
+        }
+    ])
+}
+
+/// Runs until the floor has killed the player.
+priv fn dying(given: [(u64, commands.Command)]) -> Vec<commands.Command> {
+    let made = commands.play(180, [(121, 129, AHEAD)])
+    for (tic, command) in given { made[tic - 1] = command }
+    made
+}
+
+/// The lumps of the map after its name.
+priv fn Case.lumps(case: Case) -> Vec<Vec<u8>> {
+    let size: i64 = 384
+    let lines: Vec<Line> = [
+        wall(-size, -size, -size, size)
+        wall(-size, size, size, size)
+        // The wall in the east gives its part of the map the sector.
+        Line { front: case.east.sector, ..wall(size, size, size, -size) }
+        wall(size, -size, -size, -size)
+    ]
+    lines.append_cloned(case.lines)
+    for i in 0..case.joins.len() { lines.push(far(i.to_i64(), case.joins[i].0, case.joins[i].1)) }
+    let sectors = case.sectors.clone()
+    if sectors.is_empty() {
+        // Only the maps that use them have the timed doors.
+        let last = BURNING
+        for line in lines { last = std.num.max(last, line.behind ?? 0) }
+        sectors = common_sectors()
+        sectors.truncate(last.to_u64() + 1)
+    }
+
+    let things: Vec<i64> = [case.start.x, case.start.y, case.start.angle, 1, 7]
+    for thing in case.things { things.append_move([thing.x, thing.y, 0, thing.number, 7]) }
+    let vertices: Vec<i64> = []
+    let sides: Vec<maps.Side> = []
+    let records: Vec<i64> = []
+    for line in lines {
+        let vertex = vertices.len().to_i64() / 2
+        let side = sides.len().to_i64()
+        vertices.append_move([line.x1, line.y1, line.x2, line.y2])
+        sides.push(maps.Side {
+            upper: line.upper.clone(), lower: line.lower.clone(), middle: line.middle.clone(), sector: line.front
+        })
+        let back = maps.NONE
+        if line.behind is .Some(behind) {
+            back = side + 1
+            sides.push(maps.Side { sector: behind })
+        }
+        records.append_move([vertex, vertex + 1, line.flags, line.special, line.tag, side, back])
+    }
+    // Walls 0 and 1 are the west part, walls 2 and 3 the east part. The front of the node is in the east.
+    let segs: Vec<i64> = [0, 1, 0x4000, 0, 0, 0, 2, 3, 0, 1, 0, 0, 4, 5, 0xC000, 2, 0, 0, 6, 7, 0x8000, 3, 0, 0]
+    let node: Vec<i64> = [
+        case.east.from, -size, 0, 2 * size, size, -size, -size, size, size, -size, -size, size, 0x8001, 0x8000
+    ]
+    [
+        maps.words(things)
+        maps.words(records)
+        maps.sides(sides)
+        maps.words(vertices)
+        maps.words(segs)
+        maps.words([2, 0, 2, 2])
+        maps.words(node)
+        maps.sectors(sectors)
+        Vec.zeroed_u8(sectors.len() * sectors.len() / 8 + 1)
+        blockmap(lines)
+    ]
+}
+
+/// Eight blocks in both directions. The list of each begins with 0.
+priv fn blockmap(lines: [Line]) -> Vec<u8> {
+    let places: Vec<i64> = [-512, -512, 8, 8]
+    let lists: Vec<i64> = []
+    for at in 0..64i64 {
+        let x = at % 8 * 128 - 512
+        let y = at / 8 * 128 - 512
+        places.push(4 + 64 + lists.len().to_i64())
+        lists.push(0)
+        for i in 0..lines.len() {
+            let line = lines[i]
+            let across = std.num.min(line.x1, line.x2) < x + 128 && std.num.max(line.x1, line.x2) >= x
+            if across && std.num.min(line.y1, line.y2) < y + 128 && std.num.max(line.y1, line.y2) >= y {
+                lists.push(i.to_i64())
+            }
+        }
+        lists.push(maps.NONE)
+    }
+    places.append_move(lists)
+    maps.words(places)
+}
+
+pub fn make() -> Vec<files.File> {
+    let all: Vec<Case> = []
+    movement(mut all)
+    doors(mut all)
+    switches(mut all)
+    floors(mut all)
+    stairs(mut all)
+    lifts(mut all)
+    ceilings(mut all)
+    teleports(mut all)
+    exits(mut all)
+    let made: Vec<files.File> = []
+    for case in all {
+        let w = wad.Writer.new("PWAD")
+        w.add("E1M1", [])
+        let lumps = case.lumps()
+        for i in 0..lumps.len() { w.add("SMALL${i + 1}", lumps[i]) }
+        if case.name.starts_with("demo-") {
+            let both: Vec<commands.Command> = []
+            // The second player of a demo waits.
+            for command in case.moves { both.append_move([command, WAIT]) }
+            w.add("DEMO1", commands.Demo { monsters: true, players: [1, 2] }.bytes(both))
+        }
+        made.push(files.File { name: "${case.name}.wad", bytes: w.finish() })
+        let script: str = ""
+        for i in 0..case.moves.len() { script.push(case.moves[i].line(i + 1)) }
+        script.push("${case.moves.len()} end\n")
+        made.push(files.File { name: "${case.name}.script", bytes: std.bytes.of_str(script) })
+    }
+    made
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs } fails { tools.Error } {
+    if args.len() != 1 { fail tools.usage(HELP) }
+    files.write_all(args[0], make())?
+}

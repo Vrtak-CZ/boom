@@ -1,0 +1,52 @@
+30 down escape
+31 up escape
+40 mouse 0 -30
+41 mouse 0 -1
+45 mouse 0 -500
+47 mouse 0 -31
+52 mouse 0 31
+53 mouse 0 31
+60 mouse 40 40
+70 mouse 0 -31
+80 down mouse1
+81 mouse 0 -31
+95 mouse 1 0
+96 mouse 1 0
+97 up mouse1
+103 mouse 31 0
+112 mouse 0 -31
+118 mouse 0 -31
+124 mouse 0 -31
+130 mouse 31 0
+136 mouse -31 0
+142 mouse -31 31
+148 mouse 20 0
+149 mouse 20 0
+158 down mouse2
+160 mouse 0 -31
+171 mouse 0 0
+172 mouse 0 -31
+173 mouse 0 -31
+174 up mouse2
+180 mouse 0 -31
+190 down mouse1
+191 up mouse1
+210 down mouse3
+211 up mouse3
+220 down f10
+221 mouse 0 -31
+230 down mouse1
+231 up mouse1
+235 down n
+240 down f9
+241 mouse 0 -20
+242 mouse 0 -20
+250 down mouse1
+252 up mouse1
+253 down escape
+270 mouse 0 -10
+271 down mouse1
+272 down mouse2
+273 up mouse1
+274 up mouse2
+300 end

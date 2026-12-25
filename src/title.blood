@@ -1,0 +1,129 @@
+namespace boom
+
+/// The pictures and demos that take turns while no game runs, see `docs/behaviour/title.md`. A picture has
+/// the number of its tics, a demo has 0.
+priv const CIRCLE: [(str, u64); 6] = [("TITLEPIC", 171), ("DEMO1", 0), ("CREDIT", 201), ("DEMO2", 0), ("HELP2", 201), ("DEMO3", 0)]
+priv const DOOM2_CIRCLE: [(str, u64); 6] = [("TITLEPIC", 386), ("DEMO1", 0), ("CREDIT", 201), ("DEMO2", 0), ("TITLEPIC", 386), ("DEMO3", 0)]
+
+/// Where the title sequence is.
+priv struct Title {
+    /// Whether it runs, and no game.
+    priv on: bool = false
+    /// The entry that follows, and whether the next tic starts with it.
+    priv next: u64 = 0
+    priv due: bool = true
+    /// The picture that shows, or empty during a demo, and how many more tics it stays.
+    priv picture: str = ""
+    priv left: u64 = 0
+    /// What the demo's players do, and how many of the commands are used up.
+    priv players: Vec<u8> = []
+    priv commands: Vec<play.Command> = []
+    priv used: u64 = 0
+    /// Whether it is only the demo of `-playdemo`, at whose end the program ends.
+    priv single: bool = false
+}
+
+/// Lets the demo play next.
+priv fn take_demo(mut t: Title, demo: play.Demo) {
+    t.players = demo.players.clone()
+    t.commands = demo.commands.clone()
+    t.used = 0
+}
+
+/// Whether the demo of `-playdemo` has no command left for another tic.
+priv fn is_over(t: Title) -> bool { t.on && t.single && t.commands.len() - t.used < t.players.len() }
+
+/// Whether the title sequence takes what the menus have no use for, so that the controls learn nothing of it, not
+/// even that a key was let go. It does not before its first entry, after the end of a demo or an exit in it, before the
+/// level that follows, or after a new game or a save is chosen.
+priv fn title_takes(a: App, g: play.Game) -> bool {
+    let between = a.title.picture == "" && (a.title.due || g.level.exit.is_some() || wants_level(a))
+    a.title.on && !a.title.single && !between && !a.menu.wishes.any({ wish => wish.starts() })
+}
+
+/// What a pressed key or button does there.
+priv fn title_key(mut a: App, g: play.Game, key: Key) {
+    if key == .Function(12) && shows_level(a) && g.rules == .Cooperative {
+        a.menu.wishes.push(.Watch)
+    } else {
+        a.menu.show_main()
+    }
+}
+
+/// Shows the 3D view of the next player in the game, which can be the same.
+priv fn watch_next(mut g: play.Game) {
+    for _ in 0..4 {
+        g.watched = (g.watched + 1) % 4
+        if g.playing[g.watched] { return }
+    }
+}
+
+/// Goes on to the next entry of the title sequence. Returns whether that starts a level.
+priv fn next_entry(
+    mut a: App, mut s: Screen, mut g: play.Game, art: draw.Art, options: Options, tic: u64,
+) -> bool fails { Error } {
+    let clock = tic - 1 + a.wiped
+    ask_for_sounds(mut a, art.wad, mut g, clock)?
+    let (name, tics) = if g.doom2 { DOOM2_CIRCLE[a.title.next] } else { CIRCLE[a.title.next] }
+    a.title.next = (a.title.next + 1) % CIRCLE.len()
+    a.title.due = false
+    // The music keeps its own mark of the pause.
+    g.paused = false
+    a.title.left = tics
+    a.intermission.on = false
+    a.finale.on = false
+    if tics > 0 {
+        a.title.picture = name.clone()
+        // The very first picture appears without a wipe.
+        s.started = tic > 1
+        if name == "TITLEPIC" { play_title_track(mut a, art.wad, g) catch { e => fail Error { message: "$e" } } }
+        return false
+    }
+    let data = lump(art.wad, name)?
+    let demo = read_demo(name, data)?
+    let animated = g.level.animated
+    g = play.Game { leftovers: g.leftovers, ..demo_game(art, options, demo)? }
+    g.level.animated = animated
+    a.title.picture = ""
+    take_demo(mut a.title, demo)
+    start_game(mut a, mut s, mut g, art, map_name(art.wad, limited(art.wad, demo_map(demo))), clock)?
+    true
+}
+
+priv fn play_title_track(mut a: App, w: wad.Wad, g: play.Game) fails { sound.LumpError } {
+    a.sounds.play_track(w, if g.doom2 { b"D_DM2TTL" } else { sound.intro(w) }, false)?
+}
+
+/// The commands of the demo for a tic. At its end the level runs once more, without players 2 to 4 and the rules
+/// of a deathmatch, and the next entry is due.
+priv fn demo_commands(mut a: App, mut g: play.Game) -> [play.Command; 4] {
+    // The end marker is read after the dead have come back.
+    play.revive_players(mut g)
+    let current: [play.Command; 4] = [play.Command {}; 4]
+    let left = a.title.commands.len() - a.title.used
+    if left < a.title.players.len() {
+        a.title.due = true
+        if a.intermission.on { a.intermission.end_demo(g) }
+        // Their bodies still follow the last command that was read, also in this tic.
+        for player in 1u64..4 {
+            g.playing[player] = false
+            current[player] = g.players[player].command
+        }
+        g.multiplayer = false
+        g.rules = .Cooperative
+        // Nor do the options for monsters last.
+        a.extras = Extras {}
+        g.fast = g.skill == 5
+        // The bar and the view stay with the player they had.
+        g.listener = 0
+        // The end marker takes the place of a player's command. That player stands still.
+        for i in 0..left { current[a.title.players[i].to_u64()] = a.title.commands[a.title.used + i] }
+        current[a.title.players[left].to_u64()] = play.Command {}
+        return current
+    }
+    for player in a.title.players {
+        current[player.to_u64()] = a.title.commands[a.title.used]
+        a.title.used += 1
+    }
+    current
+}

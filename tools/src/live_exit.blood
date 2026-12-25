@@ -1,0 +1,43 @@
+namespace live_exit
+
+pub const HELP: str = """
+Goes through several levels in the window of build/boom under Xvfb by pressing the use key again and again, which
+works the exits and ends the intermissions. The recorded script, played again, must end in the same state and make
+the same pictures and sounds as the reference.
+
+    build/tools live-exit doom1.wad DIR
+
+In the WAD file the players of the first levels have to start at an exit that the use key works. DIR is an empty
+directory. It gets, besides other files, the picture between.miff. Needs Xvfb, xdotool and ImageMagick.
+"""
+
+priv fn check(iwad: str, dir: str) needs { std.sys.Host } fails { tools.Error } {
+    let level: Vec<str> = ["-iwad", iwad.clone(), "-warp", "1", "1", "-nomonsters"]
+    let screen = display.Display.open()?
+    defer screen.close()
+    let args = programs.words(level, ["-nosound", "-config", "$dir/kept", "--record-script", "$dir/script"])
+    let boom = screen.boom(args, [], .File { path: "$dir/state", append: false }, "$dir/err")?
+    defer programs.stop(move boom)
+    let w = screen.window(mut boom)?
+    w.drive("windowfocus ${w.number} sleep 1.5")?
+    for press in 1..33 {
+        w.drive("keydown space sleep 0.12 keyup space sleep 0.2")?
+        if press == 2 { w.shoot("$dir/between.miff")? }
+    }
+    w.close()?
+    let status = programs.wait(mut boom, programs.limit()?)?
+    if status != 0 { fail tools.Error { message: "status $status" } }
+    if files.read("$dir/err")?.len() > 0 { fail tools.Error { message: "it said something" } }
+
+    let again = programs.words(level, ["--script", "$dir/script"])
+    let _ = replay.boom(programs.words(again, ["--trace", "$dir/trace"]))?
+    if replay.starts("$dir/trace")? < 3 { fail tools.Error { message: "the keys do not lead to the third level" } }
+    if !replay.same_end("$dir/trace", "$dir/state")? { fail tools.Error { message: "the script ends in another state" } }
+    replay.same_reference("screen", again)?
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 2 { fail tools.usage(HELP) }
+    check(args[0], args[1]) catch { e => fail programs.failure("live exit ${args[0]}", e, args[1], ["err", "script"]) }
+    files.print("ok   live exit ${args[0]}\n")?
+}

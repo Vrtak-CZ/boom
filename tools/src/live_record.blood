@@ -1,0 +1,75 @@
+namespace live_record
+
+pub const HELP: str = """
+Records demos in the window of build/boom under Xvfb. They have to be there whether the window is closed, the menu
+ends the program or the game, or `q` ends the recording, and end in the state that the window had, also in the reference.
+
+    build/tools live-record doom1.wad
+
+Needs Xvfb and xdotool.
+"""
+
+/// The line of a state, without the hash at its end if only the number of tics counts.
+priv fn state(line: str, tics_only: bool) -> str {
+    let words = line.split(" ")
+    if tics_only { words[words.len() - 1] = "" }
+    std.text.join(words, " ")
+}
+
+priv fn check(iwad: str, dir: str) needs { std.sys.Host } fails { tools.Error } {
+    let screen = display.Display.open()?
+    defer screen.close()
+    for way in ["close", "menu", "game", "key"] {
+        let demo = "$dir/$way.lmp"
+        let wad = "$dir/$way.wad"
+        let boom = screen.boom(
+            [
+                "-iwad", iwad.clone(), "-skill", "4", "-nosound", "-nowipe", "-config", "$dir/settings"
+                "-record", "$dir/$way", "--record-script", "$dir/script",
+            ]
+            [], .File { path: "$dir/state", append: false }, "$dir/err",
+        )?
+        defer programs.stop(move boom)
+        let w = screen.window(mut boom)?
+        w.drive("windowfocus --sync ${w.number} sleep 0.2 keydown Left keydown Up sleep 0.4 mousemove_relative 40 0 keyup Left sleep 0.2 keyup Up")?
+        match way {
+            "close" => w.close()?
+            "menu" => w.drive("key --delay 100 F10 y")?
+            "game" => w.drive("key --delay 100 F7 y")?
+            _ => w.drive("keydown q")?
+        }
+        let status = programs.wait(mut boom, programs.limit()?)?
+        let said = files.read_text("$dir/err")?
+        let ends_well = match way {
+            "close" | "menu" => status == 0
+            _ => status == 1 && said.contains(": the demo $demo is recorded\n")
+        }
+        if !ends_well { fail tools.Error { message: "status $status after $way" } }
+        let recorded = files.read(demo)?
+        let moves: u64 = 0
+        for byte in recorded { if byte != 0 { moves += 1 } }
+        if moves < 40 { fail tools.Error { message: "nobody moves in the demo after $way" } }
+        let editor = edit_map.Editor.new(files.read(iwad)?, "E1M1")?
+        editor.lump("DEMO1", recorded)?
+        files.write(wad, editor.finish())?
+        let playback: Vec<str> = ["-iwad", wad.clone(), "-playdemo", "demo1"]
+        replay.same_reference("state", playback)?
+        let _ = replay.boom(programs.words(playback, ["-nowipe", "--trace", "$dir/trace"]))?
+        let trace = files.read_text("$dir/trace")?.lines()
+        let shown = files.read_text("$dir/state")?.lines()
+        // The level stands still under a menu, which the demo does not know. Then only the number of tics is the same.
+        let paused = way == "menu" || way == "game"
+        if trace.len() < 2 || shown.len() != 1 { fail tools.Error { message: "there is no state after $way" } }
+        if state(trace[trace.len() - 2], paused) != state(shown[0], paused) {
+            fail tools.Error { message: "the playback after $way ends in another state" }
+        }
+    }
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 1 { fail tools.usage(HELP) }
+    let folder = programs.folder()?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    check(args[0], folder.path()) catch { e => fail programs.failure("live record ${args[0]}", e, folder.path(), ["err"]) }
+    files.print("ok   live record ${args[0]}\n")?
+}

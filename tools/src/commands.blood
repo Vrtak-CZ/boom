@@ -1,0 +1,79 @@
+namespace commands
+
+/// What a player does in a tic, in the numbers of a script's `cmd`.
+@derive(Copy)
+pub struct Command {
+    pub forward: i64 = 0
+    pub side: i64 = 0
+    pub turn: i64 = 0
+    pub buttons: i64 = 0
+}
+
+pub const WAIT: Command = Command {}
+pub const USE: Command = Command { buttons: 2 }
+pub const PAUSE: Command = Command { buttons: 129 }
+
+/// The line of a script for player 1.
+pub fn Command.line(c: Command, tic: u64) -> str {
+    "$tic cmd 1 ${c.forward} ${c.side} ${c.turn} ${c.buttons}\n"
+}
+
+pub fn Command.waits(c: Command) -> bool {
+    c.forward == 0 && c.side == 0 && c.turn == 0 && c.buttons == 0
+}
+
+/// The commands of this many tics. `held` has the first tic, the last tic and the command between them. In
+/// the other tics the player waits.
+pub fn play(tics: u64, held: [(u64, u64, Command)]) -> Vec<Command> {
+    let made = Vec.filled(tics, WAIT)
+    for (first, last, command) in held {
+        for tic in first..=last { made[tic - 1] = command }
+    }
+    made
+}
+
+/// The same with commands of single tics.
+pub fn at(tics: u64, given: [(u64, Command)]) -> Vec<Command> {
+    play(tics, [(tic, tic, command) for (tic, command) in given])
+}
+
+/// The commands of several players as a demo has them: in each tic one of each. Ends with the shortest list.
+pub fn in_turn(players: [Vec<Command>]) -> Vec<Command> {
+    let given: Vec<Command> = []
+    if players.len() == 0 { return given }
+    for tic in 0..players[0].len() {
+        for own in players { if tic >= own.len() { return given } }
+        for own in players { given.push(own[tic]) }
+    }
+    given
+}
+
+/// What a demo says about its game.
+pub struct Demo {
+    pub version: u8 = 109
+    pub skill: u8 = 3
+    pub episode: u8 = 1
+    pub map: u8 = 1
+    /// 0 is co-op, 1 deathmatch and 2 altdeath.
+    pub rules: u8 = 0
+    pub fast: bool = false
+    pub monsters: bool = false
+    /// The player who sees the demo.
+    pub view: u8 = 1
+    /// Their numbers, from 1 to 4.
+    pub players: Vec<u8> = [1]
+}
+
+/// The whole demo. In each tic the players give their commands in turn.
+pub fn Demo.bytes(d: Demo, given: [Command]) -> Vec<u8> {
+    let data: Vec<u8> = [d.version, d.skill - 1, d.episode, d.map, d.rules, 0, if d.fast { 1 } else { 0 }]
+    data.push(if d.monsters { 0 } else { 1 })
+    data.push(d.view - 1)
+    for player in 1..=4u8 { data.push(if d.players.contains(player) { 1 } else { 0 }) }
+    for c in given {
+        // A demo has only the upper byte of a turn.
+        for number in [c.forward, c.side, c.turn >> 8, c.buttons] { data.push(number.to_u8()) }
+    }
+    data.push(0x80)
+    data
+}

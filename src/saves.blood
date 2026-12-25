@@ -1,0 +1,145 @@
+namespace boom
+
+// The files are Boom's own, see "Saves" in docs/behaviour/files.md: the name in 24 bytes, `SAVE_VERSION`, the length of
+// the content and its hash in 8 bytes each, then the content.
+
+/// The layout of `SavedGame`. Any change of it needs another text of the same length here. There is no code for older
+/// ones.
+priv const SAVE_VERSION: str = "boom save 04\n"
+priv const SLOT_NAME_SIZE: u64 = 24
+
+@derive(play.Kept)
+priv struct SavedGame {
+    /// The number of the WAD files, see `play.Save.fingerprint`.
+    priv fingerprint: u64
+    /// The lines that the automap shows.
+    priv seen: Vec<bool>
+    priv level: play.Save
+}
+
+priv fn save_path(slot: u64) -> str { "boomsav$slot.dsg" }
+
+/// Reads the names in the slots, if a menu that shows them has just opened.
+priv fn read_slots(mut m: ui.Menu) needs { std.sys.Fs } {
+    if !std.mem.take(mut m.opens_slots) { return }
+    let names: [Option<str>; 6] = [.None, .None, .None, .None, .None, .None]
+    for slot in 0..names.len() {
+        // One that cannot be read counts as a free slot, like a missing one.
+        let data = std.sys.Fs.read(save_path(slot)) catch { std.sys.IoError { .. } => [] }
+        if data.len() >= SLOT_NAME_SIZE { names[slot] = .Some(name_of(data)) }
+    }
+    m.name_slots(names)
+}
+
+/// The name at the start of a file. A letter that no menu can type shows as a gap.
+priv fn name_of(data: [u8]) -> str {
+    let name = ""
+    for c in data[..SLOT_NAME_SIZE] {
+        if c == 0 { break }
+        name.push(std.text.from_scalar(if c < 128 { c.to_u32() } else { ' ' }))
+    }
+    name
+}
+
+/// The bytes of a save file.
+priv fn save_file(name: str, w: wad.Wad, g: play.Game, seen: Vec<bool>) -> std.bytes.Bytes fails { Error } {
+    let level = play.save(g)
+    if !level.fits(g.level) { fail Error { message: "the save is larger than v1.9 allows" } }
+    let content: buf<u8> = std.buf.new()
+    SavedGame { fingerprint: level.fingerprint(w, g.textures) ?? 0, seen: seen.clone(), level }.pack(mut content)
+    let out = std.bytes.Bytes.new()
+    out.push_str(name)
+    while out.len() < SLOT_NAME_SIZE { out.push_byte(0) }
+    out.push_str(SAVE_VERSION)
+    out.push_u64_le(content.len())
+    out.push_u64_le(std.hash.fnv1a(content.view_of()))
+    out.push_bytes(content.view_of())
+    out
+}
+
+/// Reads a save file. None if another version wrote it.
+priv fn read_save(data: [u8]) -> Option<SavedGame> fails { Error } {
+    let head = SLOT_NAME_SIZE + SAVE_VERSION.len()
+    if data.len() < head || data[SLOT_NAME_SIZE..head] != std.bytes.of_str(SAVE_VERSION) { return .None }
+    let start = head + 16
+    if data.len() < start { fail Error { message: "the save is cut off" } }
+    let length = std.bytes.load_u64_le(data, head)
+    if length > data.len() - start { fail Error { message: "the save is cut off" } }
+    let content = data[start..start + length]
+    // It keeps every damaged number out of the game.
+    if std.hash.fnv1a(content) != std.bytes.load_u64_le(data, head + 8) { fail Error { message: "the save is damaged" } }
+    try {
+        let r = bind.reader(content)?
+        .Some(SavedGame.unpack(content, mut r)?)
+    } catch { _ => fail Error { message: "the save is damaged" } }
+}
+
+/// Saves the game, before the tic after the one that asked for it. The old file stays until the new one is complete.
+priv fn save_game(
+    mut a: App, mut s: Screen, w: wad.Wad, g: play.Game, slot: u64,
+) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let name = std.mem.take(mut a.save_name)
+    // A demo has typed none.
+    let file = save_file(if name == "" { "DEMO SAVE" } else { name }, w, g, s.renderer.seen)?
+    let path = save_path(slot)
+    let done = try {
+        // It writes another file and renames it.
+        std.sys.Fs.write(path, file.into_vec())?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("boom: $path: not saved: $kind")
+            false
+        }
+    }
+    s.line.tell(.Saved(done))
+}
+
+/// Loads the game in a slot in place of the running one. Returns whether it did: a file of another version changes
+/// nothing.
+priv fn load_game(
+    mut a: App, mut s: Screen, mut g: play.Game, art: draw.Art, slot: u64, clock: u64,
+) -> bool needs { std.sys.Fs } fails { Error } {
+    let path = save_path(slot)
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail Error { message: "$path: $kind" } }
+    let read = read_save(data) catch { Error { message } => fail Error { message: "$path: $message" } }
+    let .Some(saved) = read else { return false }
+    if saved.level.fingerprint(art.wad, g.textures) != .Some(saved.fingerprint) {
+        fail Error { message: "$path: the save belongs to other WAD files" }
+    }
+    ask_for_sounds(mut a, art.wad, mut g, clock)?
+    if g.paused { a.sounds.pause_track(false) }
+    g.paused = false
+    g.skill = saved.level.skill_when_loaded()
+    g.nomonsters = a.extras.nomonsters
+    g.fast = a.extras.fast
+    g.respawn = a.extras.respawn
+    g.playing = saved.level.playing()
+    g.players = [play.Player {}, play.Player {}, play.Player {}, play.Player {}]
+    g.viewpoint = 0
+    g.listener = 0
+    g.watched = 0
+    g.random = 0
+    a.title.on = false
+    a.title.picture = ""
+    // As in v1.9 the skill counts as that of the last game too, so only the option changes the pace, or a save of skill 0.
+    a.pace.skill = saved.level.skill
+    start_game(mut a, mut s, mut g, art, saved.level.map, clock)?
+    s.renderer.seen = saved.seen.clone()
+    play.restore(mut g, saved.level)
+    true
+}
+
+/// Asks for the save that `-loadgame` names, which then starts in the first tic. Here another version is an error.
+priv fn load_first(mut a: App, word: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    // A demo can save in two slots more than the menus.
+    let wrong = "-loadgame: there is no slot '$word'"
+    let slot = std.num.parse_u64(word) catch { _ => fail Error { message: wrong } }
+    if slot > 7 { fail Error { message: wrong } }
+    let path = save_path(slot)
+    let data = std.sys.Fs.read(path)?
+    let read = read_save(data) catch { Error { message } => fail Error { message: "$path: $message" } }
+    if read is .None { fail Error { message: "$path: not a save of this version" } }
+    a.title.due = false
+    a.menu.wishes.push(.Load(slot))
+}

@@ -1,0 +1,222 @@
+namespace play
+
+// The rules are those of docs/behaviour/movers.md.
+
+/// How fast a door moves in a tic.
+priv const DOOR_SPEED: i32 = 2 << 16
+priv const FAST_DOOR_SPEED: i32 = 8 << 16
+/// Tics that a normal door stays open, and that one which opens again stays closed.
+priv const OPEN_TICS: i32 = 150
+priv const CLOSED_TICS: i32 = 30 * 35
+
+@derive(play.Kept)
+pub struct Door {
+    pub sector: SectorId
+    pub kind: DoorKind
+    pub motion: DoorMotion
+    pub speed: i32 = DOOR_SPEED
+    /// The height when open, and how long it stays so.
+    pub top: i32 = 0
+    pub wait: i32 = 0
+    /// Tics until it moves.
+    pub left: i32 = 0
+    /// It keeps its slot, but no longer exists.
+    pub removed: bool = false
+}
+
+@derive(Copy, Eq, play.Kept)
+pub enum DoorKind {
+    /// Opens, waits and closes.
+    Normal
+    Open
+    Close
+    /// Closes, waits and opens.
+    Reopen
+    /// First waits for a long time, then becomes a normal one.
+    Delayed
+}
+
+@derive(Copy, Eq, play.Kept)
+pub enum DoorMotion {
+    Up
+    Down
+    /// At one end.
+    Hold
+    /// Before it ever moves.
+    First
+}
+
+/// A door that closes 30 seconds after the level starts. v1.9 never sets its height and wait.
+priv fn spawn_closing_door(mut g: Game, sector: SectorId) {
+    add_door(mut g, Door { sector, kind: .Normal, motion: .Hold, left: 30 * 35 })
+}
+
+/// A door that opens 5 minutes after the level starts.
+priv fn spawn_delayed_door(mut g: Game, sector: SectorId) {
+    let top = open_height(g.level, sector)
+    add_door(mut g, Door { sector, kind: .Delayed, motion: .First, top, wait: OPEN_TICS, left: 5 * 60 * 35 })
+}
+
+/// Starts a door in each sector with a tag, unless something moves it. Returns whether any started.
+priv fn start_doors(mut g: Game, tag: i32, kind: DoorKind, speed: i32) -> bool {
+    let started = false
+    for sector in tagged_sectors(g.level, tag) {
+        let at = sector.index.to_u64()
+        if g.level.sectors[at].mover is .Some(_) { continue }
+        started = true
+        start_door(mut g, sector, kind, speed)
+        let door: view Door = g.doors[g.doors.len() - 1]
+        if door.motion == .Down {
+            start_sound(mut g, closing_sound(speed), .Sector(sector))
+        } else if door.top != g.level.sectors[at].ceiling {
+            start_sound(mut g, opening_sound(speed), .Sector(sector))
+        }
+    }
+    started
+}
+
+/// Moves the door behind a line. A line that works again turns a door that already moves around.
+priv fn use_door(mut g: Game, id: MobjId, line: u64, kind: DoorKind, speed: i32, again: bool) {
+    // v1.9 reads other memory here, and the reference stops.
+    let .Some(sector) = g.level.lines[line].back_sector else {
+        g.refused = "line $line opens a door behind it, but has no second side"
+        return
+    }
+    if again {
+        if g.level.sectors[sector.index.to_u64()].mover is .Some(mover) {
+            turn_mover(mut g, mover, g.mobjs[id.index.to_u64()].player is .Some(_))
+            return
+        }
+    }
+    start_sound(mut g, opening_sound(speed), .Sector(sector))
+    start_door(mut g, sector, kind, speed)
+    if !again { g.level.lines[line].special = 0 }
+}
+
+/// Turns a door around. As in v1.9, one of the other movers gets 1 or -1 where a door has its direction.
+priv fn turn_mover(mut g: Game, mover: Thinker, by_player: bool) {
+    match mover {
+        .Door(index) => {
+            let door = index.to_u64()
+            if g.doors[door].motion == .Down {
+                g.doors[door].motion = .Up
+            } else if by_player {
+                g.doors[door].motion = .Down
+                g.doors[door].left = 0
+            }
+        }
+        .Floor(index) => {
+            let floor = index.to_u64()
+            let .Some(change) = g.floors[floor].surface else { return }
+            g.floors[floor].surface = .Some(Surface { special: turned(change.special, by_player), ..change })
+        }
+        .Lift(index) => g.lifts[index.to_u64()].wait = turned(g.lifts[index.to_u64()].wait, by_player)
+        .Ceiling(index) => g.ceilings[index.to_u64()].speed = turned(g.ceilings[index.to_u64()].speed, by_player)
+        .Mobj(_) | .Blink(_) | .Strobe(_) | .Glow(_) | .Fire(_) => {}
+    }
+}
+
+/// A monster only turns up what goes down.
+priv fn turned(value: i32, by_player: bool) -> i32 { if value == -1 { 1 } else if by_player { -1 } else { value } }
+
+priv fn start_door(mut g: Game, sector: SectorId, kind: DoorKind, speed: i32) {
+    let motion: DoorMotion = if kind == .Close || kind == .Reopen { .Down } else { .Up }
+    let top = if kind == .Reopen { g.level.sectors[sector.index.to_u64()].ceiling } else { open_height(g.level, sector) }
+    add_door(mut g, Door { sector, kind, motion, speed, top, wait: if kind == .Normal { OPEN_TICS } else { 0 } })
+}
+
+priv fn add_door(mut g: Game, move door: Door) {
+    let thinker = Thinker.Door { index: g.doors.len().to_u32() }
+    g.level.sectors[door.sector.index.to_u64()].mover = .Some(thinker)
+    g.order.push(thinker)
+    g.doors.push(door)
+}
+
+priv fn door_turn(mut g: Game, index: u64) {
+    match g.doors[index].motion {
+        .Up => raise_door(mut g, index)
+        .Down => lower_door(mut g, index)
+        .Hold | .First => {
+            g.doors[index].left -= 1
+            if g.doors[index].left == 0 { end_wait(mut g, index) }
+        }
+    }
+}
+
+priv fn end_wait(mut g: Game, index: u64) {
+    let sector = g.doors[index].sector
+    if g.doors[index].kind == .Normal {
+        g.doors[index].motion = .Down
+        start_sound(mut g, closing_sound(g.doors[index].speed), .Sector(sector))
+        return
+    }
+    if g.doors[index].kind == .Delayed { g.doors[index].kind = .Normal }
+    g.doors[index].motion = .Up
+    start_sound(mut g, .Doropn, .Sector(sector))
+}
+
+/// One that somebody turned up although it only closes stays at the top.
+priv fn raise_door(mut g: Game, index: u64) {
+    let sector = g.doors[index].sector
+    let speed = g.doors[index].speed
+    let top: i32 = g.doors[index].top
+    if move_ceiling(mut g, sector, true, speed, top, .Never) != .Arrived { return }
+    match g.doors[index].kind {
+        .Normal => {
+            g.doors[index].motion = .Hold
+            g.doors[index].left = g.doors[index].wait
+        }
+        .Open | .Reopen => end_door(mut g, index)
+        .Close | .Delayed => {}
+    }
+}
+
+/// One that somebody turned down although it only opens stays at the bottom.
+priv fn lower_door(mut g: Game, index: u64) {
+    let sector = g.doors[index].sector
+    let speed = g.doors[index].speed
+    let kind = g.doors[index].kind
+    match move_ceiling(mut g, sector, false, speed, g.level.sectors[sector.index.to_u64()].floor, .Never) {
+        .Moved => {}
+        .Blocked => {
+            if kind == .Close { return }
+            g.doors[index].motion = .Up
+            start_sound(mut g, .Doropn, .Sector(sector))
+        }
+        .Arrived => match kind {
+            .Normal | .Close => {
+                end_door(mut g, index)
+                if speed == FAST_DOOR_SPEED { start_sound(mut g, .Bdcls, .Sector(sector)) }
+            }
+            .Reopen => {
+                g.doors[index].motion = .Hold
+                g.doors[index].left = CLOSED_TICS
+            }
+            .Open | .Delayed => {}
+        }
+    }
+}
+
+/// The sector is free then, even if a second door still moves it.
+priv fn end_door(mut g: Game, index: u64) {
+    g.level.sectors[g.doors[index].sector.index.to_u64()].mover = .None
+    g.doors[index].removed = true
+}
+
+priv fn opening_sound(speed: i32) -> Sound { if speed == FAST_DOOR_SPEED { .Bdopn } else { .Doropn } }
+
+priv fn closing_sound(speed: i32) -> Sound { if speed == FAST_DOOR_SPEED { .Bdcls } else { .Dorcls } }
+
+/// 4 units below the lowest ceiling around the sector.
+priv fn open_height(l: Level, sector: SectorId) -> i32 { lowest_ceiling(l, sector).wrapping_sub(4 << 16) }
+
+/// The lowest ceiling of the sector's neighbours, without its own.
+priv fn lowest_ceiling(l: Level, sector: SectorId) -> i32 {
+    let lowest = std.i32.MAX
+    for line in l.sectors[sector.index.to_u64()].lines {
+        if neighbour(l, line, sector) is .Some(other) {
+            lowest = std.num.min(lowest, l.sectors[other.index.to_u64()].ceiling)
+        }
+    }
+    lowest
+}

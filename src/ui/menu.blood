@@ -1,0 +1,544 @@
+namespace ui
+
+// docs/behaviour/menus.md describes all of this.
+
+@derive(Copy, Eq, std.arena.Ordinal)
+priv enum Page { Main, Episode, Skill, Options, Sound, Load, Save, Help, LastHelp }
+
+/// What `enter` does. The last four are sliders.
+@derive(Copy, Eq)
+priv enum Act {
+    /// The row has no picture, and the pointer passes it.
+    Blank
+    Go(Page)
+    NewGame
+    LoadMenu
+    SaveMenu
+    Quit
+    Episode { number: u64 }
+    Skill { number: i32 }
+    EndGame
+    Messages
+    Detail
+    Slot
+    Size
+    Mouse
+    Effects
+    Music
+}
+
+priv struct Item {
+    priv picture: str
+    /// The key that brings the pointer here.
+    priv letter: u8
+    priv act: Act
+}
+
+priv const MAIN: [Item; 6] = [
+    Item { picture: "M_NGAME", letter: 'N', act: .NewGame }
+    Item { picture: "M_OPTION", letter: 'O', act: .Go(.Options) }
+    Item { picture: "M_LOADG", letter: 'L', act: .LoadMenu }
+    Item { picture: "M_SAVEG", letter: 'S', act: .SaveMenu }
+    Item { picture: "M_RDTHIS", letter: 'R', act: .Go(.Help) }
+    Item { picture: "M_QUITG", letter: 'Q', act: .Quit }
+]
+priv const DOOM2_MAIN: [Item; 5] = [MAIN[0], MAIN[1], MAIN[2], MAIN[3], MAIN[5]]
+priv const EPISODES: [Item; 3] = [
+    Item { picture: "M_EPI1", letter: 'K', act: .Episode { number: 1 } }
+    Item { picture: "M_EPI2", letter: 'T', act: .Episode { number: 2 } }
+    Item { picture: "M_EPI3", letter: 'I', act: .Episode { number: 3 } }
+]
+priv const SKILLS: [Item; 5] = [
+    Item { picture: "M_JKILL", letter: 'I', act: .Skill { number: 1 } }
+    Item { picture: "M_ROUGH", letter: 'H', act: .Skill { number: 2 } }
+    Item { picture: "M_HURT", letter: 'H', act: .Skill { number: 3 } }
+    Item { picture: "M_ULTRA", letter: 'U', act: .Skill { number: 4 } }
+    Item { picture: "M_NMARE", letter: 'N', act: .Skill { number: 5 } }
+]
+priv const BLANK: Item = Item { picture: "", letter: 0, act: .Blank }
+priv const OPTIONS: [Item; 8] = [
+    Item { picture: "M_ENDGAM", letter: 'E', act: .EndGame }
+    Item { picture: "M_MESSG", letter: 'M', act: .Messages }
+    Item { picture: "M_DETAIL", letter: 'G', act: .Detail }
+    Item { picture: "M_SCRNSZ", letter: 'S', act: .Size }
+    BLANK
+    Item { picture: "M_MSENS", letter: 'M', act: .Mouse }
+    BLANK
+    Item { picture: "M_SVOL", letter: 'S', act: .Go(.Sound) }
+]
+priv const SOUNDS: [Item; 4] = [
+    Item { picture: "M_SFXVOL", letter: 'S', act: .Effects }
+    BLANK
+    Item { picture: "M_MUSVOL", letter: 'M', act: .Music }
+    BLANK
+]
+/// Of the menus for loading and saving.
+priv const SLOTS: [Item; 6] = [
+    Item { picture: "", letter: '1', act: .Slot }
+    Item { picture: "", letter: '2', act: .Slot }
+    Item { picture: "", letter: '3', act: .Slot }
+    Item { picture: "", letter: '4', act: .Slot }
+    Item { picture: "", letter: '5', act: .Slot }
+    Item { picture: "", letter: '6', act: .Slot }
+]
+priv const HELP: [Item; 1] = [Item { picture: "", letter: 0, act: .Go(.LastHelp) }]
+priv const LAST_HELP: [Item; 1] = [Item { picture: "", letter: 0, act: .Go(.Main) }]
+
+/// The tics that the pointer shows one of its two pictures.
+priv const POINTER_TICS: u64 = 8
+/// A name takes no more characters from here on.
+priv const NAME_LETTERS: u64 = 23
+priv const NAME_WIDTH: u64 = 176
+/// How far the mouse has to move for a key, and how long it then rests.
+priv const MOUSE_STEP: i32 = 30
+priv const MOVE_WAIT: u64 = 5
+priv const BUTTON_WAIT: u64 = 15
+
+priv const QUIT_SOUNDS: [play.Sound; 8] = [.Pldeth, .Dmpain, .Popain, .Slop, .Telept, .Posit1, .Posit3, .Sgtatk]
+priv const DOOM2_QUIT_SOUNDS: [play.Sound; 8] = [.Vilact, .Getpow, .Boscub, .Slop, .Skeswg, .Kntdth, .Bspact, .Sgtatk]
+
+/// A key as the menus know it.
+@derive(Copy, Eq, Show)
+pub enum MenuKey {
+    Up
+    Down
+    Left
+    Right
+    Enter
+    Escape
+    Backspace
+    Function(u8)
+    /// What the key types without `shift`, with letters as capitals.
+    Character(u8)
+    /// It has no use here, but closes a notice.
+    Other
+}
+
+/// What the menus, and a few other keys, ask of the program.
+@derive(Copy, Eq)
+pub enum Wish {
+    Sound(play.Sound)
+    /// The view one size larger or smaller.
+    Resize { larger: bool }
+    /// The other detail.
+    Detail
+    /// The next gamma setting.
+    Brighten
+    /// Messages on or off, the last one again, or a new one.
+    ToggleMessages
+    RepeatMessage
+    Tell { message: Message }
+    /// The 3D view of the next player, in a demo.
+    Watch
+    /// What a typed code does to the player, and the track that one asks for.
+    Cheat(play.Cheat)
+    Track { number: i32 }
+    /// The volume of the sound effects, or of the music, one step up or down.
+    Effects { louder: bool }
+    Music { louder: bool }
+    NewGame { episode: u64, map: u64, skill: i32 }
+    EndGame
+    Load { slot: u64 }
+    Quit
+}
+
+/// Who plays while a key comes in.
+@derive(Copy, Eq)
+pub enum Playing {
+    /// A demo or nobody.
+    Nobody
+    /// A person, in a level.
+    InLevel
+    /// A person, in an intermission or a finale.
+    Between
+}
+
+/// Whether it asks for another game.
+pub fn Wish.starts(w: Wish) -> bool { w is .NewGame { .. } | .Load { .. } }
+
+/// The slot of the quick save.
+@derive(Copy, Eq)
+priv enum QuickSlot {
+    None
+    /// The next save chooses it.
+    Next
+    Known { slot: u64 }
+}
+
+pub struct Menu {
+    /// Whether a menu or a prompt shows.
+    pub open: bool = false
+    /// What the program has to do now, in order. Whoever does it empties the list.
+    pub wishes: Vec<Wish> = []
+    /// The slot that this tic's command has to save to.
+    pub save: Option<(u64, str)> = .None
+    /// How much a movement of the mouse counts, 0 to 9, or another number of the settings.
+    pub sensitivity: i32 = 5
+    /// The current menu, or the last one, and the item of the pointer.
+    priv page: Page = .Main
+    priv item: u64 = 0
+    /// Where the pointer goes when a menu opens.
+    priv remembered: [u64; 9] = [0, 0, 2, 0, 0, 0, 0, 0, 0]
+    priv prompt: Option<Prompt> = .None
+    priv episode: u64 = 1
+    /// The names in the slots, and whether there is a save.
+    priv names: [str; 6] = [FREE, FREE, FREE, FREE, FREE, FREE]
+    priv saved: [bool; 6] = [false; 6]
+    /// A menu with the slots has opened. Whoever reads the files takes this back and calls `name_slots`.
+    pub opens_slots: bool = false
+    /// The name from before, while a new one is typed.
+    priv typing: Option<str> = .None
+    priv quick: QuickSlot = .None
+    /// The finished tics of the whole run.
+    priv tics: u64 = 0
+    /// How far the mouse has moved to the front and to the right since its last key, and the last clock at which
+    /// it still rests.
+    priv front: i32 = 0
+    priv right: i32 = 0
+    priv rest: u64 = 0
+}
+
+pub fn Menu.new() -> Menu { Menu {} }
+
+/// Gives a pressed key to the menus, and tells whether they take it.
+pub fn Menu.press(mut m: Menu, w: wad.Wad, g: play.Game, key: MenuKey, playing: Playing, map_open: bool) -> bool fails { Error } {
+    if m.typing is .Some(_) {
+        m.type_key(w, key)?
+        return true
+    }
+    if m.prompt is .Some(prompt) { return m.answer(g, prompt, key) }
+    if !m.open { return m.open_with(g, key, playing, map_open) }
+    // Afterlight has one episode and no full-version menu.
+    let episodes = !g.doom2 && !w.iwad_has(b"AFTRLITE")
+    m.move_with(g, key, playing, episodes)
+}
+
+/// The keys that work without an open menu.
+priv fn Menu.open_with(mut m: Menu, g: play.Game, key: MenuKey, playing: Playing, map_open: bool) -> bool {
+    if key == .Character('-') || key == .Character('=') {
+        if map_open { return false }
+        m.sound(.Stnmov)
+        m.wishes.push(.Resize { larger: key == .Character('=') })
+        return true
+    }
+    if key == .Function(11) {
+        m.wishes.push(.Brighten)
+        return true
+    }
+    match key {
+        .Escape => {}
+        .Function(number) if number <= 10 => {}
+        _ => return false
+    }
+    m.sound(.Swtchn)
+    match key {
+        .Function(1) => m.show(if g.doom2 { .LastHelp } else { .Help })
+        .Function(2) => m.show_saves(playing)
+        .Function(3) => m.show_loads(g)
+        .Function(4) => {
+            m.show(.Sound)
+            m.item = 0
+        }
+        .Function(5) => m.wishes.push(.Detail)
+        .Function(6) => {
+            if playing == .Between { return true }
+            if playing == .Nobody {
+                m.sound(.Oof)
+            } else if m.quick is .Known { slot } {
+                m.ask(.QuickSave { slot })
+            } else {
+                m.quick = .Next
+                m.show(.Save)
+            }
+        }
+        .Function(7) => m.ask_to_end(g, playing)
+        .Function(8) => m.wishes.push(.ToggleMessages)
+        .Function(9) => m.ask(
+            if is_shared(g) { .NoQuickLoad } else if m.quick is .Known { slot } { .QuickLoad { slot } } else { .NoQuickSlot },
+        )
+        .Function(10) => m.ask(.Quit { text: m.tics % QUIT_TEXTS.len(), doom2: g.doom2 })
+        _ => m.show(.Main)
+    }
+    true
+}
+
+/// The keys of an open menu.
+priv fn Menu.move_with(mut m: Menu, g: play.Game, key: MenuKey, playing: Playing, episodes: bool) -> bool {
+    let items = items(m.page, g.doom2)
+    let act = items[m.item].act
+    match key {
+        .Down | .Up => {
+            loop {
+                m.item = (m.item + if key == .Down { 1 } else { items.len() - 1 }) % items.len()
+                m.sound(.Pstop)
+                if items[m.item].act != .Blank { break }
+            }
+        }
+        .Left | .Right => {
+            if act.is_slider() {
+                m.sound(.Stnmov)
+                m.slide(act, key == .Right)
+            }
+        }
+        .Enter => {
+            if m.page == .Load && !m.saved[m.item] { return true }
+            m.remember()
+            if act.is_slider() {
+                m.slide(act, true)
+                m.sound(.Stnmov)
+            } else {
+                m.choose(g, act, playing, episodes)
+                m.sound(.Pistol)
+            }
+        }
+        .Escape => {
+            m.remember()
+            m.open = false
+            m.sound(.Swtchx)
+        }
+        .Backspace => {
+            m.remember()
+            if back(m.page, g.doom2, episodes) is .Some(page) {
+                m.show(page)
+                m.sound(.Swtchn)
+            }
+        }
+        .Character(letter) => {
+            // The current item comes last.
+            for step in 1..=items.len() {
+                let item = (m.item + step) % items.len()
+                if items[item].letter == letter {
+                    m.item = item
+                    m.sound(.Pstop)
+                    return true
+                }
+            }
+            return false
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn Menu.choose(mut m: Menu, g: play.Game, act: Act, playing: Playing, episodes: bool) {
+    match act {
+        .Go(page) => m.show(page)
+        .NewGame => if is_shared(g) && playing != .Nobody { m.ask(.NoNewGame) } else { m.show(if episodes { .Episode } else { .Skill }) }
+        .LoadMenu => m.show_loads(g)
+        .SaveMenu => m.show_saves(playing)
+        .Quit => m.ask(.Quit { text: m.tics % QUIT_TEXTS.len(), doom2: g.doom2 })
+        .Episode { number } => {
+            if g.shareware && number > 1 {
+                m.ask(.FullVersion)
+                m.show(.Help)
+            } else {
+                m.episode = number
+                m.show(.Skill)
+            }
+        }
+        .Skill { number } => {
+            if number == 5 {
+                m.ask(.Nightmare)
+            } else {
+                m.start(number)
+                m.open = false
+            }
+        }
+        .EndGame => m.ask_to_end(g, playing)
+        .Messages => m.wishes.push(.ToggleMessages)
+        .Detail => m.wishes.push(.Detail)
+        .Slot if m.page == .Load => {
+            m.wishes.push(.Load { slot: m.item })
+            m.open = false
+        }
+        .Slot => {
+            m.typing = .Some(m.names[m.item].clone())
+            // As in v1.9, whoever typed this text gets an empty name too.
+            if m.names[m.item] == FREE { m.names[m.item] = "" }
+        }
+        .Blank | .Size | .Mouse | .Effects | .Music => {}
+    }
+}
+
+/// Moves a slider one step, up to its ends.
+priv fn Menu.slide(mut m: Menu, slider: Act, up: bool) {
+    match slider {
+        .Size => m.wishes.push(.Resize { larger: up })
+        .Mouse => m.sensitivity = math.slide(m.sensitivity, up, 9)
+        .Effects => m.wishes.push(.Effects { louder: up })
+        .Music => m.wishes.push(.Music { louder: up })
+        _ => {}
+    }
+}
+
+/// Gives a key to an open prompt, which then closes with the menu below it. A question takes only four keys.
+priv fn Menu.answer(mut m: Menu, g: play.Game, prompt: Prompt, key: MenuKey) -> bool {
+    let yes = key == .Character('Y')
+    if is_question(prompt) {
+        if !yes && key != .Character('N') && key != .Character(' ') && key != .Escape { return false }
+        if yes {
+            match prompt {
+                .Nightmare => m.start(5)
+                .EndGame => m.wishes.push(.EndGame)
+                .QuickSave { slot } => {
+                    m.save_to(slot)
+                    m.sound(.Swtchx)
+                }
+                .QuickLoad { slot } => {
+                    m.wishes.push(.Load { slot })
+                    m.sound(.Swtchx)
+                }
+                .Quit { .. } => {
+                    let choice = m.tics / 4 % QUIT_SOUNDS.len()
+                    if !is_shared(g) { m.sound(if g.doom2 { DOOM2_QUIT_SOUNDS[choice] } else { QUIT_SOUNDS[choice] }) }
+                    m.wishes.push(.Quit)
+                }
+                .NoGame | .FullVersion | .NoQuickSlot | .NoNewGame | .NoLoad | .NoQuickLoad | .NoEnd => {}
+            }
+        }
+    }
+    m.prompt = .None
+    m.open = false
+    m.sound(.Swtchx)
+    true
+}
+
+/// Gives a key to the name that is being typed.
+priv fn Menu.type_key(mut m: Menu, w: wad.Wad, key: MenuKey) fails { Error } {
+    match key {
+        .Backspace => {
+            let name: view str = m.names[m.item]
+            if !name.is_empty() { m.names[m.item] = name[..name.len() - 1].clone() }
+        }
+        .Escape => m.names[m.item] = std.mem.take(mut m.typing) ?? ""
+        .Enter => {
+            m.typing = .None
+            if !m.names[m.item].is_empty() { m.save_to(m.item) }
+        }
+        .Character(c) => {
+            let name: view str = m.names[m.item]
+            if name.len() < NAME_LETTERS && text_width(Letters.new(w)?, w, name)? < NAME_WIDTH { m.names[m.item].push(std.text.from_scalar(c.to_u32())) }
+        }
+        _ => {}
+    }
+}
+
+/// Saves under the name in a slot, and closes the menu.
+priv fn Menu.save_to(mut m: Menu, slot: u64) {
+    m.save = .Some((slot, m.names[slot].clone()))
+    m.open = false
+    if m.quick == .Next { m.quick = .Known { slot } }
+}
+
+priv fn Menu.start(mut m: Menu, skill: i32) { m.wishes.push(.NewGame { episode: m.episode, map: 1, skill }) }
+
+priv fn Menu.sound(mut m: Menu, sound: play.Sound) { m.wishes.push(.Sound(sound)) }
+
+priv fn Menu.remember(mut m: Menu) { m.remembered[m.page.index()] = m.item }
+
+priv fn Menu.ask(mut m: Menu, prompt: Prompt) {
+    m.prompt = .Some(prompt)
+    m.open = true
+}
+
+priv fn Menu.ask_to_end(mut m: Menu, g: play.Game, playing: Playing) {
+    if playing == .Nobody { m.sound(.Oof) } else { m.ask(if is_shared(g) { .NoEnd } else { .EndGame }) }
+}
+
+/// Opens the main menu without a sound, unless a menu is open.
+pub fn Menu.show_main(mut m: Menu) {
+    if !m.open { m.show(.Main) }
+}
+
+/// Opens a menu at its remembered item.
+priv fn Menu.show(mut m: Menu, page: Page) {
+    m.open = true
+    m.page = page
+    m.item = m.remembered[page.index()]
+    if page == .Load || page == .Save { m.opens_slots = true }
+}
+
+priv fn Menu.show_loads(mut m: Menu, g: play.Game) {
+    if is_shared(g) { m.ask(.NoLoad) } else { m.show(.Load) }
+}
+
+priv fn Menu.show_saves(mut m: Menu, playing: Playing) {
+    match playing {
+        .Nobody => m.ask(.NoGame)
+        .InLevel => m.show(.Save)
+        // Nothing can be saved. A key on its own still opens a menu.
+        .Between => m.show_main()
+    }
+}
+
+/// Learns what is in the slots. None is a free one.
+pub fn Menu.name_slots(mut m: Menu, names: [Option<str>; 6]) {
+    for slot in 0..m.names.len() {
+        m.saved[slot] = names[slot].is_some()
+        m.names[slot] = names[slot].clone() ?? FREE
+    }
+}
+
+/// Gives the menus what the mouse has done, with the buttons that are down now, and tells whether they take it.
+/// Its keys are those of the keyboard. The clock counts the finished tics and the pictures of screen wipes.
+pub fn Menu.move_mouse(
+    mut m: Menu, w: wad.Wad, g: play.Game, x: i32, y: i32, buttons: [bool; 3], clock: u64, playing: Playing,
+) -> bool fails { Error } {
+    if !m.open || clock <= m.rest { return false }
+    m.front += y
+    m.right += x
+    // The last key wins, but each sum that was far enough starts anew.
+    let key: Option<MenuKey> = .None
+    if m.front < -MOUSE_STEP || m.front > MOUSE_STEP {
+        key = .Some(if m.front < 0 { .Down } else { .Up })
+        m.front = 0
+    }
+    if m.right < -MOUSE_STEP || m.right > MOUSE_STEP {
+        key = .Some(if m.right < 0 { .Left } else { .Right })
+        m.right = 0
+    }
+    if key is .Some(_) { m.rest = clock + MOVE_WAIT }
+    if buttons[0] || buttons[1] {
+        key = .Some(if buttons[1] { .Backspace } else { .Enter })
+        m.rest = clock + BUTTON_WAIT
+    }
+    let .Some(pressed) = key else { return false }
+    m.press(w, g, pressed, playing, false)?
+}
+
+/// The end of a tic's keys. It moves the pointer's picture on.
+pub fn Menu.update(mut m: Menu) { m.tics += 1 }
+
+/// Whether a page of help hides the rest of the screen.
+pub fn Menu.shows_help(m: Menu) -> bool { m.open && m.prompt is .None && (m.page == .Help || m.page == .LastHelp) }
+
+priv fn Act.is_slider(a: Act) -> bool { a == .Size || a == .Mouse || a == .Effects || a == .Music }
+
+/// Whether v1.9 takes the game for one on a network: a demo with player 2, and a save that is loaded out of one. Only in
+/// the demo a new game can start all the same.
+pub fn is_shared(g: play.Game) -> bool { g.multiplayer }
+
+/// The items of a menu from top to bottom.
+priv fn items(page: Page, doom2: bool) -> Vec<Item> {
+    match page {
+        .Main => if doom2 { DOOM2_MAIN.to_vec() } else { MAIN.to_vec() }
+        .Episode => EPISODES.to_vec()
+        .Skill => SKILLS.to_vec()
+        .Options => OPTIONS.to_vec()
+        .Sound => SOUNDS.to_vec()
+        .Load | .Save => SLOTS.to_vec()
+        .Help => HELP.to_vec()
+        .LastHelp => LAST_HELP.to_vec()
+    }
+}
+
+/// The menu that `backspace` goes back to.
+priv fn back(page: Page, doom2: bool, episodes: bool) -> Option<Page> {
+    match page {
+        .Main => .None
+        .Skill if episodes => .Some(.Episode)
+        .Sound => .Some(.Options)
+        .LastHelp if !doom2 => .Some(.Help)
+        _ => .Some(.Main)
+    }
+}

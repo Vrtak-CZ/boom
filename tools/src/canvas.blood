@@ -1,0 +1,253 @@
+// Draws shapes of one ink. A place names the middle of a pixel. What lies outside of the picture is not drawn.
+namespace canvas
+
+/// A picture, row by row from the top. Each byte is the ink of a pixel.
+pub struct Canvas {
+    pub w: i64
+    pub h: i64
+    pub pixels: Vec<u8>
+}
+
+pub fn Canvas.new(w: i64, h: i64, ink: u8) -> Canvas {
+    Canvas { w, h, pixels: [ink for _ in 0..w * h] }
+}
+
+/// The ink of a pixel, which must be inside.
+pub fn Canvas.at(c: Canvas, x: i64, y: i64) -> i64 {
+    c.pixels[(y * c.w + x).to_u64()].to_i64()
+}
+
+/// Whether a pixel is inside and has this ink.
+pub fn Canvas.has(c: Canvas, x: i64, y: i64, ink: i64) -> bool {
+    c.holds(x, y) && c.at(x, y) == ink
+}
+
+priv fn Canvas.holds(c: Canvas, x: i64, y: i64) -> bool {
+    x >= 0 && x < c.w && y >= 0 && y < c.h
+}
+
+pub fn Canvas.point(mut c: Canvas, x: i64, y: i64, ink: i64) {
+    if c.holds(x, y) { c.pixels[(y * c.w + x).to_u64()] = std.num.clamp(ink, 0, 255).to_u8() }
+}
+
+/// Lines of one pixel from point to point. The list has x and y of each in turn.
+pub fn Canvas.line(mut c: Canvas, points: [i64], ink: i64) {
+    for i in 1..points.len() / 2 {
+        let (x0, y0, x1, y1) = (points[2 * i - 2], points[2 * i - 1], points[2 * i], points[2 * i + 1])
+        // From the upper end, so that a line is the same both ways and the left of a shape mirrors its right.
+        let (x, y, dx, dy) = if y0 <= y1 { (x0, y0, x1 - x0, y1 - y0) } else { (x1, y1, x0 - x1, y0 - y1) }
+        let count = std.num.max(1, std.num.max(dx.abs(), dy.abs()))
+        for k in 0..=count { c.point(x + divided(dx * k, count), y + divided(dy * k, count), ink) }
+    }
+}
+
+/// Rounds a / b to the nearest whole number, and a half towards 0.
+priv fn divided(a: i64, b: i64) -> i64 {
+    let whole = (2 * a.abs() + b - 1) / (2 * b)
+    if a < 0 { -whole } else { whole }
+}
+
+/// Lines `width` pixels wide, 2 or more. Each part is a rectangle with square ends at its points.
+pub fn Canvas.thick(mut c: Canvas, points: [i64], ink: i64, width: i64) {
+    for i in 1..points.len() / 2 {
+        let (x0, y0, x1, y1) = (points[2 * i - 2], points[2 * i - 1], points[2 * i], points[2 * i + 1])
+        // Going right, or straight up, puts the lower side, or the right one, at positive distances.
+        let forward = x0 < x1 || x0 == x1 && y0 > y1
+        let (x, y, dx, dy) = if forward { (x0, y0, x1 - x0, y1 - y0) } else { (x1, y1, x0 - x1, y0 - y1) }
+        let square = dx * dx + dy * dy
+        for v in std.num.min(0, dy) - width..=std.num.max(0, dy) + width {
+            for u in -width..=dx + width {
+                // How far the pixel is along the line and twice how far beside it, both times the line's length.
+                let (along, beside) = (dx * u + dy * v, 2 * (dx * v - dy * u))
+                if along < 0 || along > square { continue }
+                // An even width can have both edges on pixels. Only the lower edge, or the right one, counts.
+                let edge = width * width * square
+                if beside * beside < edge || beside * beside == edge && beside > 0 { c.point(x + u, y + v, ink) }
+            }
+        }
+    }
+}
+
+pub fn Canvas.rectangle(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, ink: i64) {
+    for y in y0..=y1 { for x in x0..=x1 { c.point(x, y, ink) } }
+}
+
+/// A rectangle with an outline of one pixel inside it.
+pub fn Canvas.framed(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, ink: i64, edge: i64) {
+    c.rectangle(x0, y0, x1, y1, edge)
+    c.rectangle(x0 + 1, y0 + 1, x1 - 1, y1 - 1, ink)
+}
+
+/// A filled polygon with its outline. It closes itself, and has no holes where it crosses itself.
+pub fn Canvas.polygon(mut c: Canvas, points: [(i64, i64)], ink: i64) {
+    let (left, top) = points[0]
+    let (right, bottom) = (left, top)
+    for (x, y) in points {
+        left = std.num.min(left, x)
+        right = std.num.max(right, x)
+        top = std.num.min(top, y)
+        bottom = std.num.max(bottom, y)
+    }
+    for y in top..=bottom { for x in left..=right { if surrounds(points, x, y) { c.point(x, y, ink) } } }
+    c.outline(points, ink)
+}
+
+/// A polygon with an outline of one pixel in another ink.
+pub fn Canvas.edged(mut c: Canvas, points: [(i64, i64)], ink: i64, edge: i64) {
+    c.polygon(points, ink)
+    c.outline(points, edge)
+}
+
+priv fn Canvas.outline(mut c: Canvas, points: [(i64, i64)], ink: i64) {
+    let path: Vec<i64> = []
+    for i in 0..=points.len() {
+        let (x, y) = points[i % points.len()]
+        path.push(x)
+        path.push(y)
+    }
+    c.line(path, ink)
+}
+
+/// Whether the polygon winds around a pixel: whether the edges that cross the row on one side of it, counted
+/// down and up, do not cancel out. Pixels on an edge belong to the outline and can get either answer.
+priv fn surrounds(points: [(i64, i64)], x: i64, y: i64) -> bool {
+    let turns: i64 = 0
+    let (x0, y0) = points[points.len() - 1]
+    for (x1, y1) in points {
+        let side = (x1 - x0) * (y - y0) - (x - x0) * (y1 - y0)
+        if y0 <= y && y < y1 && side > 0 { turns += 1 }
+        if y1 <= y && y < y0 && side < 0 { turns -= 1 }
+        x0 = x1
+        y0 = y1
+    }
+    turns != 0
+}
+
+/// The box around an ellipse. It includes both ends.
+@derive(Copy)
+priv struct Box {
+    priv x0: i64
+    priv y0: i64
+    priv x1: i64
+    priv y1: i64
+}
+
+/// Whether the middle of a pixel is in the ellipse that touches the outer edges of the box: whether
+/// (x / a)² + (y / b)² <= 1. All is doubled, because the centre can lie between two pixels.
+priv fn Box.round(b: Box, x: i64, y: i64) -> bool {
+    let (w, h) = (b.x1 - b.x0 + 1, b.y1 - b.y0 + 1)
+    let (u, v) = (2 * x - b.x0 - b.x1, 2 * y - b.y0 - b.y1)
+    u * u * h * h + v * v * w * w <= w * w * h * h
+}
+
+/// Whether a pixel is in the ellipse, but one at most `width` away is not. Between two ellipses there would be
+/// gaps, because they come closer than `width` where a long one bends.
+priv fn Box.rim(b: Box, x: i64, y: i64, width: i64) -> bool {
+    if !b.round(x, y) { return false }
+    for v in -width..=width {
+        for u in -width..=width { if u * u + v * v <= width * width && !b.round(x + u, y + v) { return true } }
+    }
+    false
+}
+
+/// A filled ellipse that touches all sides of its box. Only one that is 2 wide and more than 7 long, or far longer
+/// than its width squared, is too pointed to reach the ends.
+pub fn Canvas.ellipse(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, ink: i64) {
+    let b = Box { x0, y0, x1, y1 }
+    for y in y0..=y1 { for x in x0..=x1 { if b.round(x, y) { c.point(x, y, ink) } } }
+}
+
+/// The outline of an ellipse, which grows inwards with its width.
+pub fn Canvas.ring(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, ink: i64, width: i64) {
+    let b = Box { x0, y0, x1, y1 }
+    for y in y0..=y1 { for x in x0..=x1 { if b.rim(x, y, width) { c.point(x, y, ink) } } }
+}
+
+/// The part of a ring from one angle to another, in degrees, less than a whole turn. 0 is right and 90 is down.
+/// The end can be above 360 or below the start.
+pub fn Canvas.arc(
+    mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, start: i64, end: i64, ink: i64, width: i64,
+) {
+    let b = Box { x0, y0, x1, y1 }
+    let (from, to) = (direction(start), direction(end))
+    let wide = (end - start).rem_floor(360) > 180
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let place = (2 * x - x0 - x1, 2 * y - y0 - y1)
+            let (after, before) = (turn(from, place) >= 0, turn(place, to) >= 0)
+            // More than half a turn is all but the part from the end to the start.
+            let within = if wide { after || before } else { after && before }
+            if within && b.rim(x, y, width) { c.point(x, y, ink) }
+        }
+    }
+}
+
+/// Above 0 if the way from the first direction to the second is clockwise, and 0 if they are in one line.
+priv fn turn(a: (i64, i64), b: (i64, i64)) -> i64 {
+    a.0 * b.1 - a.1 * b.0
+}
+
+/// A long arrow in the direction of an angle. It turns by one degree at a time, because the sine of the system is
+/// not the same on every machine. Rounding it at the end makes the directions of the axes exact.
+priv fn direction(angle: i64) -> (i64, i64) {
+    let (cos, sin) = (0.9998476951563913f64, 0.01745240643728351f64)
+    let arrow = (1000000.0f64, 0.0f64)
+    for _ in 0..angle.rem_floor(360) { arrow = (arrow.0 * cos - arrow.1 * sin, arrow.0 * sin + arrow.1 * cos) }
+    (arrow.0.round().to_i64(), arrow.1.round().to_i64())
+}
+
+/// Copies a picture into this one, except its pixels of ink 255, which are transparent.
+pub fn Canvas.paste(mut c: Canvas, part: Canvas, x: i64, y: i64) {
+    for v in 0..part.h {
+        for u in 0..part.w { if part.at(u, v) != 255 { c.point(x + u, y + v, part.at(u, v)) } }
+    }
+}
+
+/// The part of the picture from `x0`, `y0` to before `x1`, `y1`.
+pub fn Canvas.crop(c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64) -> Canvas {
+    let (w, h) = (x1 - x0, y1 - y0)
+    Canvas { w, h, pixels: [c.at(x0 + i % w, y0 + i / w).to_u8() for i in 0..w * h] }
+}
+
+/// The picture in another size. Each pixel has the ink that lies at its middle.
+pub fn Canvas.scaled(c: Canvas, w: i64, h: i64) -> Canvas {
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w { pixels.push(c.at((2 * x + 1) * c.w / (2 * w), (2 * y + 1) * c.h / (2 * h)).to_u8()) }
+    }
+    Canvas { w, h, pixels }
+}
+
+/// The picture in a larger size with shades in between. Curves go through the old pixels, first down the columns
+/// and then along each row. Only the result is rounded.
+pub fn Canvas.smooth(c: Canvas, w: i64, h: i64) -> Canvas {
+    let result = Canvas.new(w, h, 0)
+    for y in 0..h {
+        let (row, down) = between(y, c.h, h)
+        let shades: Vec<f64> = []
+        for x in 0..c.w {
+            shades.push(curve([c.at(x, std.num.clamp(row + i, 0, c.h - 1)).to_f64() for i in -1i64..3], down))
+        }
+        for x in 0..w {
+            let (column, along) = between(x, c.w, w)
+            let near = [shades[std.num.clamp(column + i, 0, c.w - 1).to_u64()] for i in -1i64..3]
+            result.point(x, y, curve(near, along).round().to_i64())
+        }
+    }
+    result
+}
+
+/// Where a pixel of the new size lies in the old one: the pixel before it, and the part of the way to the next.
+priv fn between(at: i64, old: i64, new: i64) -> (i64, f64) {
+    let place = (2 * at + 1) * old - new
+    (place.div_floor(2 * new), place.rem_floor(2 * new).to_f64() / (2 * new).to_f64())
+}
+
+/// The cubic curve from the second of four values to the third, at `t` from 0 to 1. At both it is as steep as the
+/// line between their neighbours, so that one curve goes over into the next without an edge.
+priv fn curve(values: [f64], t: f64) -> f64 {
+    let (a, b) = (values[1], values[2])
+    let (start, end) = ((b - values[0]) / 2.0, (values[3] - a) / 2.0)
+    let step = b - a
+    a + t * (start + t * (3.0 * step - 2.0 * start - end + t * (start + end - 2.0 * step)))
+}

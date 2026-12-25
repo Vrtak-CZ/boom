@@ -1,0 +1,478 @@
+namespace bench_scripts
+
+/// Poses for the drawing, and colour maps of an odd length.
+pub fn drawing(b: bench.Bench) needs { std.sys.Fs } fails { tools.Error } {
+    b.script("title", "1 end")?
+    b.write("requests", requests.probes())?
+    b.write("odd.wad", odd_map.make())?
+    b.folder("scripts")?
+    scripts.run(["${b.dir}/scripts"])?
+    b.write("textures.wad", odd_textures.make(files.read(b.freedoom1)?)?)?
+    b.write("walls.wad", odd_walls.make())?
+    for iwad in b.iwads() {
+        let all = poses.make(files.read(iwad)?, 200)?
+        // A wall so steep that its tangent lies past the end of the table.
+        if iwad == b.doom1 { all.push("E1M8 31495763 191266893 2489635245 2686976\n") }
+        b.write(poses_of(iwad), all)?
+    }
+    let walls = ""
+    for map in [1u64, 2, 4, 5, 6] {
+        for angle in [1073741824u64, 1073000000, 900000000, 0, 3221225472] {
+            walls.push("E1M$map 0 0 $angle 2686976\nE1M$map 100 -6553600 $angle 2686976\n")
+        }
+    }
+    b.write("walls.poses", walls)?
+    b.script("pillars.poses", "E1M3 0 0 1073741824 2686976")?
+    b.script("below.poses", "E1M7 0 0 1073741824 2686976")?
+    b.script("wrapped.poses", "E1M7 0 0 1073741824 2686976, E1M8 0 0 1073741824 98304000")?
+    b.script("four_tics", "4 end")?
+    // Ten colour maps and a part of one, and the same followed by zeros.
+    b.folder("short")?
+    b.folder("padded")?
+    let numbers = ""
+    for i in 1..=1000 { numbers.push("$i\n") }
+    let colours = std.bytes.of_str(numbers[0..2660])
+    b.write("short/COLORMAP", colours)?
+    b.write("padded/COLORMAP", bench.joined([colours, bench.repeated([0], 6044)]))?
+    b.pack("short")?
+    b.pack("padded")?
+}
+
+/// The file with the poses for an IWAD.
+pub fn poses_of(iwad: str) -> str { "${files.split(iwad).1}.poses" }
+
+/// The scripts for damage, weapons and the views of all sizes, with the maps that go with them.
+pub fn play(b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let doom1 = b.doom1.clone()
+    let d = b.dir.clone()
+    b.script("limit", "15 cmd 1 0 0 240 1, 40 end")?
+    let wave = files.read_text("scenarios/monsters-e1m8-last.script")?
+    let boss = ""
+    for line in wave.lines() { if !line.contains("end") { boss.push("$line\n") } }
+    b.write("boss", "${boss}300 cmd 1 0 0 16384 0\n${bench.steps(301, 560, "cmd 1 50 0 0 0")}1000 end\n")?
+    // The fist wakes them. In the shorter one the player then turns around.
+    b.script("hunt", "1 cmd 1 0 0 0 4, 70 cmd 1 0 0 0 1, 2000 end")?
+    b.write("hunt_turn", "${bench.lines("1 cmd 1 0 0 0 4, 70 cmd 1 0 0 0 1")}${bench.steps(80, 239, "cmd 1 0 0 4 0")}240 end\n")?
+    // A new game at the usual skill. Then one at skill 5, which asks first, and one at the usual skill again.
+    b.script("games_slow", "60 down escape, 60 down enter, 60 down enter, 61 down enter, 310 end")?
+    b.script("games_hard", "60 down escape, 60 down enter, 60 down enter, 61 down down, 61 down down, 61 down enter, 62 down y, 300 down escape, 300 down enter, 300 down enter, 301 down up, 301 down up, 301 down enter, 560 end")?
+    b.folder("small")?
+    small_maps.run(["$d/small"])?
+
+    b.folder("heard")?
+    sound_requests.run(["$d/heard"])?
+    // Four players without anything that a player could set off. On map 8 they start where it is wide.
+    let calm = b.text("bare")?
+    for special in 1..=141 { calm.push("line special=$special special=0\n") }
+    b.write("calm", calm)?
+    b.edit(doom1, "E1M1", "walkers1.wad", "${calm}lump DEMO1 $d/heard/walkers1")?
+    b.edit(doom1, "E1M8", "walkers8.wad", """
+    ${calm}lump DEMO1 $d/heard/walkers8
+    thing number=1 x=304 y=2864
+    thing number=2 x=528 y=2864
+    thing number=3 x=416 y=3936
+    thing number=4 x=-128 y=2288
+    """)?
+    views(b)?
+
+    // On a floor that kills in tic 129. The level starts again in the tic after the use button.
+    b.script("held_key", "130 down space, 290 end")?
+    b.script("held_mouse", "120 down up, 120 down shift, 125 down mouse3, 126 down mouse2, 131 down space, 133 up space, 140 mouse 0 0, 150 up mouse2, 160 mouse 30 0, 170 up mouse3, 180 down up, 250 end")?
+    b.script("held_clicks", "122 down mouse3, 125 up mouse3, 128 down mouse3, 131 down space, 131 up space, 132 down space, 133 up space, 134 mouse 0 0, 150 end")?
+    // A key for the view sounds in the old level. A pause in the tic of the start keeps its animation step.
+    b.script("held_view", "132 down space, 133 down minus, 150 end")?
+    b.script("held_pause", "132 down space, 133 down pause, 140 down pause, 150 end")?
+    // A message on the old picture of the wipe, locked and with another one waiting. The start drops all of it. A key
+    // in its tic has an effect but no message. In the second run that is `f8`, so the later ones do not show.
+    b.script("held_message", "100 down f8, 102 down f8, 110 down f11, 132 down space, 133 down f5, 135 down enter, 150 down f11, 300 end")?
+    b.script("held_off", "125 down f11, 132 down space, 133 down f8, 140 down f5, 160 down f8, 320 end")?
+    // The map opens in the tic of the death, which closes it.
+    b.script("held_tab", "129 down tab, 170 end")?
+    // A death that closes the map hides all messages, also after a restart, until the key has opened and closed the map.
+    b.script("map_hides", "100 down tab, 140 down f11, 150 down space, 160 down f11, 300 end")?
+    b.script("map_shows", "100 down tab, 140 down f11, 150 down space, 160 down f11, 170 down tab, 172 down tab, 180 down f11, 340 end")?
+    b.script("map_death", "110 down tab, 112 down 0, 140 down tab, 141 down 0, 160 down space, 160 down f, 160 down left, 163 down tab, 164 down tab, 165 down 0, 167 down 0, 170 up left, 180 end")?
+
+    for tics in [1u64, 8, 105, 448, 600, 2000, 2200, 10650] { b.script("idle$tics", "$tics end")? }
+    // Changes of the weapon: while it rises, at rest, back before it is down, to weapons that are missing,
+    // to the one in hand, in a special command, and with keys. The attack button does nothing until the
+    // weapon is up, and the use button nothing until it was let go.
+    b.script("weapons", """
+    1 cmd 1 0 0 0 3
+    2 cmd 1 0 0 0 1
+    14 cmd 1 0 0 0 1
+    20 cmd 1 0 0 0 4
+    22 cmd 1 0 0 0 12
+    40 cmd 1 0 0 0 4
+    90 cmd 1 0 0 0 12
+    95 cmd 1 0 0 0 20
+    96 cmd 1 0 0 0 60
+    97 cmd 1 0 0 0 52
+    100 cmd 1 0 0 0 4
+    130 cmd 1 0 0 0 12
+    131 cmd 1 0 0 0 140
+    170 cmd 1 0 0 0 132
+    200 down 1
+    203 up 1
+    240 down 2
+    245 up 2
+    250 down 5
+    260 up 5
+    300 end
+    """)?
+    // A pause in the first tic, one with a movement and a change of the weapon, and special commands that
+    // do not pause.
+    b.script("pauses", """
+    1 cmd 1 0 0 0 129
+    3 cmd 1 0 0 0 129
+    20 cmd 1 5 6 7 129
+    22 cmd 1 0 0 0 4
+    24 cmd 1 0 0 0 129
+    27 cmd 1 0 0 0 133
+    29 cmd 1 0 0 0 131
+    31 cmd 1 0 0 0 128
+    33 cmd 1 0 0 0 133
+    40 end
+    """)?
+}
+
+/// E1M1 for whole screens: without what moves, with colours, crowds, and odd pictures.
+priv fn views(b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let doom1 = b.doom1.clone()
+    let d = b.dir.clone()
+    let gone = ""
+    for at in 4..=137 { if at < 69 || at > 73 { gone.push("thing $at gone\n") } }
+    // With nothing that moves, blinks or is special, and a berserk pack where the player starts. All lines
+    // count as seen, because a live run does not draw every tic.
+    let still = "$gone${b.text("calm")?}"
+    for special in 1..=17 { still.push("sector special=$special special=0\n") }
+    let geometry = std.sys.command("build/boom")
+    geometry.args = ["-iwad", doom1.clone(), "-warp", "1", "1", "--geometry", "$d/geometry"]
+    std.sys.Process.run(geometry) catch { _ => fail tools.Error { message: "build/boom cannot write the geometry of E1M1" } }
+    for line in b.text("geometry")?.lines() {
+        let words = tools.words(line)
+        if words[0] == "sector" && line.contains("=NUKAGE") { still.push("sector ${words[1]} floortex=FLAT14\n") }
+        if words[0] == "line" {
+            let flags = std.num.parse_u64(words[8].replace("flags=", "")) ?? 0
+            still.push("line ${words[1]} flags=${flags + 256}\n")
+        }
+    }
+    still.push("thing new x=1056 y=-3616 number=2023\n")
+    b.edit(doom1, "E1M1", "still.wad", still)?
+
+    // A weapon and a picture for two views outside the list of sprites, whose size v1.9 does not know. They do
+    // not show, but the second view of the monster does.
+    b.folder("weapon")?
+    // 64 columns that share one post of 100 rows, placed where the pistol is.
+    let picture = bench.joined([
+        [64, 0, 100, 0, 128, 255, 156, 255], bench.repeated([8, 1, 0, 0], 64), [0, 100, 0]
+        b.read("bytes")?[0..100].to_vec(), [0, 255]
+    ])
+    b.write("weapon/PISGA0", picture)?
+    b.write("weapon/TROOA2A8", picture)?
+    b.pack("weapon")?
+    // Four players who see each other's colours, one of them from behind.
+    b.write("colours", bench.demo([2, 1, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1], bench.idle(4, 12)))?
+    b.edit(doom1, "E1M1", "colours.wad", """
+    lump DEMO1 $d/colours
+    thing 1 x=1010 y=-3520 angle=90
+    thing 2 x=1056 y=-3520 angle=200
+    thing 3 x=1100 y=-3520 angle=315
+    """)?
+    // More objects in view than v1.9 draws. The monsters, half of them shadows, are those that do not act in
+    // the first eight tics. A barrel in place of one of them draws as many random numbers.
+    let crowd = gone.clone()
+    for at in 0..160i64 {
+        let number = match at {
+            3 | 11 | 16 | 19 | 36 | 45 | 65 => 58
+            10 | 17 | 42 | 85 => 3004
+            14 | 28 | 57 => 3001
+            _ => 2035u64
+        }
+        crowd.push("thing new x=${960 + at * 37 % 200} y=${-3580 + at * 8} angle=${at * 45} number=$number\n")
+    }
+    b.edit(doom1, "E1M1", "crowd.wad", crowd)?
+}
+
+/// The automap, the sizes of the view, and pictures of other sizes.
+pub fn screens(b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let doom1 = b.doom1.clone()
+    // Lines of every colour: secret teleporters, other secret lines and hidden ones. The outer walls of the
+    // western half count as seen from the start.
+    let colours = ""
+    for line in b.text("geometry")?.lines() {
+        let words = tools.words(line)
+        if words[0] != "line" || words[8] != "flags=1" { continue }
+        // The box of the line: its third number is the left side.
+        if (std.num.parse_i64(words[7].split(",")[2]) ?? 0) < 67108864 { colours.push("line ${words[1]} flags=257\n") }
+    }
+    colours.push(bench.lines("line flags=4 special=39 flags=36, line flags=12 flags=44, line flags=28 flags=156, line flags=17 flags=145"))
+    b.edit(doom1, "E1M1", "colour_lines.wad", colours)?
+    // A look around, then the map, whose keys also work in a pause.
+    let map = "9 down tab, 12 down 0, 14 down 0, 16 cmd 1 0 0 0 129, 18 down f, 20 down right, 22 down equals, 28 up right, 30 cmd 1 0 0 0 129, 35 end"
+    b.write("map_pause", "${bench.steps(1, 8, "cmd 1 0 0 8192 0")}${bench.lines(map)}")?
+    b.script("map_still", map)?
+    // A level so wide that the window's right edge can pass the end of the world, and a way there.
+    b.edit(doom1, "E1M1", "wide.wad", "vertex new x=31900 y=0")?
+    b.script("map_wide", "9 down tab, 12 down 0, 14 down f, 15 down right, 70 end")?
+    // The computer map in the way of walk 2, and hidden lines.
+    b.edit(doom1, "E1M1", "computer.wad", "${b.text("bare")?}line flags=28 flags=156\nline flags=17 flags=145\nthing new x=1056 y=-3600 number=2026")?
+    // Walks that open the map for half of the time, and show the whole level on it.
+    for number in 1..=5 {
+        let walk = ""
+        for line in files.read_text("scenarios/walk$number.script")?.lines() {
+            let tic = bench.tic_of(line)
+            let end = bench.after_tic(line) == "end"
+            if !end {
+                if tic % 50 == 0 { walk.push("$tic down tab\n") }
+                if tic % 50 == 1 && tic > 50 { walk.push("$tic down 0\n") }
+                if tic % 50 == 25 && tic > 50 { walk.push("$tic down tab\n") }
+            }
+            walk.push("$line\n")
+            if end { break }
+        }
+        b.write("map_walk$number", walk)?
+    }
+    // Every size of the view in both details, some of them only for a few tics, with pauses and all gamma settings.
+    let sizes = "3 down left\n"
+    let tic: u64 = 3
+    for _ in 0..2 {
+        for step in 0..18 {
+            sizes.push("$tic down ${if step < 8 { "minus" } else { "equals" }}\n")
+            if tic % 3 == 0 { sizes.push("$tic down pause\n${tic + 2} down pause\n") }
+            tic += 4
+        }
+        // Two keys in a tic, and a change that cancels out. Also of the weapon to one without ammunition.
+        sizes.push("$tic down f5\n$tic down f5\n$tic down minus\n$tic down minus\n${tic + 1} down f5\n")
+        sizes.push("${tic + 3} down f11\n${tic + 5} down f11\n${tic + 6} down pause\n${tic + 7} down f11\n")
+        sizes.push("${tic + 7} down equals\n${tic + 8} down pause\n${tic + 9} down 1\n${tic + 10} up 1\n")
+        tic += 40
+    }
+    sizes.push("$tic up left\n${tic + 20} end\n")
+    b.write("sizes", sizes)?
+    b.script("patch", "2 down equals, 3 down minus, 8 end")?
+    b.script("shadows", "2 down minus, 4 down f5, 5 down equals, 8 end")?
+
+    // Pictures with other sizes and offsets.
+    b.folder("pictures")?
+    let bytes = b.read("bytes")?
+    let pictures: [(str, u16, u16, i16, i16); 10] = [
+        // v1.9 uses only the first 32 rows of the bar.
+        ("STBAR", 320, 40, 0, 0), ("STARMS", 60, 30, 2, -1), ("STTNUM0", 14, 16, 3, 2), ("STGNUM3", 12, 12, 3, 3)
+        // It reaches under the numbers for health and armour.
+        ("STTPRCNT", 14, 16, 7, 0), ("STFST00", 30, 32, 0, 0), ("STFST01", 20, 20, -5, -5), ("BRDR_TL", 16, 16, 8, 4)
+        ("BRDR_B", 8, 12, 0, 0), ("M_PAUSE", 250, 30, 60, 2)
+    ]
+    for (name, width, height, left, top) in pictures {
+        let p = std.bytes.Bytes.new()
+        for number in [width, height, left.to_u16(), top.to_u16()] { p.push_u16_le(number) }
+        // All columns share one post.
+        for _ in 0..width { p.push_u32_le(8 + width.to_u32() * 4) }
+        for byte in [0u8, height.to_u8(), 0] { p.push_byte(byte) }
+        p.push_bytes(bytes[0..height.to_u64()])
+        p.push_bytes([0, 255])
+        b.write("pictures/$name", p)?
+    }
+    b.pack("pictures")?
+
+    // The map opened and closed at several sizes, with the keys of the view and in a pause.
+    b.script("map_sizes", "2 down tab, 3 down tab, 10 down tab, 12 down minus, 14 up minus, 16 down f5, 18 down f11, 20 down pause, 24 down tab, 26 down pause, 28 down tab, 28 down tab, 30 down equals, 31 down equals, 34 down tab, 36 down equals, 37 up equals, 38 down pause, 40 down tab, 41 down tab, 42 down pause, 44 down tab, 46 down tab, 46 down minus, 50 down minus, 52 down tab, 54 down f5, 56 down tab, 64 end")?
+    b.script("map_patch", "2 down tab, 3 down tab, 8 end")?
+}
+
+/// The title sequence with short demos and keys.
+pub fn titles(b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    // Short demos, then the same with every key that does something, also in the last tic of a
+    // demo and in the one after it. The last player watched is not always in the game.
+    b.folder("titles")?
+    title_demos.run(["$d/titles"])?
+    for tics in [1250u64, 1500, 11830] { b.script("titles$tics", "$tics end")? }
+    b.script("title_keys", "20 down minus, 21 up minus, 30 down f11, 35 down f5, 60 mouse 500 500, 172 down equals, 180 down f12, 185 down minus, 190 down f12, 191 down f12, 195 down f11, 200 down f5, 212 down f12, 213 down f12, 214 down equals, 300 down f11, 414 down minus, 460 down f12, 665 down f12, 670 down f12, 691 down f12, 692 down f12, 1250 end")?
+    b.script("title_watch", "185 down f12, 405 down f12, 1250 end")?
+    // `f8` in a picture and in a demo.
+    b.script("title_messages", "20 down f8, 180 down f11, 185 down f8, 186 down f5, 500 end")?
+    let doom1 = files.read(b.doom1)?
+    for name in ["TITLEPIC", "DEMO1", "D_INTROA", "GENMIDI"] {
+        b.write("no-$name.wad", renamed(doom1, std.bytes.of_str(name), std.bytes.of_str("X${name[1..name.len()]}")))?
+    }
+    b.script("title_sounds", "20 down minus, 172 down equals, 197 down minus, 240 down equals, 399 down f5, 650 end")?
+    // Demos that end right after a dead player wants to go on.
+    let died: [(str, u64); 2] = [("coop", 4 * 132), ("restarts", 204)]
+    for (name, commands) in died {
+        let demo = b.read("damage/$name.demo")?[0..13 + 4 * commands].to_vec()
+        demo.push(128)
+        b.write("died-$name", demo)?
+        let edits = bench.without(b.text("damage/$name")?, "lump")
+        b.edit(b.doom1, "E1M1", "died-$name.wad", "${edits}lump DEMO1 $d/died-$name")?
+    }
+    b.script("titles440", "440 end")?
+}
+
+/// The same bytes with other ones in place of some, everywhere. Both are equally long.
+pub fn renamed(data: [u8], old: [u8], new: [u8]) -> Vec<u8> {
+    let result = data.to_vec()
+    let at: u64 = 0
+    while at + old.len() <= result.len() {
+        if result[at] == old[0] && result[at..at + old.len()] == old {
+            for i in 0..new.len() { result[at + i] = new[i] }
+            at += old.len()
+        } else {
+            at += 1
+        }
+    }
+    result
+}
+
+/// An IWAD for the menus, with letters of which nothing shows, because Boom has other texts. The demos of the title
+/// sequence have nobody who fights.
+priv fn menus_wad(b: bench.Bench, name: str, iwad: str, map: str, first: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let t = "${b.dir}/titles"
+    let blank = blank_letters.make(files.read(iwad)?)?
+    b.keep("menus-$name.wad", bench.edited(blank, map, "lump DEMO1 $t/$first\nlump DEMO2 $t/second\nlump DEMO3 $t/third")?)?
+}
+
+/// Everything in the menus where nothing can be saved. A question lets the map's key pass, and the mouse chooses the
+/// item to save, from which a letter leads away.
+priv fn visit(at: u64) -> str {
+    let script = bench.lines("0 down f2, 2 down down, 3 down down, 4 down down, 5 down enter, 7 down backspace, 8 down escape, 10 down f6, 12 down f6, 14 down f9, 16 down pause, 18 down pause, 20 down f3, 22 down down, 23 down enter, 24 down escape, 26 down f4, 27 down right, 28 down left, 32 down escape, 34 down f1, 36 down enter, 38 down escape, 40 down pause, 42 down f7, 43 down a, 44 down n, 46 down f10, 47 down tab, 48 down escape, 50 down minus, 52 down equals, 54 down f5, 56 down f8, 58 down f11, 60 down enter, 62 down tab, 64 down escape, 65 mouse 0 -40, 75 down mouse1, 76 up mouse1, 95 down f12, 96 down escape, 98 down f")
+    bench.moved(script, { tic => (tic + at).to_i64() })
+}
+
+/// A new game chosen in a tic, or one that ends two tics later.
+priv fn way_out(way: str, tic: u64) -> str {
+    if way == "ended" { return "$tic down f7\n${tic + 2} down y\n" }
+    "$tic down escape\n$tic down n\n$tic down enter\n$tic down enter\n$tic down enter\n"
+}
+
+pub fn menus(b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let doom1 = b.doom1.clone()
+    let d = b.dir.clone()
+    // Demos whose players turn on the spot.
+    let turning: [(str, [u8; 12], u64); 5] = [
+        ("first", [2, 1, 5, 0, 0, 0, 1, 0, 1, 0, 0, 0], 200), ("second", [2, 1, 3, 0, 0, 0, 1, 0, 1, 0, 0, 0], 80)
+        ("third", [2, 1, 7, 0, 0, 0, 1, 0, 1, 0, 0, 0], 60), ("coop", [2, 1, 2, 0, 0, 0, 1, 0, 1, 1, 0, 0], 400)
+        ("fight", [2, 1, 2, 1, 0, 0, 1, 0, 1, 1, 0, 0], 400)
+    ]
+    for (name, header, times) in turning { b.write("titles/$name", bench.demo(header, bench.repeated([0, 0, 1, 0], times)))? }
+    menus_wad(b, "circle", doom1, "E1M1", "first")?
+    for rules in ["coop", "fight"] { menus_wad(b, rules, doom1, "E1M1", rules)? }
+    menus_wad(b, "doom2", b.freedoom2, "MAP01", "first")?
+    names(b)?
+    // A new game at each skill, and what its first tic starts with.
+    for skill in 1..=5 {
+        let steps = if skill > 3 { bench.repeated("4 down down\n", skill - 3) } else { bench.repeated("4 down up\n", 3 - skill) }
+        let start = "3 down escape\n3 down enter\n3 down enter\n${std.text.from_utf8_lossy(steps)}4 down enter\n"
+        b.write("skill$skill", "$start${if skill == 5 { "5 down y\n" } else { "" }}20 end\n")?
+        // The new games again, out of the first demo.
+        b.write("demo_skill$skill", bench.moved(b.text("skill$skill")?, { tic => (tic + 200).to_i64() }))?
+    }
+    // A new game in each of three episodes.
+    for episode in 1..=3 {
+        let steps = std.text.from_utf8_lossy(bench.repeated("3 down down\n", episode - 1))
+        b.write("episode$episode", "3 down escape\n3 down enter\n${steps}3 down enter\n4 down enter\n20 end\n")?
+    }
+    b.write("menus-episodes.wad", blank_letters.make(files.read(b.freedoom1)?)?)?
+    // The pause key in the three kinds of tics in which the title sequence does not take it. The view changes its size below.
+    b.script("first_pause", "1 down pause, 3 down minus, 6 end")?
+    b.script("last_pause", "2 down f7, 2 down y, 2 down pause, 5 end")?
+    b.script("between_pause", "1 down mouse1, 373 down mouse2, 373 down pause, 380 down minus, 600 end")?
+    // An exit in tic 30, then a new game in the next tic, or a menu in the tic in which the next level starts.
+    b.edit("$d/menus-circle.wad", "E1M5", "menus-exit.wad", "${b.text("movers/use")?}line 428 special=11")?
+    let new_game = b.text("skill2")?
+    let game = bench.without(bench.moved(new_game, { _ => 31 }), "31 end")
+    b.write("exit_game", "30 cmd 1 0 0 0 2\n${game}50 end\n")?
+    let exit = "30 cmd 1 0 0 0 2\n"
+    for i in 0..8 { exit.push("${37 + 2 * i} cmd 1 0 0 0 2\n") }
+    b.write("exit_menu", "$exit${bench.lines("52 down f1, 52 down minus, 57 down escape, 60 down f5, 80 end")}")?
+    b.script("still_start", "20 down escape, 21 down enter, 22 down enter, 22 down escape, 30 down escape, 45 end")?
+    // A dead player starts the level again in tic 133. A new game chosen in it is lost, and a menu stays open.
+    b.edit("$d/menus-circle.wad", "E1M1", "menus-dead.wad", b.text("damage/floor16")?)?
+    let lost = bench.without(bench.moved(new_game, { _ => 133 }), "133 end")
+    b.write("dead_game", "132 down space\n${lost}150 end\n")?
+    b.script("dead_menu", "132 down space, 133 down f4, 134 down left, 137 down escape, 138 down f8, 139 down enter, 150 end")?
+    b.script("saves_death", "20 down f2, 20 down enter, 21 down a, 22 down enter, 160 down f2, 161 down down, 162 down enter, 163 down b, 164 down enter, 170 down f3, 171 down down, 172 down enter, 173 down up, 174 down enter, 300 end")?
+    for way in ["chosen", "ended"] {
+        b.write("${way}_between", "40 cmd 1 0 0 0 2\n${visit(45)}${way_out(way, 146)}180 end\n")?
+        // In the text after E1M8, which begins in tic 130.
+        b.write("${way}_floor", "${visit(140)}${way_out(way, 241)}280 end\n")?
+    }
+    // The exit closes the map in tic 130, which finishes `idmus2`. That track comes before the one of the text.
+    b.script("floor_track", "110 down tab, 115 down i, 116 down d, 117 down m, 118 down u, 119 down s, 120 down 2, 150 end")?
+    // A demo of the title sequence exits in tic 200, and its next level starts in tic 217. In the tics 201 and 217 the
+    // pause key pauses, in the two others it opens a menu. A new game chosen in any of them wins.
+    for tic in [201u64, 202, 217, 218] {
+        b.script("pause$tic", "$tic down pause, 230 end")?
+        b.write("chosen$tic", "${way_out("chosen", tic)}230 end\n")?
+    }
+    b.script("watch_results", "205 down f12, 230 end")?
+    for run in ["title", "between", "floor"] { b.write("menus-$run.wad", blank_letters.make(b.read("levels/$run.wad")?)?)? }
+}
+
+/// A name with every character, then with as many wide ones, ones of 8 pixels and narrow ones as fit. The word for a free
+/// slot does not show in this row, because the typing starts at once.
+priv fn names(b: bench.Bench) needs { std.sys.Fs } fails { tools.Error } {
+    let rows: Vec<Vec<str>> = [
+        tools.words("a b c d e f g h i j k"), tools.words("l m n o p q r s t u v w"), tools.words("x y z 0 1 2 3 4 5 6 7 8 9")
+        tools.words("space minus equals comma period slash semicolon quote")
+        tools.words("leftbracket rightbracket backslash backquote shift f1 left tab pause")
+        ["m" for _ in 0..24], ["a" for _ in 0..24], ["i" for _ in 0..25]
+    ]
+    let result = "3 down f2\n3 down enter\n"
+    let tic: u64 = 4
+    for row in rows {
+        for key in row {
+            result.push("$tic down $key\n")
+            tic += 1
+        }
+        result.push(std.text.join(["$at down backspace\n" for at in tic..tic + 24], ""))
+        tic += 24
+    }
+    result.push("$tic end\n")
+    b.write("names", result)?
+}
+
+/// Messages, commands that are too fast, and locked doors.
+pub fn messages(b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let doom1 = b.doom1.clone()
+    let d = b.dir.clone()
+    // The part of the note's script without a prompt, which these letters cannot show.
+    b.write("messages", "${bench.before(files.read_text("scenarios/screen-sizes.script")?, 627)}627 end\n")?
+    // Messages with the map open, closed and in a pause, also several in one tic, repeated, and switched off and on.
+    // The first one is in the picture of the screen wipe.
+    b.script("map_messages", "1 down f11, 20 down tab, 22 down f, 24 down g, 50 down m, 80 down c, 82 down enter, 84 down f5, 84 down g, 86 down g, 86 down f5, 90 down pause, 100 down tab, 102 down f8, 103 down tab, 110 down g, 120 down f8, 130 down f8, 130 down f11, 140 down pause, 280 down enter, 320 down tab, 330 down tab, 330 down tab, 470 end")?
+    // `enter` leaves the line locked.
+    b.script("locked_line", "10 down f8, 12 down f8, 20 down enter, 30 down f5, 320 end")?
+    // The map covers the bar's absence at size 11, and closes in the tic in which the size changes.
+    b.script("map_smaller", "20 down tab, 30 down tab, 30 down minus, 50 end")?
+    // Commands faster than 50, in a pause and to the back.
+    b.script("fast", "100 down pause, 129 cmd 1 60 0 0 0, 150 down tab, 200 down pause, 257 cmd 1 -60 0 0 0, 300 end")?
+    // Each of four players is too fast in their own turn, after the last message has gone. Then one is not.
+    let commands: Vec<Vec<u8>> = []
+    let speeds: [u8; 4] = [60, 51, 127, 51]
+    for player in 0..4 {
+        let four = bench.idle(4, 1)
+        four[4 * player] = speeds[player]
+        commands.push(four)
+        commands.push(bench.idle(4, 159))
+    }
+    commands.push([50, 0, 0, 0])
+    commands.push(bench.idle(3, 1))
+    commands.push(bench.idle(4, 9))
+    b.write("speeders", bench.demo([2, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1], bench.joined(commands)))?
+    b.edit(doom1, "E1M1", "fast.wad", "lump DEMO1 $d/speeders")?
+    // A door and a switch that need a key. The player gets three keys with the first step, then the blue card again,
+    // which has no message.
+    b.write("locked", "${bench.before(files.read_text("scenarios/movers-use.script")?, 28)}170 end\n")?
+    for special in [26u64, 99] {
+        b.edit(doom1, "E1M5", "locked$special.wad", "${b.text("movers/use")?}line 428 special=$special\nthing new number=5 x=-1392 y=732")?
+    }
+    b.script("map_title", "2 down tab, 4 end")?
+
+    // The shareware game takes no other files, so its maps get the silent tracks themselves.
+    let quiet = [
+        ("walkers8", "E1M8"), ("door3", "E1M3"), ("items-altdeath", "E1M1"), ("items-partial", "E1M1"), ("still", "E1M1")
+        ("damage-floor16", "E1M1")
+    ]
+    for (name, map) in quiet { b.edit("$d/$name.wad", map, "quiet-$name.wad", "lump D_$map $d/quiet/D_$map")? }
+}

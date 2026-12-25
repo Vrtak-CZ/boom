@@ -1,0 +1,278 @@
+namespace bench_data
+
+/// The numbers of a simple generator, from the same start each time.
+priv struct Sequence {
+    priv x: u64 = 1
+}
+
+priv fn Sequence.below(mut s: Sequence, end: u64) -> u64 {
+    s.x = (s.x * 69069 + 1) % 4294967296
+    s.x / 65536 % end
+}
+
+/// A track in the game's own format, whose notes start after `spare` other bytes.
+priv fn mus(spare: [u8], events: [u8]) -> Vec<u8> {
+    let result: Vec<u8> = ['M', 'U', 'S', 0x1a, 0, 0, 16 + spare.len().to_u8(), 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for byte in spare { result.push(byte) }
+    for byte in events { result.push(byte) }
+    result
+}
+
+/// The header of a MIDI file, with the bytes of its format, number of tracks and division.
+priv fn midi(header: [u8; 6], tracks: Vec<Vec<u8>>) -> Vec<u8> {
+    let result: Vec<u8> = ['M', 'T', 'h', 'd', 0, 0, 0, 6]
+    for byte in header { result.push(byte) }
+    for track in tracks { for byte in track { result.push(byte) } }
+    result
+}
+
+/// A track of a MIDI file. Its size is wrong, which nobody reads.
+priv fn track(events: [u8]) -> Vec<u8> {
+    let result: Vec<u8> = ['M', 'T', 'r', 'k', 0, 0, 0, 0]
+    for byte in events { result.push(byte) }
+    result
+}
+
+/// All files that no map is part of: music, sounds and a few demos.
+pub fn prepare(b: bench.Bench) needs { std.sys.Fs } fails { tools.Error } {
+    // Six bytes of data, then five entries: an override, a second one in lower case with junk after
+    // the name's end, an empty marker placed outside the file, a new name of eight letters, and a
+    // lump that reaches past the end of the file.
+    let w = std.bytes.Bytes.new()
+    w.push_bytes([80, 87, 65, 68, 5, 0, 0, 0, 18, 0, 0, 0])
+    w.push_str("onetwo")
+    w.push_bytes([12, 0, 0, 0, 3, 0, 0, 0])
+    w.push_str("DEMO1\0\0\0")
+    w.push_bytes([15, 0, 0, 0, 3, 0, 0, 0])
+    w.push_str("demo1\0XY")
+    w.push_bytes([255, 255, 255, 255, 0, 0, 0, 0])
+    w.push_str("MARKER\0\0")
+    w.push_bytes([12, 0, 0, 0, 6, 0, 0, 0])
+    w.push_str("NEWLUMP8")
+    w.push_bytes([12, 0, 0, 0, 255, 0, 0, 0])
+    w.push_str("OUTSIDE\0")
+    b.write("override.wad", w)?
+
+    music(b)?
+    instruments(b)?
+    tracks(b)?
+    sounds(b)?
+
+    // A demo with an odd header that v1.9 plays: skill 5, episode 0, map 0, rules 3, and players 1 and 2
+    // marked with 2 and 255. Two tics follow.
+    b.folder("demo")?
+    let odd: [u8] = [25, 0, 5, 1, 50, 24, 0, 0, 206, 232, 251, 2, 0, 0, 0, 4]
+    b.write("demo/ODD", bench.demo([5, 0, 0, 3, 0, 0, 1, 1, 2, 255, 0, 0], odd))?
+    // One that starts with a pause on E3M8, so the first picture has the eye below all floors.
+    b.write("demo/PAUSED", bench.demo([3, 3, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0], [0, 0, 0, 129]))?
+    b.pack("demo")?
+}
+
+/// Three music lumps for the rules in docs/behaviour/reference.md that no real track covers.
+priv fn music(b: bench.Bench) needs { std.sys.Fs } fails { tools.Error } {
+    b.folder("music")?
+    // Every system event, then every controller with the value 200.
+    let events: Vec<u8> = []
+    for number in 0..15 { for byte in [0x30u8, number.to_u8()] { events.push(byte) } }
+    for number in 0..15 { for byte in [0x41u8, number.to_u8(), 200] { events.push(byte) } }
+    let rest: [u8] = [
+        // Notes without a volume, with 200, without one again and with 0. Then a note-off and a bend.
+        0x12, 0x28, 0x12, 0xa8, 0xc8, 0x12, 0x29, 0x12, 0xa8, 0, 2, 0xa8, 0x22, 0xff
+        // Two delays of five bytes. The second is too large for 32 bits, and so is the sum.
+        0x82, 0x28, 0x81, 0x80, 0x80, 0x80, 5, 0x82, 0x29, 0xff, 0xff, 0xff, 0xff, 0x7f, 2, 0x2a, 0x60
+    ]
+    for byte in rest { events.push(byte) }
+    // The score has a wrong length, 0, and starts after two spare bytes.
+    b.write("music/D_MUS", mus(['a', 'b'], events))?
+
+    let first: [u8] = [
+        // Data above 127: two note-ons, a note-off, a controller, a patch and two bends.
+        0, 0x90, 0xc8, 0xc9, 0, 0x28, 0x80, 0, 0x80, 0xc8, 0, 0, 0xb0, 0xc8, 0xc9, 0, 0xc0, 0xc8, 0, 0xe0, 0xff, 0xff
+        0, 0xe0, 0x81, 3
+        // Pressure on a key and on a channel, and a tempo of two bytes.
+        0, 0xa0, 0x28, 0x40, 0, 0xd0, 0x40, 0, 0xff, 0x51, 2, 1, 2
+        // Meta events and both kinds of system events, each followed by one without a status byte.
+        5, 1, 1, 'a', 0, 0xf0, 1, 'a', 5, 2, 'b', 'c', 0, 0xf7, 1, 'd', 5, 1, 'e', 0, 0x91, 0x28, 0x40, 0, 0xff, 0x2f, 1, 'a'
+    ]
+    let second: Vec<u8> = ['M', 'T', 'r', 'k', 0xff, 0xff, 0xff, 0xff, 15, 0x92, 0x28, 0x40, 0, 0xff, 0x2f, 0]
+    // Format 0 with two tracks, a division in film frames, and wrong track sizes.
+    b.write("music/D_MIDI", midi([0, 0, 0, 2, 0xe7, 0x28], [track(first), second]))?
+
+    // A division of 0. The second track's time passes 32 bits in events without a line, back to 10.
+    let long = bench.repeated([0xff, 0xff, 0xff, 0x7f, 0xff, 1, 0], 16)
+    for byte in [0x1au8, 0x91, 0x28, 0x40, 0, 0xff, 0x2f, 0] { long.push(byte) }
+    let short = track([0x14, 0x90, 0x28, 0x40, 0, 0xff, 0x2f, 0])
+    b.write("music/D_WRAP", midi([0, 1, 0, 2, 0, 0], [short, track(long)]))?
+    b.pack("music")?
+}
+
+/// Two music lumps with their own instruments, for what docs/behaviour/opl.md says that no shareware
+/// track covers.
+priv fn instruments(b: bench.Bench) needs { std.sys.Fs } fails { tools.Error } {
+    b.folder("opl")?
+    let list = std.bytes.Bytes.new()
+    list.push_str("#OPL_II#")
+    // Two voices, the second tuned up. Both operators are heard, and the modulator's level is 80.
+    let voice: [u8] = [0, 0, 0, 0, 0, 80, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    list.push_bytes([4, 0, 255, 0])
+    list.push_bytes(voice)
+    list.push_bytes(voice)
+    // The fixed note 40. Then notes that are 20 lower.
+    list.push_bytes([1, 0, 0, 40])
+    list.push_bytes(bench.idle(8, 1))
+    list.push_bytes(bench.repeated([0], 18))
+    list.push_bytes([0xec, 0xff])
+    list.push_bytes(bench.repeated([0], 16 + 172 * 36))
+    b.write("opl/GENMIDI", list)?
+    b.write("opl/D_MUS", mus([], [
+        // A bend to the frequency curve's last entry, then controllers 11, 120 and 121 during the note.
+        0x44, 0, 3, 0x24, 0xb6, 0x14, 0x9e, 0x64, 0x44, 5, 10, 0x34, 10, 0x34, 14, 4, 0x1e
+        // Percussion keys 34 and 82.
+        0x1f, 0xa2, 0x64, 0x1f, 0xd2, 0x64
+        // A silent note on two voices, and seven notes below 0 on the others.
+        0x11, 0xbc, 1, 0x42, 0, 2, 0x12, 0, 0x12, 1, 0x12, 2, 0x12, 3, 0x12, 4, 0x12, 5, 0x12, 6
+        // A bend that changes nothing but the voice that the next note, with the fixed note, steals.
+        0x21, 0x80, 0x43, 0, 1, 0x13, 0x3c, 0x60
+    ]))?
+    // Bends past the highest octave, and with a first byte above 127 that must not count.
+    let bends = track([0, 0x90, 0x5f, 0x40, 0, 0xe0, 0xff, 0xff, 0, 0xe0, 0xff, 2, 0, 0xff, 0x2f, 0])
+    b.write("opl/D_MIDI", midi([0, 0, 0, 1, 0, 0x60], [bends]))?
+    b.pack("opl")?
+
+    // An instrument lump without its mark that ends after the first instrument, which is all that the track needs.
+    b.folder("cut")?
+    let cut = list.view_of()[0..44].to_vec()
+    for byte in mut cut { if byte == '#' { byte = 'x' } }
+    b.write("cut/GENMIDI", cut)?
+    b.write("cut/D_CUT", mus([], [0x90, 0xbc, 0x64, 0x23, 0, 0x3c, 0x60]))?
+    b.pack("cut")?
+
+    // Random writes to the OPL chip for what the tracks do not reach. They start with the highest pitch
+    // with vibrato.
+    let writes = "opl 0 1 32\nopl 0 35 97\nopl 0 99 240\nopl 0 160 255\nopl 0 176 63\n"
+    let s = Sequence {}
+    let time: u64 = 0
+    for _ in 0..6000 {
+        let register = 32 + s.below(214)
+        let value = s.below(256)
+        if register == 189 {
+            register = 8
+            value %= 128
+        }
+        time += s.below(4)
+        writes.push("opl $time $register $value\n")
+    }
+    b.write("random", writes)?
+}
+
+priv fn tracks(b: bench.Bench) needs { std.sys.Fs } fails { tools.Error } {
+    // Tracks that end at once, for runs in which only the effects count.
+    b.folder("quiet")?
+    b.write("quiet/D_INTROA", mus([], [0x60]))?
+    for episode in 1..=3 { for map in 1..=9 { b.write("quiet/D_E${episode}M$map", mus([], [0x60]))? } }
+    b.pack("quiet")?
+
+    b.folder("tracks")?
+    // A track of 0.6 seconds, with a bend, percussion, and a note that goes on when it starts again. Then one that
+    // is played once and whose note goes on after its end, and a broken one, which is silent.
+    // The MIDI track starts with a pause and gets faster. When it starts again, it keeps that tempo.
+    b.write("tracks/D_SHORT", mus([], [
+        0x40, 0, 0x1e, 0x41, 0, 0x23, 0x41, 3, 0x5a, 0x42, 0, 0x30
+        0x10, 0xa8, 0x64, 0x11, 0x9c, 0x7f, 0x9f, 0xa4, 0x64, 0x14, 0xa0, 0xa0, 10, 0, 0x28, 0x9f, 0xa6, 0x5a, 0x14, 0x81
+        0x1c, 10, 0x92, 0xb4, 0x64, 0x14, 15, 0x24, 15, 0x26, 0x60
+    ]))?
+    b.write("tracks/D_ONCE", mus([], [0x40, 0, 0x13, 0x10, 0xb0, 0x7f, 0x9f, 0xa3, 0x7f, 0x46, 0x60]))?
+    b.write("tracks/D_BROKEN", mus([], [0x90, 0xa8, 0x7f, 0x46]))?
+    let faster = track([
+        0x32, 0x90, 0x3c, 0x64, 0x14, 0x80, 0x3c, 0, 0x1e, 0xff, 0x51, 3, 1, 0xe8, 0x48, 0x64, 0x90, 0x40, 0x64, 0x32, 0x80
+        0x40, 0, 0x32, 0xff, 0x2f, 0
+    ])
+    b.write("tracks/D_FASTER", midi([0, 0, 0, 1, 0, 0x64], [faster]))?
+    b.pack("tracks")?
+    b.script("tracks.list", """
+    0 track start D_SHORT loop
+    0 start 0 DSBAREXP 64 100
+    100001 track pause
+    120000 track volume 11
+    150002 track resume
+    180003 track volume 15
+    200000 start 1 DSPISTOL 120 128
+    230000 track volume 3
+    260000 track stop
+    260000 track start D_ONCE once
+    300000 track volume 12
+    310000 track pause
+    320000 track resume
+    330000 track stop
+    340001 track start D_SHORT loop
+    400000 track volume 0
+    420000 track volume 8
+    470000 track stop
+    470000 track start D_BROKEN loop
+    500000 track stop
+    500000 track start D_FASTER loop
+    650000 end
+    """)?
+
+    // One list also names two maps of DOOM II, whose tracks the shareware lacks.
+    b.folder("track")?
+    b.write("track/D_DDTBLU", [])?
+    b.write("track/D_ROMERO", [])?
+    b.pack("track")?
+}
+
+/// Sound lumps, half of them broken, and lists of what plays them.
+priv fn sounds(b: bench.Bench) needs { std.sys.Fs } fails { tools.Error } {
+    b.folder("sounds")?
+    // No two neighbours are alike.
+    let bytes: Vec<u8> = [(i * 97 % 256).to_u8() for i in 0..4200]
+    b.write("bytes", bytes)?
+    b.write("sounds/DSEMPTY", [])?
+    b.write("sounds/DSHEADER", [3, 0, 0x11, 0x2b, 0x64, 0, 0])?
+    // The name, the type, the rate, the number of samples, and how many bytes there are.
+    let all: [(str, u16, u16, u32, u64)] = [
+        ("DSTYPE", 0x103, 11025, 100, 100), ("DSCUT", 3, 11025, 101, 100), ("DSHUGE", 3, 11025, 65636, 100)
+        ("DSCNT48", 3, 11025, 48, 48), ("DSCNT49", 3, 11025, 49, 49), ("DSTAIL", 3, 11025, 100, 200)
+        ("DSRATE0", 3, 0, 100, 100), ("DSRATE1", 3, 1, 100, 100), ("DS11025", 3, 11025, 4200, 4200)
+        ("DS16000", 3, 16000, 4200, 4200), ("DS44101", 3, 44101, 4200, 4200), ("DS65535", 3, 65535, 4200, 4200)
+    ]
+    for (name, kind, rate, count, length) in all {
+        let lump = std.bytes.Bytes.new()
+        lump.push_u16_le(kind)
+        lump.push_u16_le(rate)
+        lump.push_u32_le(count)
+        lump.push_bytes(bytes[0..length])
+        b.write("sounds/$name", lump)?
+    }
+    b.pack("sounds")?
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list("${b.dir}/sounds") catch { e => fail files.failure(e) } { names.push(entry.name.clone()) }
+    b.write("broken", events(names))?
+    b.write("effects", events(tools.words("DSPISTOL DSITMBK DSTINK DSBAREXP DSDOROPN DSTELEPT DSPOPAIN DSSAWFUL")))?
+    // Real sounds at 44100 Hz and of more than 65,535 samples.
+    b.write("freedoom", events(tools.words("DSBRSSIT DSBOSSIT DSBOSPIT DSPISTOL DSITMBK DSTELEPT DSSKEACT DSPOPAIN")))?
+}
+
+/// Random starts, changes and stops on all channels.
+priv fn events(names: [str]) -> str {
+    let result = ""
+    let s = Sequence {}
+    let pair: u64 = 0
+    for _ in 0..600 {
+        if s.below(3) != 0 { pair += s.below(1500) }
+        let channel = s.below(8)
+        let volume = s.below(121)
+        let separation = 33 + s.below(192)
+        let kind = s.below(8)
+        let lump = names[s.below(names.len())].clone()
+        result.push(if kind < 4 {
+            "$pair start $channel $lump $volume $separation\n"
+        } else if kind < 7 {
+            "$pair update $channel $volume $separation\n"
+        } else {
+            "$pair stop $channel\n"
+        })
+    }
+    result.push("${pair + 1260} end\n")
+    result
+}

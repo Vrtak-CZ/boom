@@ -1,0 +1,86 @@
+namespace live_keys
+
+pub const HELP: str = """
+Plays in the window of build/boom under Xvfb with controls on keys that scripts do not have, such as `home`. Each of
+them has to move or turn the player. With the mouse off, moving it does nothing.
+
+    build/tools live-keys doom1.wad NUMBER:XKEY...
+
+There are up to six keys, each by its number in the settings and its number for X. In E1M1 of the WAD file nothing may
+move, blink or be special. Needs Xvfb, xdotool and ImageMagick.
+"""
+
+priv const CONTROLS: [str; 6] = ["key_right", "key_left", "key_up", "key_down", "key_strafeleft", "key_straferight"]
+/// The rows above the status bar, on which the face looks around.
+priv const VIEW: u64 = 168
+
+/// Waits until two pictures in a row are the same.
+priv fn rest(w: display.Window, shot: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let before = w.picture(shot)?
+    for _ in 0..40 {
+        programs.pause(60)
+        let now = w.picture(shot)?
+        if display.same(before, now, 0, VIEW) { return now }
+        before = now
+    }
+    fail tools.Error { message: "the picture never rests" }
+}
+
+priv fn check(args: [str], dir: str) needs { std.sys.Host } fails { tools.Error } {
+    let shot = "$dir/shot.miff"
+    let settings = "use_mouse 0\n"
+    let keys: Vec<(str, str)> = []
+    for pair in args[1..] {
+        let parts = pair.split(":")
+        if parts.len() != 2 { fail tools.usage(HELP) }
+        settings.push("${CONTROLS[keys.len()]} ${parts[0]}\n")
+        keys.push((parts[0].clone(), parts[1].clone()))
+    }
+    files.write("$dir/settings", std.bytes.of_str(settings))?
+    let screen = display.Display.open()?
+    defer screen.close()
+    let boom = screen.boom(
+        ["-iwad", args[0].clone(), "-warp", "1", "1", "-nowipe", "-nosound", "-config", "$dir/settings", "--record-script", "$dir/script"]
+        [], .Null, "$dir/err",
+    )?
+    defer programs.stop(move boom)
+    let w = screen.window(mut boom)?
+    w.drive("windowfocus --sync ${w.number}")?
+    // The window is black before the first picture.
+    let black: Vec<u8> = [0u8 for _ in 0..display.HEIGHT * display.ROW]
+    while display.same(w.picture(shot)?, black, 0, VIEW) { programs.pause(50) }
+    // The weapon comes up.
+    programs.pause(1000)
+    let start = rest(w, shot)?
+    // `right` is no control any more, and the mouse is off. Keys go by their numbers for X, because by name some would
+    // come with others.
+    w.drive("mousemove_relative 90 40 keydown 114 sleep 0.2 mousemove_relative 50 -20 keyup 114 sleep 0.1")?
+    if !display.same(start, w.picture(shot)?, 0, VIEW) { fail tools.Error { message: "right or the mouse still moves the player" } }
+    for (number, key) in keys {
+        w.drive("keydown $key")?
+        let moved = false
+        for _ in 0..40 {
+            moved = !display.same(start, w.picture(shot)?, 0, VIEW)
+            if moved { break }
+            programs.pause(50)
+        }
+        w.drive("keyup $key")?
+        if !moved { fail tools.Error { message: "the key $number does nothing" } }
+        start = rest(w, shot)?
+    }
+    programs.ask(boom)
+    let status = programs.wait(mut boom, programs.limit()?)?
+    if status != 0 { fail tools.Error { message: "status $status" } }
+    if files.read("$dir/err")?.len() > 0 { fail tools.Error { message: "it said something" } }
+    for line in files.read_text("$dir/script")?.lines() {
+        if !line.ends_with(" right") && !line.ends_with(" end") { fail tools.Error { message: "the script has something else: $line" } }
+    }
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() < 1 || args.len() > 1 + CONTROLS.len() { fail tools.usage(HELP) }
+    let folder = programs.folder()?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    check(args, folder.path()) catch { e => fail programs.failure("live keys", e, folder.path(), ["err"]) }
+    files.print("ok   live keys ${std.text.join(args[1..].to_vec(), " ")}\n")?
+}

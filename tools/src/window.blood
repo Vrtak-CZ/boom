@@ -1,0 +1,105 @@
+namespace window
+
+pub const HELP: str = """
+Checks the window of build/boom under Xvfb: it shows the title picture and a menu over it, and quitting there
+and closing it both end the program with status 0. What a person has changed is there at the next start. With `demo`,
+it also has to go on to the first demo.
+
+    build/tools window doom1.wad [SCREENSHOT.png [demo]]
+
+Needs Xvfb, xdotool and ImageMagick.
+"""
+
+/// Waits until the window shows something else than a picture.
+priv fn changed(w: display.Window, shot: str, before: [u8]) -> Vec<u8>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process }
+    fails { tools.Error }
+{
+    for _ in 0..100 {
+        let shown = w.picture(shot)?
+        if shown != before { return shown }
+        programs.pause(100)
+    }
+    fail tools.Error { message: "the title picture stays" }
+}
+
+/// Waits until the window shows a picture, because it appears before its first one.
+priv fn shows(w: display.Window, shot: str, expected: [u8]) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let wrong: u64 = 0
+    for _ in 0..30 {
+        let shown = w.picture(shot)?
+        let size = std.text.from_utf8_lossy(programs.output(programs.Call { words: ["identify", "-format", "%wx%h", shot.clone()] })?)
+        if size != "960x720" { fail tools.Error { message: "wrong size $size" } }
+        if shown == expected { return }
+        wrong = 0
+        for i in 0..shown.len() { if shown[i] != expected[i] { wrong += 1 } }
+        programs.pause(100)
+    }
+    fail tools.Error { message: "$wrong of 192000 colour values differ" }
+}
+
+priv fn check(args: [str], dir: str) needs { std.sys.Host } fails { tools.Error } {
+    let iwad = args[0].clone()
+    let demo = args.len() == 3 && args[2] == "demo"
+    let data = files.read(iwad)?
+    let expected = title.colours(title.screen(wad.lump(data, "TITLEPIC")?)?, wad.lump(data, "PLAYPAL")?, 0)?
+    let settings = "$dir/settings"
+    let shot = "$dir/shot.miff"
+    let kept = ""
+    let screen = display.Display.open()?
+    defer screen.close()
+    for way in ["quit", "close"] {
+        let boom = screen.boom(["-iwad", iwad.clone(), "-config", settings.clone()], [], .Null, "$dir/err")?
+        defer programs.stop(move boom)
+        let w = screen.window(mut boom)?
+        shows(w, shot, expected)?
+        if args.len() > 1 && args[1] != "" { display.save(shot, args[1])? }
+        if way == "close" && demo { let _ = changed(w, shot, expected)? }
+        w.drive("windowfocus --sync ${w.number}")?
+        let asked = std.sys.Clock.now()
+        if way == "quit" {
+            // `F11` for the gamma, which the next start has to show. By its name it would come with `alt`, which opens the menu.
+            w.drive("key 95")?
+            expected = changed(w, shot, expected)?
+            // Held until the menu shows, because a short click gets lost if the program stands still for so long.
+            w.drive("mousedown 3")?
+            let _ = changed(w, shot, expected)?
+            w.drive("mouseup 3")?
+            // One step in the menu for the volumes.
+            w.drive("key --delay 100 o Return s s Return Right Escape Escape q Return")?
+            asked = std.sys.Clock.now()
+            w.drive("key y")?
+        } else {
+            if !demo {
+                // Without the mouse this opens no menu. A click has to last longer than a tic.
+                w.drive("mousedown 3 sleep 0.1 mouseup 3 sleep 0.3")?
+                if w.picture(shot)? != expected { fail tools.Error { message: "the mouse is not off" } }
+            }
+            w.close()?
+        }
+        let status = programs.wait(mut boom, programs.limit()?)?
+        // The last sound has 1.5 seconds.
+        if way == "quit" && std.sys.Clock.now() - asked < 1_500_000_000 { fail tools.Error { message: "it ends without a wait" } }
+        if status != 0 { fail tools.Error { message: "status $status after $way" } }
+        let now = files.read_text(settings)?
+        if way == "quit" {
+            let lines = now.lines()
+            for line in ["sfx_volume\t\t9", "usegamma\t\t1", "music_volume\t\t8"] {
+                if !lines.contains(line) { fail tools.Error { message: now } }
+            }
+            kept = ""
+            for line in lines { kept.push(if line.starts_with("use_mouse\t") { "use_mouse\t\t0\n" } else { "$line\n" }) }
+            files.write(settings, std.bytes.of_str(kept))?
+        } else if now != kept {
+            fail tools.Error { message: "a start alone changes the settings" }
+        }
+    }
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() < 1 || args.len() > 3 { fail tools.usage(HELP) }
+    let folder = programs.folder()?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    check(args, folder.path()) catch { e => fail programs.failure("window ${args[0]}", e, folder.path(), ["err"]) }
+    files.print("ok   window ${args[0]}\n")?
+}

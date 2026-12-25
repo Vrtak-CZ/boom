@@ -1,0 +1,69 @@
+namespace play
+
+// What the scripts of docs/behaviour/monsters.md do not show. The rules are those of that note.
+
+test "the last baron opens nothing on other maps, if no player lives, or if another baron does" {
+    for (map, health, second, other, opens) in [
+        ("E1M8", 1i32, 0i32, 0i32, true), ("E1M8", 0, 0, 0, false), ("E1M8", 0, 1, 0, true), ("E1M8", 1, 0, 1000, false), ("E1M7", 1, 0, 0, false)
+    ] {
+        let g = new_game([thing(1), thing(3003), thing(3003)])?
+        g.playing[1] = true
+        g.players[1].health = second
+        g.level.name = map.clone()
+        g.level.sectors[0].tag = 666
+        g.players[0].health = health
+        g.mobjs[1].health = 0
+        g.mobjs[2].health = other
+        set_mobj_state(mut g, TARGET, .Some(.BossDie7))
+        assert (g.floors.len() == 1) == opens
+    }
+}
+
+test "a monster does not come back to a place where something stands" {
+    for (solid, count) in [(true, 3u64), (false, 6)] {
+        let g = new_game([thing(1), thing(3004), thing(2035)])?
+        g.mobjs[0].flags.solid = false
+        g.mobjs[2].flags.solid = solid
+        g.mobjs[1].flags.solid = false
+        g.mobjs[1].spot.options = 8
+        respawn_monster(mut g, TARGET)
+        // Two clouds of fog and the monster.
+        assert g.mobjs.len() == count && g.mobjs[1].removed != solid
+        if solid { continue }
+        // It is deaf again, and has the place for the next time.
+        assert g.mobjs[5].flags.ambush && g.mobjs[5].spot.number == 3004 && g.mobjs[5].spot.options == 8
+    }
+}
+
+test "fast monsters throw both missiles at the same speed" {
+    for (number, usual) in [(3001u16, 10i32), (3003, 15)] {
+        for (fast, speed) in [(false, usual), (true, 20)] {
+            let g = face_to_face(number)?
+            g.pace.missiles = fast
+            g.mobjs[1].target = .Some(BODY)
+            let action: ObjectAction = if number == 3001 { .TroopAttack } else { .BruisAttack }
+            mobj_action(mut g, TARGET, action)
+            assert math.magnitude(g.mobjs[2].momy + speed * UNIT) < 64
+        }
+    }
+}
+
+/// What a demon does to a player in front of it if neither its steps nor its bites take any time.
+priv fn bitten(god: bool) -> Game fails { Error } {
+    let g = face_to_face(3002)?
+    g.mobjs[1].y -= 140 * UNIT
+    g.pace.walk = 0
+    g.pace.attack = 0
+    g.players[0].god = god
+    g.mobjs[1].target = .Some(BODY)
+    set_mobj_state(mut g, TARGET, .Some(.SargRun1))
+    g
+}
+
+test "a demon that needs no time to bite stops the game if its target never dies" {
+    // The reference runs out of its stack here. With a mortal target it goes on.
+    let endless = bitten(true)?
+    assert endless.refused == "an object never leaves states without a length" && endless.nested == 0
+    let mortal = bitten(false)?
+    assert mortal.refused == "" && mortal.players[0].state is .Dead
+}

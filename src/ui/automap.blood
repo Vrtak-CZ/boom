@@ -1,0 +1,260 @@
+namespace ui
+
+// docs/behaviour/automap.md describes all of this.
+
+/// The map covers the rows above the status bar, whatever the size of the 3D view.
+priv const WIDTH: i32 = 320
+priv const HEIGHT: i32 = 168
+
+/// Pixels for one map unit, in 16.16: 168 pixels for 32 units.
+priv const LARGEST_SCALE: i32 = 344064
+/// The first scale is the smallest divided by this, 0.7.
+priv const FIRST_SCALE: i32 = 45875
+/// What a zoom key multiplies the scale by in each tic.
+priv const CLOSER: i32 = 66846
+priv const FARTHER: i32 = 64250
+/// An arrow moves the window by this many pixels in each tic.
+priv const STEP: i32 = 4
+
+/// What a key does on the map.
+@derive(Copy)
+pub enum MapKey { Toggle, Closer, Farther, Left, Right, Up, Down, Overview, Follow, Grid, Mark, Clear }
+
+/// What the map remembers. All of it stays when the map is closed.
+pub struct Automap {
+    /// The death of the player and a new level close the map too, and change nothing else here.
+    pub open: bool = false
+    /// v1.9 takes the 3D view for covered from the opening of the map until its key closes it, or a game or the next
+    /// level starts. A death that closes the map leaves it at that.
+    pub covers: bool = false
+    /// It was opened since the last tic.
+    pub opened: bool = false
+    /// Whether the arrows of all players show with the rules of a deathmatch too, as in a demo that runs alone.
+    pub shows_all: bool = false
+    /// The level that `box`, the scales and the marks belong to.
+    priv level: str = ""
+    /// Around all points of the level.
+    priv box: play.Bounds = play.Bounds { top: 0, bottom: 0, left: 0, right: 0 }
+    priv smallest_scale: i32 = 0
+    /// Pixels for one map unit, and map units for one pixel.
+    priv scale: i32 = 0
+    priv back_scale: i32 = 0
+    priv window: Window = Window { x: 0, y: 0, width: 0, height: 0 }
+    priv follow: bool = true
+    /// Where the player was when the window last moved there.
+    priv followed: Option<Point> = .None
+    priv grid: bool = false
+    /// Whether the whole level shows, and the window from before.
+    priv overview: bool = false
+    priv before: Window = Window { x: 0, y: 0, width: 0, height: 0 }
+    /// What the held keys do in each tic: a factor for the scale or 0, and a movement.
+    priv zoom: i32 = 0
+    priv step_x: i32 = 0
+    priv step_y: i32 = 0
+    priv marks: [Option<Point>; 10] = [.None; 10]
+    priv next_mark: u64 = 0
+    /// The step of the map's cheat: 1 shows all walls, 2 all things too.
+    priv step: u64 = 0
+}
+
+pub fn Automap.new() -> Automap { Automap {} }
+
+/// The part of the level that shows, from its lower left corner.
+@derive(Copy)
+priv struct Window {
+    priv x: i32
+    priv y: i32
+    priv width: i32
+    priv height: i32
+}
+
+@derive(Copy, Eq)
+priv struct Point {
+    priv x: i32
+    priv y: i32
+}
+
+/// Gives a key to the map, and tells whether the map takes it. Others go on to the controls. Without a
+/// player there is nothing to open.
+@overflow(wrap)
+pub fn Automap.press(mut a: Automap, g: play.Game, key: MapKey) -> bool {
+    if !a.open {
+        if !(key is .Toggle) || g.players[g.viewpoint].mobj is .None { return false }
+        a.show(g)
+        return true
+    }
+    let step = a.to_map(STEP)
+    match key {
+        .Toggle => {
+            a.open = false
+            a.covers = false
+            a.overview = false
+        }
+        .Closer => a.zoom = CLOSER
+        .Farther => a.zoom = FARTHER
+        .Left | .Right | .Up | .Down if a.follow => return false
+        .Left => a.step_x = -step
+        .Right => a.step_x = step
+        .Up => a.step_y = step
+        .Down => a.step_y = -step
+        .Overview => a.toggle_overview(player(g))
+        .Follow => {
+            a.follow = !a.follow
+            a.followed = .None
+        }
+        .Grid => a.grid = !a.grid
+        .Mark => {
+            let x = a.window.x + a.window.width / 2
+            let y = a.window.y + a.window.height / 2
+            // v1.9 takes this X for no mark.
+            a.marks[a.next_mark] = if x == -1 { .None } else { .Some(Point { x, y }) }
+            a.next_mark = (a.next_mark + 1) % a.marks.len()
+        }
+        .Clear => {
+            a.marks = [.None; 10]
+            a.next_mark = 0
+        }
+    }
+    true
+}
+
+/// Goes to the next step of the cheat.
+pub fn Automap.next_step(mut a: Automap) { a.step = (a.step + 1) % 3 }
+
+/// What the line says about a key that the map has just taken.
+pub fn Automap.message(a: Automap, key: MapKey) -> Option<Message> {
+    match key {
+        .Follow => .Some(.Follow(a.follow))
+        .Grid => .Some(.Grid(a.grid))
+        .Mark => .Some(.Mark((a.next_mark + a.marks.len() - 1) % a.marks.len()))
+        .Clear => .Some(.MarksCleared)
+        _ => .None
+    }
+}
+
+/// The controls get a released key as well.
+pub fn Automap.release(mut a: Automap, key: MapKey) {
+    match key {
+        .Closer | .Farther => a.zoom = 0
+        .Left | .Right if !a.follow => a.step_x = 0
+        .Up | .Down if !a.follow => a.step_y = 0
+        _ => {}
+    }
+}
+
+/// Moves the window at the end of a tic, also while the level stands still.
+@overflow(wrap)
+pub fn Automap.update(mut a: Automap, g: play.Game) {
+    if !a.open { return }
+    let at = player(g)
+    if a.follow && a.followed != .Some(at) {
+        a.window.x = a.to_map(a.to_pixels(at.x)) - a.window.width / 2
+        a.window.y = a.to_map(a.to_pixels(at.y)) - a.window.height / 2
+        a.followed = .Some(at)
+    }
+    if a.zoom != 0 {
+        let scale = math.multiply(a.scale, a.zoom)
+        // In a tiny level the smallest scale is above the largest.
+        a.rescale(
+            if scale < a.smallest_scale { a.smallest_scale } else { std.num.min(scale, LARGEST_SCALE) },
+        )
+    }
+    if a.step_x != 0 || a.step_y != 0 {
+        a.follow = false
+        a.followed = .None
+        a.window.x += a.step_x
+        a.window.y += a.step_y
+        a.limit()
+    }
+}
+
+priv fn Automap.show(mut a: Automap, g: play.Game) {
+    if a.level != g.level.name { a.enter(g.level) }
+    a.open = true
+    a.covers = true
+    a.opened = true
+    a.zoom = 0
+    a.step_x = 0
+    a.step_y = 0
+    a.followed = .None
+    a.window.width = a.to_map(WIDTH)
+    a.window.height = a.to_map(HEIGHT)
+    a.centre(player(g))
+    a.limit()
+    a.before = a.window
+}
+
+/// Forgets what belongs to another level.
+@overflow(wrap)
+priv fn Automap.enter(mut a: Automap, l: play.Level) {
+    a.level = l.name.clone()
+    a.box = play.EMPTY_BOX
+    for vertex in l.vertices { play.extend(mut a.box, vertex) }
+    a.smallest_scale = std.num.min(
+        math.divide(WIDTH << 16, a.box.right - a.box.left), math.divide(HEIGHT << 16, a.box.top - a.box.bottom),
+    )
+    let first = math.divide(a.smallest_scale, FIRST_SCALE)
+    a.scale = if first > LARGEST_SCALE { a.smallest_scale } else { first }
+    a.back_scale = math.divide(1 << 16, a.scale)
+    a.marks = [.None; 10]
+    a.next_mark = 0
+}
+
+priv fn Automap.toggle_overview(mut a: Automap, at: Point) {
+    a.overview = !a.overview
+    if a.overview {
+        a.before = a.window
+        a.rescale(a.smallest_scale)
+        return
+    }
+    a.window = a.before
+    if a.follow { a.centre(at) }
+    // This can differ a little from the scale before.
+    a.scale = math.divide(WIDTH << 16, a.window.width)
+    a.back_scale = math.divide(1 << 16, a.scale)
+}
+
+/// Changes the scale around the middle of the window.
+@overflow(wrap)
+priv fn Automap.rescale(mut a: Automap, scale: i32) {
+    let middle = Point { x: a.window.x + a.window.width / 2, y: a.window.y + a.window.height / 2 }
+    a.scale = scale
+    a.back_scale = math.divide(1 << 16, scale)
+    a.window.width = a.to_map(WIDTH)
+    a.window.height = a.to_map(HEIGHT)
+    a.centre(middle)
+}
+
+@overflow(wrap)
+priv fn Automap.centre(mut a: Automap, at: Point) {
+    a.window.x = at.x - a.window.width / 2
+    a.window.y = at.y - a.window.height / 2
+}
+
+/// Keeps the middle of the window inside the level's box.
+@overflow(wrap)
+priv fn Automap.limit(mut a: Automap) {
+    let half_width = a.window.width / 2
+    let half_height = a.window.height / 2
+    if a.window.x + half_width > a.box.right { a.window.x = a.box.right - half_width }
+    else if a.window.x + half_width < a.box.left { a.window.x = a.box.left - half_width }
+    if a.window.y + half_height > a.box.top { a.window.y = a.box.top - half_height }
+    else if a.window.y + half_height < a.box.bottom { a.window.y = a.box.bottom - half_height }
+}
+
+priv fn Automap.to_pixels(a: Automap, distance: i32) -> i32 { math.multiply(distance, a.scale) >> 16 }
+
+priv fn Automap.to_map(a: Automap, pixels: i32) -> i32 { math.multiply(pixels << 16, a.back_scale) }
+
+/// Where a point of the level lies on the screen. The lower edge of the window is one row below the map.
+@overflow(wrap)
+priv fn pixel(a: Automap, at: Point) -> Point {
+    Point { x: a.to_pixels(at.x - a.window.x), y: HEIGHT - a.to_pixels(at.y - a.window.y) }
+}
+
+/// Where the player is whose view is shown.
+priv fn player(g: play.Game) -> Point {
+    let .Some(id) = g.players[g.viewpoint].mobj else { assert false }
+    let body: view play.Mobj = g.mobjs[id.index.to_u64()]
+    Point { x: body.x, y: body.y }
+}

@@ -1,0 +1,307 @@
+namespace bench_maps
+
+/// The kinds of things that a map can name, with what the list of states says about them.
+priv fn kinds(states: str) -> Vec<(u64, str)> {
+    let result: Vec<(u64, str)> = []
+    for line in states.lines() {
+        let words = tools.words(line)
+        if words.len() < 5 || words[0] != "kind" { continue }
+        let number = std.num.parse_u64(words[1]) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        result.push((number, words[4].clone()))
+    }
+    result
+}
+
+/// The maps for starts, demos and the lists of things.
+pub fn starts(b: bench.Bench, boom: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let doom1 = b.doom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    let d = b.dir.clone()
+    // Four players in a deathmatch with keys, which stay away, and with more starts than v1.9 remembers.
+    // The new ones share x, but not y. Then four players with starts that coincide.
+    let edits = "lump DEMO1 $d/four\n"
+    for at in 1..=8i64 { edits.push("thing new x=1000 y=${-3400 - at * 9} number=11\n") }
+    for key in [5u64, 6, 13, 38, 39, 40] { edits.push("thing new x=1000 y=-3500 number=$key\n") }
+    b.write("four", bench.demo([2, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1], bench.idle(4, 1)))?
+    b.edit(doom1, "E1M1", "deathmatch.wad", edits)?
+    b.write("together", bench.demo([4, 1, 1, 2, 0, 0, 1, 3, 1, 1, 1, 1], bench.idle(4, 1)))?
+    let together = "lump DEMO1 $d/together\n"
+    for at in 69..=73 { together.push("thing $at x=1056 y=-3552\n") }
+    b.edit(doom1, "E1M1", "altdeath.wad", together)?
+    // Episode 9, map 12: E1M9, E3M9 or MAP12.
+    b.folder("high")?
+    b.write("high/HIGH", bench.demo([2, 9, 12, 0, 0, 0, 0, 0, 1, 0, 0, 0], bench.idle(1, 1)))?
+    b.pack("high")?
+    b.edit(doom1, "E1M1", "shareware-high.wad", "lump DEMO1 $d/high/HIGH")?
+    // Without player 2 this does not count as multiplayer.
+    b.write("two", bench.demo([2, 1, 1, 0, 0, 0, 0, 2, 1, 0, 1, 0], bench.idle(2, 1)))?
+    b.edit(doom1, "E1M1", "coop.wad", "lump DEMO1 $d/two")?
+
+    // Every special that starts something, and the lights again in a sector without a darker neighbour.
+    let specials = ""
+    let changes: [(u64, u64); 19] = [
+        (1, 39), (2, 14), (3, 15), (4, 5), (8, 37), (9, 43), (10, 26), (12, 38), (13, 36), (14, 25), (17, 27)
+        (1, 41), (2, 24), (3, 28), (4, 2), (8, 71), (12, 21), (13, 19), (17, 18)
+    ]
+    for (special, sector) in changes { specials.push("sector $sector special=$special\n") }
+    specials.push("""
+    sector 52 special=14
+    line 414 flags=0
+    sector 1 special=14
+    sector 7 ceiling=-32768
+    sector 31 special=8 light=-32768
+    sector 33 special=17 light=32767
+    line 121 flags=0
+    line 122 flags=0
+    thing new x=1000 y=-3500 angle=-1 number=1
+    thing new x=1000 y=-3500 number=0
+    thing new x=1000 y=-3500 number=-7
+    thing new x=-32768 y=-32768 number=2035
+    thing new x=-32768 y=32767 number=2035
+    thing new x=32767 y=-32768 number=2035
+    thing new x=32767 y=32767 number=2035
+    thing new x=3200 y=30000 number=2035
+    thing new x=1000 y=-3500 number=71
+    thing new x=1000 y=-3500 number=2035
+    """)
+    // Sector 52 is a door without a neighbour: its only open line is no longer two-sided. The door of sector 1 is
+    // below the lowest ceiling there is. The lights go past both ends of 16 bits, and the fire has no neighbour.
+    // Then a second body, numbers that mean nothing, the corners of the world, a place too far from a sloped node, and
+    // a thing of DOOM II, which hides the one after it.
+    b.edit(doom1, "E1M1", "specials.wad", specials)?
+    // Sky on floors and on ceilings, also below the eye, and lights outside the usual range.
+    let sky = ""
+    for sector in 0..85i64 {
+        sky.push("sector $sector ceiltex=F_SKY1 light=${sector * 7 - 60}\n")
+        if sector % 3 != 0 { sky.push("sector $sector floortex=F_SKY1\n") }
+        if sector % 5 == 0 { sky.push("sector $sector ceiling=${sector % 40}\n") }
+    }
+    b.edit(doom1, "E1M1", "sky.wad", sky)?
+
+    // Every kind that a map can name, once with other options each and once at every skill. Only Freedoom 2
+    // has all sprites. Then the same, once with the usual options.
+    let states = std.sys.command(boom)
+    states.args = ["--states", "$d/states"]
+    let done = std.sys.Process.run_status(states) catch { e => fail files.failure(e) }
+    if !(done.status is .Code(0)) { fail tools.Error { message: "build/boom cannot list its states" } }
+    let all = kinds(b.text("states")?)
+    let with_options = ""
+    let scenery = ""
+    let n: i64 = 0
+    for (number, _) in all {
+        n += 1
+        let place = "thing new x=${n % 9 * 200 - 800} y=${n % 13 * 100 - 600}"
+        with_options.push("$place angle=${n * 37 - 1900} number=$number options=${n % 32}\n")
+        with_options.push("$place angle=${n * 37 - 1900} number=$number\n")
+        scenery.push("$place number=$number\n")
+    }
+    b.edit(freedoom2, "MAP01", "kinds.wad", with_options)?
+    b.edit(freedoom2, "MAP01", "scenery.wad", scenery)?
+    // A hanging monster that never acts, on a nightmare map without anything else.
+    let keen = ""
+    for at in 1..=199 { keen.push("thing $at gone\n") }
+    keen.push("thing new x=8 y=-192 number=72\n")
+    b.edit(freedoom2, "MAP01", "keen.wad", keen)?
+
+    // Both ask for a pause at once, which cancels out, then one after the other. Then each changes weapons.
+    let pair = bench.joined([
+        bench.idle(2, 49), [0, 0, 0, 129, 0, 0, 0, 129], bench.idle(2, 9), [0, 0, 0, 0, 0, 0, 0, 129], bench.idle(2, 9)
+        [0, 0, 0, 129, 0, 0, 0, 0], bench.idle(2, 9), [0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4], bench.idle(2, 270)
+    ])
+    b.write("pair", bench.demo([2, 1, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0], pair))?
+    b.edit(doom1, "E1M1", "pair.wad", "lump DEMO1 $d/pair")?
+    for rules in 0..2 {
+        b.write("quartet$rules", bench.demo([2, 1, 1, rules.to_u8(), 0, 0, 1, 3, 1, 1, 1, 1], bench.idle(4, 350)))?
+        b.edit(doom1, "E1M1", "quartet$rules.wad", "lump DEMO1 $d/quartet$rules")?
+    }
+
+    // Without what a player picks up and the floors that hurt.
+    let bare = ""
+    for (number, flags) in all {
+        let names = flags.replace("=", ",").split(",")
+        if names.contains("touch") { bare.push("thing number=$number gone\n") }
+    }
+    for special in [4u64, 5, 7, 11, 16] { bare.push("sector special=$special special=0\n") }
+    b.write("bare", bare)?
+    for map in [1u64, 2, 5, 6, 9] { b.edit(doom1, "E1M$map", "bare$map.wad", bare)? }
+    // The commands before the first shot. DEMO3 uses the door at line 950.
+    b.edit(doom1, "E1M5", "bare-demo1.wad", "${bare}demo DEMO1 81")?
+    b.edit(doom1, "E1M7", "bare-demo3.wad", "${bare}demo DEMO3 139")?
+}
+
+/// The maps for items, movers and damage.
+pub fn play(b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let doom1 = b.doom1.clone()
+    let d = b.dir.clone()
+    b.folder("items")?
+    items.run(["$d/items"])?
+    b.append("items/mover", "sector floor=-56 special=10\n")?
+    for name in tools.words("empty partial full reach edge wall powers mover many") {
+        b.edit(doom1, "E1M1", "items-$name.wad", b.text("items/$name")?)?
+    }
+    for name in ["doom2", "change"] { b.edit(b.freedoom2, "MAP16", "items-$name.wad", b.text("items/$name")?)? }
+    for rules in tools.words("coop deathmatch alone altdeath") {
+        // Whatever returns has the angle of its spot, but no longer waits.
+        let edits = "${b.text("items/several")?}thing number=2015 angle=100 options=15\nlump DEMO1 $d/items/$rules"
+        b.edit(doom1, "E1M1", "items-$rules.wad", edits)?
+    }
+    b.folder("movers")?
+    movers.run(["$d/movers"])?
+    let cross = b.text("movers/cross")?
+    // A pillar of the original map with a player and a switch on it, and a switch for 14 steps.
+    b.edit(doom1, "E1M5", "pillar.wad", "thing number=1 x=-1392 y=688 angle=0")?
+    b.edit(doom1, "E1M8", "stairs.wad", "thing number=1 x=320 y=4376 angle=90")?
+    // The player walks up into a sector that then sinks.
+    b.edit(doom1, "E1M3", "sink.wad", "${cross}line 684 special=82\nsector 46 floor=-80\nsector 47 floor=-56")?
+    // Two doors of the original maps with a switch above them, and a player in front of each.
+    b.edit(doom1, "E1M3", "door3.wad", "thing number=1 x=-560 y=-2144 angle=180")?
+    b.edit(doom1, "E1M7", "door7.wad", "thing number=1 x=-664 y=-1504 angle=0")?
+    b.folder("damage")?
+    damage.run(["$d/damage"])?
+    for name in tools.words("floor7 floor11 floor16 suit medikits blast barrels killer teleport coop deathmatch blocked restarts listener rebirth") {
+        b.edit(doom1, "E1M1", "damage-$name.wad", b.text("damage/$name")?)?
+    }
+    // A lift in front of a player who rides it, a teleporter, and the way of sink.wad under a crusher.
+    b.edit(doom1, "E1M2", "ride.wad", "thing number=1 x=-530 y=-64 angle=180")?
+    b.edit(doom1, "E1M5", "teleport.wad", "thing number=1 x=-800 y=1610 angle=270")?
+    b.edit(doom1, "E1M3", "crush.wad", "${cross}line 684 special=77\nsector 46 floor=-80\nsector 47 floor=-56")?
+}
+
+/// The demo of a run over several levels, which ends after some tics and these bytes.
+priv fn cut_demo(b: bench.Bench, out: str, run: str, players: u64, tics: u64, last: [u8]) needs { std.sys.Fs } fails { tools.Error } {
+    let demo = b.read("levels/$run.demo1")?[0..13 + tics * players * 4].to_vec()
+    for byte in last { demo.push(byte) }
+    demo.push(128)
+    b.write("levels/$out", demo)?
+}
+
+/// Exits near the starts of several maps, each with its line and its special.
+priv fn exits(b: bench.Bench, iwad: str, out: str, all: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let data = files.read(iwad)?
+    for exit in tools.words(all) {
+        let parts = exit.split(":")
+        data = bench.edited(data, parts[0], "line ${parts[1]} special=${parts[2]}")?
+    }
+    b.keep(out, data)?
+}
+
+/// Runs over several levels, with their exits and the texts after them.
+pub fn levels(b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    let d = b.dir.clone()
+    b.folder("levels")?
+    levels.run(["$d/levels"])?
+    // The map of each file is the end of its name.
+    let of_doom2 = ["doom2", "secret", "last"]
+    let maps: Map<str, Vec<u8>> = Map.new()
+    for entry in std.sys.Fs.list("$d/levels") catch { e => fail files.failure(e) } {
+        let parts = entry.name.split("-")
+        if parts.len() != 2 { continue }
+        let run = parts[0].clone()
+        let data = if maps.remove(run) is .Some(changed) {
+            changed
+        } else {
+            let second = tools.has(of_doom2, run) || run.starts_with("end") || run.starts_with("text")
+            if second { files.read(freedoom2)? } else { files.read(doom1)? }
+        }
+        maps.insert(run, bench.edited(data, parts[1], b.text("levels/${entry.name}")?)?)
+    }
+    maps.for_each({ run, data => b.keep("levels/$run.wad", data)? })
+    // titled: a map of a run whose title sequence has these demos.
+    // A demo of several players ends during their results. In the second case player 1 still presses use in the tic
+    // of the end marker.
+    let ends: [(str, u64, u64); 2] = [("results", 3, 230), ("frags", 4, 178)]
+    for (name, players, tics) in ends {
+        cut_demo(b, "$name-cut.demo", name, players, tics, [])?
+        b.edit("$d/levels/$name.wad", "E1M1", "levels/$name-cut.wad", "lump DEMO1 $d/levels/$name-cut.demo")?
+        cut_demo(b, "$name-press.demo", name, players, 150, [0, 0, 0, 2])?
+        b.edit("$d/levels/$name.wad", "E1M1", "levels/$name-press.wad", "lump DEMO1 $d/levels/$name-press.demo")?
+    }
+    // An earlier demo has shown the time and the par of one player.
+    cut_demo(b, "alone", "third", 2, 280, [])?
+    b.edit("$d/levels/results.wad", "E1M1", "levels/times.wad", "lump DEMO1 $d/levels/alone\nlump DEMO2 $d/levels/results-cut.demo")?
+
+    exits(b, doom1, "episode1.wad", "E1M1:39:52 E1M2:9:52 E1M3:1002:124 E1M4:649:52 E1M5:706:52 E1M6:31:11 E1M7:947:11 E1M8:46:52 E1M9:85:52")?
+    exits(b, freedoom1, "episode2.wad", "E2M4:1352:52 E2M5:163:124 E2M6:1009:52 E2M7:2880:52 E2M8:10:52 E2M9:25:52")?
+    exits(b, freedoom1, "episode3.wad", "E3M5:7:11 E3M6:86:124 E3M7:2265:52 E3M8:127:52 E3M9:77:52")?
+    for episode in [2u64, 3] {
+        b.keep("episode$episode.wad", episode_pictures.changed(b.read("episode$episode.wad")?)?)?
+    }
+    exits(b, freedoom2, "text06.wad", "MAP06:738:52")?
+    // Levels whose exits are near the starts, for the texts after them.
+    b.write("words", stories.patch(files.read_text("src/ui/stories.blood")?, files.read_text("src/ui/cast.blood")?)?)?
+    let first = bench.edited(files.read(freedoom1)?, "E2M8", "sector all special=11")?
+    b.keep("stories1.wad", bench.edited(first, "E3M8", "line all special=52")?)?
+    let second = files.read(freedoom2)?
+    let texts = [
+        ("MAP06", "line all special=52"), ("MAP11", "line all special=52"), ("MAP15", "line all special=124")
+        ("MAP20", "line all special=52"), ("MAP30", "line all special=52\nthing number=1 x=544 y=1540 angle=90")
+        ("MAP31", "line all special=124\nthing number=1 x=-296 y=-1312 angle=0")
+    ]
+    for (map, edits) in texts { second = bench.edited(second, map, edits)? }
+    b.keep("stories2.wad", second)?
+    b.keep("stories-wide.wad", letters.make(second, 12)?)?
+    exits(b, freedoom2, "cast.wad", "MAP30:275:52")?
+    b.edit(doom1, "E1M1", "counts.wad", """
+    line 39 special=52
+    sector 38 special=9
+    thing new x=1056 y=-3490 angle=90 number=3004 options=15
+    thing new x=1056 y=-3560 number=2014
+    thing new x=1056 y=-3540 number=2015
+    """)?
+}
+
+/// The maps for weapons and monsters.
+pub fn fights(b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    let d = b.dir.clone()
+    b.folder("cheats")?
+    cheats.run(["$d/cheats"])?
+    b.folder("guns")?
+    weapons.run(["$d/guns"])?
+    for entry in std.sys.Fs.list("$d/guns") catch { e => fail files.failure(e) } {
+        let name = entry.name.clone()
+        if name.ends_with(".demo") { continue }
+        let (iwad, map) = if name.ends_with("sky") {
+            (doom1.clone(), "E1M8")
+        } else if name.starts_with("cells") {
+            (freedoom1.clone(), "E2M8")
+        } else if name.starts_with("double") {
+            (freedoom2.clone(), "MAP11")
+        } else {
+            (doom1.clone(), "E1M1")
+        }
+        b.edit(iwad, map, "weapons-$name.wad", b.text("guns/$name")?)?
+    }
+    b.folder("monsters")?
+    monsters.run(["$d/monsters"])?
+    let iwads = b.iwads()
+    for entry in std.sys.Fs.list("$d/monsters") catch { e => fail files.failure(e) } {
+        let name = entry.name.clone()
+        if name.ends_with(".demo") { continue }
+        let (iwad, map) = home(name)
+        b.edit(iwads[iwad], map, "monsters-$name.wad", b.text("monsters/$name")?)?
+    }
+    // The last baron dies, the walls around the player sink, and the floor behind them ends the episode.
+    b.edit(doom1, "E1M8", "monsters-boss.wad", "${b.text("monsters/e1m8-last")?}sector 29 special=11")?
+}
+
+/// The IWAD, by its place in `Bench.iwads`, and the map for a map of monsters.
+priv fn home(name: str) -> (u64, str) {
+    if name.starts_with("hunt") { return (0, "E1M${name[4..name.len()]}") }
+    if name.starts_with("e1m8") { return (0, "E1M8") }
+    if name.starts_with("boss1-") || name.starts_with("boss2-") || name.starts_with("boss3-") {
+        return (1, "E${name[4..5]}M8")
+    }
+    if tools.has(["later-3005", "later-3006", "later-7", "later-16", "rockets-7"], name) { return (1, "E2M8") }
+    for start in ["skull-", "huge-", "bfg-"] { if name.starts_with(start) { return (1, "E2M8") } }
+    if tools.has(["raise", "ghost", "punches", "skulls", "skulls-step", "punch-games"], name) { return (2, "MAP11") }
+    for start in ["later-", "kin-", "burst-", "cube"] { if name.starts_with(start) { return (2, "MAP11") } }
+    if name.starts_with("brain") || name == "far-64" { return (2, "MAP30") }
+    if name.starts_with("map07-") { return (2, "MAP07") }
+    (0, "E1M1")
+}

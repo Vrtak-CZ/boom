@@ -1,0 +1,243 @@
+namespace play
+
+// The rules and the numbers are those of docs/behaviour/triggers.md.
+
+/// Set in the flags of a line that monsters do not use, because it hides a secret.
+priv const SECRET_LINE: i32 = 32
+
+/// What a special does, and whether it stays on the line.
+@derive(Copy)
+priv struct Trigger {
+    priv effect: Effect
+    priv again: bool
+    priv key: Option<Key> = .None
+}
+
+@derive(Copy)
+priv enum Effect {
+    /// Moves the sector behind the line.
+    DoorBehind { kind: DoorKind, speed: i32 }
+    // The others act on all sectors with the line's tag.
+    Door { kind: DoorKind, speed: i32 }
+    Floor { kind: FloorKind }
+    Stairs { height: i32, speed: i32 }
+    Donut
+    Light { level: i32 }
+    BrightestLight
+    DarkestLight
+    Strobe
+    Lift { start: LiftStart }
+    StopLifts
+    Ceiling { kind: CeilingKind }
+    StopCeilings
+    Teleport
+    Exit { exit: Exit }
+}
+
+/// How a level ends.
+@derive(Copy, Eq)
+pub enum Exit { Normal, Secret }
+
+/// The card and the skull of a colour are 3 places apart in `Player.keys`.
+@derive(Copy, std.arena.Ordinal, Eq, play.Kept)
+pub enum Key { Blue, Yellow, Red }
+
+/// What a line does when a player uses it, or None if nothing.
+priv fn used(special: i32) -> Option<Trigger> {
+    let effect: Effect = match special {
+        1 | 26 | 27 | 28 => .DoorBehind { kind: .Normal, speed: DOOR_SPEED }
+        31 | 32 | 33 | 34 => .DoorBehind { kind: .Open, speed: DOOR_SPEED }
+        117 => .DoorBehind { kind: .Normal, speed: FAST_DOOR_SPEED }
+        118 => .DoorBehind { kind: .Open, speed: FAST_DOOR_SPEED }
+        29 | 63 => .Door { kind: .Normal, speed: DOOR_SPEED }
+        61 | 103 => .Door { kind: .Open, speed: DOOR_SPEED }
+        42 | 50 => .Door { kind: .Close, speed: DOOR_SPEED }
+        111 | 114 => .Door { kind: .Normal, speed: FAST_DOOR_SPEED }
+        99 | 112 | 115 | 133 | 134 | 135 | 136 | 137 => .Door { kind: .Open, speed: FAST_DOOR_SPEED }
+        113 | 116 => .Door { kind: .Close, speed: FAST_DOOR_SPEED }
+        138 => .Light(255)
+        139 => .Light(35)
+        45 | 102 => .Floor(.DownToHighest)
+        70 | 71 => .Floor(.FastDownToHighest)
+        23 | 60 => .Floor(.DownToLowest)
+        64 | 101 => .Floor(.UpToCeiling)
+        55 | 65 => .Floor(.UpCrushing)
+        18 | 69 => .Floor(.UpToNext(FLOOR_SPEED))
+        131 | 132 => .Floor(.UpToNext(FAST_FLOOR_SPEED))
+        140 => .Floor(.Up(512))
+        7 => .Stairs { height: 8 * UNIT, speed: UNIT / 4 }
+        127 => .Stairs { height: 16 * UNIT, speed: FAST_FLOOR_SPEED }
+        9 => .Donut
+        21 | 62 => .Lift(.DownUp(LIFT_SPEED))
+        122 | 123 => .Lift(.DownUp(FAST_LIFT_SPEED))
+        15 | 66 => .Lift(.Raise(24))
+        14 | 67 => .Lift(.Raise(32))
+        20 | 68 => .Lift(.RaiseNext)
+        41 | 43 => .Ceiling(.Lower)
+        49 => .Ceiling(.Cycle)
+        11 => .Exit(.Normal)
+        51 => .Exit(.Secret)
+        _ => return .None
+    }
+    let again = match special {
+        1 | 26 | 27 | 28 | 42 | 43 | 45 | 60 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 99 | 114 | 115 | 116
+            | 117 | 123 | 132 | 134 | 136 | 138 | 139 => true
+        _ => false
+    }
+    let key: Option<Key> = match special {
+        26 | 32 | 99 | 133 => .Some(.Blue)
+        27 | 34 | 136 | 137 => .Some(.Yellow)
+        28 | 33 | 134 | 135 => .Some(.Red)
+        _ => .None
+    }
+    .Some(Trigger { effect, again, key })
+}
+
+/// What a line does when something crosses it, or None if nothing.
+priv fn crossed(special: i32) -> Option<Trigger> {
+    let effect: Effect = match special {
+        4 | 90 => .Door { kind: .Normal, speed: DOOR_SPEED }
+        2 | 86 => .Door { kind: .Open, speed: DOOR_SPEED }
+        3 | 75 => .Door { kind: .Close, speed: DOOR_SPEED }
+        16 | 76 => .Door { kind: .Reopen, speed: DOOR_SPEED }
+        105 | 108 => .Door { kind: .Normal, speed: FAST_DOOR_SPEED }
+        106 | 109 => .Door { kind: .Open, speed: FAST_DOOR_SPEED }
+        107 | 110 => .Door { kind: .Close, speed: FAST_DOOR_SPEED }
+        12 | 80 => .BrightestLight
+        13 | 81 => .Light(255)
+        17 => .Strobe
+        35 | 79 => .Light(35)
+        104 => .DarkestLight
+        19 | 83 => .Floor(.DownToHighest)
+        36 | 98 => .Floor(.FastDownToHighest)
+        38 | 82 => .Floor(.DownToLowest)
+        37 | 84 => .Floor(.DownWithCopy)
+        5 | 91 => .Floor(.UpToCeiling)
+        56 | 94 => .Floor(.UpCrushing)
+        119 | 128 => .Floor(.UpToNext(FLOOR_SPEED))
+        129 | 130 => .Floor(.UpToNext(FAST_FLOOR_SPEED))
+        58 | 92 => .Floor(.Up(24))
+        59 | 93 => .Floor(.UpWithCopy)
+        30 | 96 => .Floor(.UpByTexture)
+        8 => .Stairs { height: 8 * UNIT, speed: UNIT / 4 }
+        100 => .Stairs { height: 16 * UNIT, speed: FAST_FLOOR_SPEED }
+        10 | 88 => .Lift(.DownUp(LIFT_SPEED))
+        120 | 121 => .Lift(.DownUp(FAST_LIFT_SPEED))
+        22 | 95 => .Lift(.RaiseNext)
+        53 | 87 => .Lift(.Cycle)
+        54 | 89 => .StopLifts
+        44 | 72 => .Ceiling(.Lower8)
+        40 => .Ceiling(.Raise)
+        25 | 73 => .Ceiling(.Cycle)
+        6 | 77 => .Ceiling(.FastCycle)
+        141 => .Ceiling(.SilentCycle)
+        57 | 74 => .StopCeilings
+        39 | 97 | 125 | 126 => .Teleport
+        52 => .Exit(.Normal)
+        124 => .Exit(.Secret)
+        _ => return .None
+    }
+    let again = match special {
+        52 | 72 | 73 | 74 | 75 | 76 | 77 | 79 | 80 | 81 | 82 | 83 | 84 | 86 | 87 | 88 | 89 | 90 | 91 | 92 | 93 | 94 | 95
+            | 96 | 97 | 98 | 105 | 106 | 107 | 120 | 124 | 126 | 128 | 129 => true
+        _ => false
+    }
+    .Some(Trigger { effect, again })
+}
+
+/// What a line does when a shot reaches it, or None if nothing.
+priv fn shot(special: i32) -> Option<Trigger> {
+    match special {
+        46 => .Some(Trigger { effect: .Door { kind: .Open, speed: DOOR_SPEED }, again: true })
+        24 => .Some(Trigger { effect: .Floor(.UpToCeiling), again: false })
+        47 => .Some(Trigger { effect: .Lift(.RaiseNext), again: false })
+        _ => .None
+    }
+}
+
+/// Uses a special line. Whoever does it has made sure of the side. Monsters only open plain doors.
+priv fn use_line(mut g: Game, id: MobjId, line: LineId) {
+    let used_line: view Line = g.level.lines[line.index.to_u64()]
+    let user = g.mobjs[id.index.to_u64()].player
+    if user is .None && (used_line.special != 1 || used_line.flags & SECRET_LINE != 0) { return }
+    let .Some(trigger) = used(used_line.special) else { return }
+    if trigger.key is .Some(key) && user is .Some(player) {
+        let place = key.index()
+        let keys: view [bool; 6] = g.players[player.to_u64()].keys
+        if !keys[place] && !keys[place + 3] {
+            start_sound(mut g, .Oof, .None)
+            g.players[player.to_u64()].message = .Some(.Locked { key, door: trigger.effect is .DoorBehind { .. } })
+            return
+        }
+    }
+    if start_effect(mut g, id, line, trigger) { change_switch(mut g, line, trigger.again) }
+}
+
+/// An object has crossed a special line, from its front or from `behind`. A special that works once is gone
+/// then, even if nothing started. Returns whether the other lines of the move no longer
+/// count.
+priv fn cross_line(mut g: Game, id: MobjId, line: LineId, behind: bool) -> bool {
+    let at = line.index.to_u64()
+    let special = g.level.lines[at].special
+    let can = if g.mobjs[id.index.to_u64()].player is .Some(_) { special != 125 && special != 126 } else {
+        match g.mobjs[id.index.to_u64()].kind {
+            .Rocket | .Plasma | .Bfg | .Troopshot | .Headshot | .Bruisershot => false
+            _ => special is 4 | 10 | 39 | 88 | 97 | 125 | 126
+        }
+    }
+    if !can { return false }
+    let .Some(trigger) = crossed(special) else { return false }
+    let teleports = trigger.effect is .Teleport
+    // Only a teleport asks for the side.
+    let started = !(teleports && behind) && start_effect(mut g, id, line, trigger)
+    if !trigger.again { g.level.lines[at].special = 0 }
+    teleports && started
+}
+
+/// A bullet, a pellet or a blow of an object has reached a special line, from either side. The switch
+/// changes even if nothing started.
+priv fn shoot_line(mut g: Game, id: MobjId, line: LineId) {
+    let special = g.level.lines[line.index.to_u64()].special
+    if g.mobjs[id.index.to_u64()].player is .None && special != 46 { return }
+    let .Some(trigger) = shot(special) else { return }
+    start_effect(mut g, id, line, trigger)
+    change_switch(mut g, line, trigger.again)
+}
+
+/// Returns whether a switch on the line changes when it is used, or whether a teleport has a destination.
+priv fn start_effect(mut g: Game, id: MobjId, line: LineId, trigger: Trigger) -> bool {
+    let at = line.index.to_u64()
+    let tag = g.level.lines[at].tag
+    match trigger.effect {
+        .DoorBehind { kind, speed } => {
+            use_door(mut g, id, at, kind, speed, trigger.again)
+            return false
+        }
+        .Door { kind, speed } => return start_doors(mut g, tag, kind, speed)
+        .Floor(kind) => return start_floors(mut g, at, kind)
+        .Stairs { height, speed } => return start_stairs(mut g, tag, height, speed)
+        .Donut => return start_donuts(mut g, tag)
+        .Light(level) => {
+            for sector in tagged_sectors(g.level, tag) { g.level.sectors[sector.index.to_u64()].light = level }
+        }
+        .BrightestLight => light_brightest(mut g, tag)
+        .DarkestLight => {
+            for sector in tagged_sectors(g.level, tag) {
+                g.level.sectors[sector.index.to_u64()].light = lowest_light(g.level, sector)
+            }
+        }
+        .Strobe => start_strobes(mut g, tag)
+        .Lift(start) => return start_lifts(mut g, at, start)
+        .StopLifts => stop_lifts(mut g, tag)
+        .Ceiling(kind) => return start_ceilings(mut g, tag, kind)
+        .StopCeilings => stop_ceilings(mut g, tag)
+        .Teleport => return teleport(mut g, id, tag)
+        .Exit(exit) => g.level.exit = .Some(exit)
+    }
+    true
+}
+
+/// The sectors with a tag, by number. 0 is a tag like any other.
+priv fn tagged_sectors(l: Level, tag: i32) -> Vec<SectorId> {
+    [SectorId { index: i.to_u32() } for i in 0..l.sectors.len() if l.sectors[i].tag == tag]
+}

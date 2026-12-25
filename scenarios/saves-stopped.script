@@ -1,0 +1,9 @@
+5 down up
+29 cmd 1 0 0 0 130
+51 up up
+80 cmd 1 0 0 0 134
+90 cmd 1 0 0 -32768 0
+91 down up
+126 up up
+140 cmd 1 0 0 0 138
+400 end

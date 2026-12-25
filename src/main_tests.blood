@@ -1,0 +1,137 @@
+namespace boom
+
+test "a second value for a single option is refused, not written over" {
+    assert (try parse(["-iwad", "a.wad", "--lumps", "out.txt", "addon.wad"])).is_err()
+    assert (try parse(["-iwad", "a.wad", "addon.wad", "--lumps", "out.txt"])).is_err()
+    let options = parse(["-iwad", "a.wad", "-file", "b.wad", "c.wad", "--lumps", "out.txt"])?
+    assert options.files == ["b.wad", "c.wad"]
+}
+
+test "an option without its value is refused, not ignored" {
+    assert (try parse(["-iwad", "a.wad", "--trace"])).is_err()
+    assert (try parse(["-iwad", "a.wad", "--lumps"])).is_err()
+    assert (try parse(["--trace", "-iwad", "a.wad"])).is_err()
+}
+
+test "commands come from a script or a demo, and go with no other output" {
+    let options = parse(["-iwad", "a.wad", "-playdemo", "demo1", "--commands", "out.txt"])?
+    assert options.demo == "demo1" && options.commands == "out.txt"
+    assert (try parse(["-iwad", "a.wad", "-playdemo", "demo1", "-warp", "1", "1"])).is_err()
+    assert (try parse(["-iwad", "a.wad", "--commands", "out.txt"])).is_err()
+    assert (try parse(["-iwad", "a.wad", "-playdemo", "demo1", "--script", "s", "--commands", "o"])).is_err()
+    assert (try parse(["-iwad", "a.wad", "--script", "s", "--commands", "o", "--trace", "t"])).is_err()
+}
+
+test "a map without an output is played, and only then is the script recorded" {
+    let options = parse(["-iwad", "a.wad", "-warp", "1", "1", "-skill", "4", "--record-script", "s"])?
+    assert in_level(options) && options.record_script == "s"
+    assert parse(["-iwad", "a.wad", "-warp", "1", "1", "-nosound"])?.nosound
+    assert (try parse(["-iwad", "a.wad", "--record-script", "s"])).is_err()
+    assert (try parse(["-iwad", "a.wad", "-warp", "1", "1", "--script", "t", "--dump", "1", "--record-script", "s"])).is_err()
+}
+
+test "what a run plays comes only with a trace" {
+    assert (try parse(["-iwad", "a.wad", "-playdemo", "demo1", "--samples", "p", "--trace", "t"])).is_ok()
+    assert (try parse(["-iwad", "a.wad", "-playdemo", "demo1", "--samples", "p", "--dump", "1"])).is_err()
+}
+
+test "a save is loaded before its level is known, and never into a recording" {
+    let options = parse("-iwad a.wad -loadgame 3 -nosound".split(" "))?
+    assert options.loadgame == "3" && !in_level(options)
+    for wrong in ["-record d", "-warp 1 1"] { assert (try parse("-iwad a.wad -loadgame 3 $wrong".split(" "))).is_err() }
+}
+
+test "without a level the title sequence runs, in the window or by a script" {
+    for line in ["-iwad a.wad", "-iwad a.wad -nomonsters -config c", "-iwad a.wad --script s --trace t -nowipe", "-iwad a.wad --script s --dump 1"] {
+        assert !in_level(parse(line.split(" "))?)
+    }
+}
+
+test "the last picture comes only with a trace, which draws it" {
+    assert (try parse(["-iwad", "a.wad", "-playdemo", "demo1", "-nowipe", "--screen", "p", "--trace", "t"])).is_ok()
+    assert (try parse(["-iwad", "a.wad", "-playdemo", "demo1", "-nowipe", "--screen", "p", "--dump", "1"])).is_err()
+}
+
+/// The masks of a run in a level.
+priv fn masks(list: str) -> Vec<trace.Mask> fails { Error } {
+    parse("-iwad a.wad -warp 1 1 --script s --trace t $list".split(" "))?.masks
+}
+
+test "a mask has to lie on the screen" {
+    let two = masks("--mask 0 160 320 40 --mask 0 0 1 1")?
+    assert two.len() == 2 && two[0].y == 160 && two[0].height == 40
+    for wrong in ["--mask 0 160 320 41", "--mask 1 0 320 1", "--mask 0 0 320"] { assert (try masks(wrong)).is_err() }
+}
+
+/// The records of a run in a level, or why they are refused.
+priv fn level_records(list: str, wipe: str) -> str {
+    let args: Vec<str> = ["-iwad", "a.wad", "-playdemo", "demo1", "--trace", "t", "--records", list.clone(), wipe.clone()]
+    try { std.text.join(parse(args)?.records, ",") } catch { Error { message } => message }
+}
+
+test "records are words of the run, each once, in the order of the trace" {
+    for list in ["state", "sound", "state,misc", "state,misc,bar,palette,sound,track"] { assert level_records(list, "-nowipe") == list }
+    assert level_records("state,opl", "-nowipe").contains("'opl' is no record")
+    for list in ["sound,state", "misc,misc"] { assert level_records(list, "-nowipe").contains("in the order state,misc") }
+    assert (try parse(["-iwad", "a.wad", "--music", "m", "--trace", "t", "--records", "state"])).is_err()
+}
+
+/// Where the exits of a map lead to, normal and secret, if the exit before led to map 7.
+priv fn exits(names: [[u8; 8]], episode: u64, map: u64) -> [Option<u64>; 2] fails { wad.Error } {
+    let data = std.bytes.of_str("IWAD")
+    data.push_u32_le(names.len().to_u32())
+    data.push_u32_le(12)
+    for name in names {
+        data.push_u64_le(0)
+        data.push_bytes(name)
+    }
+    let w = wad.Wad.new()
+    w.add(move data)?
+    let m = MapNumber { episode, map }
+    [next_map(w, m, .Normal, 7), next_map(w, m, .Secret, 7)]
+}
+
+test "the secret level of each episode leads back to another map" {
+    let names = [b"E1M1\0\0\0\0"]
+    assert exits(names, 1, 7)? == [.Some(8), .Some(9)]
+    assert exits(names, 3, 8)? == [.None, .None]
+    assert exits(names, 1, 9)? == [.Some(4), .Some(9)]
+    assert exits(names, 2, 9)? == [.Some(6), .Some(9)]
+    assert exits(names, 3, 9)? == [.Some(7), .Some(9)]
+}
+
+test "a secret exit of DOOM II without a secret level leads to where the last one did" {
+    let names = [b"MAP01\0\0\0", b"MAP31\0\0\0"]
+    assert exits(names, 1, 14)? == [.Some(15), .Some(7)]
+    assert exits(names, 1, 15)? == [.Some(16), .Some(31)]
+    // Without MAP31 all exits are normal.
+    assert exits(names[..1], 1, 14)? == [.Some(15), .Some(15)]
+    assert exits(names[..1], 1, 15)? == [.Some(16), .Some(16)]
+    assert exits(names, 1, 31)? == [.Some(16), .Some(32)]
+    assert exits(names, 1, 32)? == [.Some(16), .Some(7)]
+    // The game ends, but the next secret exit finds this.
+    assert exits(names, 1, 30)? == [.Some(31), .Some(7)]
+}
+
+test "turbo is 200 percent only as the last option, and otherwise takes the next word for its number" {
+    let start = "-iwad a.wad -warp 1 1"
+    assert parse("$start -turbo".split(" "))?.turbo == 200
+    let before = parse("$start -turbo -nomonsters".split(" "))?
+    assert before.turbo == 10 && before.nomonsters
+    for (word, percent) in [("55", 55i32), ("9", 10), ("999", 400), ("99999999999", 400), ("abc", 10)] {
+        assert parse("$start -turbo $word".split(" "))?.turbo == percent
+    }
+    assert parse(start.split(" "))?.turbo == 100
+}
+
+test "a skill or an episode starts a level, also in the window" {
+    for option in ["-skill 4", "-episode 2", "-episode 2 -skill 4 --record-script s", "-skill 4 --script s --trace t"] {
+        assert in_level(parse("-iwad a.wad $option".split(" "))?)
+    }
+}
+
+test "of an option given twice the first counts, and an empty or missing value is refused" {
+    let options = parse("-iwad a.wad -warp 1 4 -skill 2 -record x -warp 1 2 -skill 5 -record y -iwad b.wad".split(" "))?
+    assert options.iwad == "a.wad" && options.warp == ["1", "4"] && options.skill == "2" && options.record == "x"
+    for line in ["-iwad ", "-iwad a.wad -record ", "-iwad a.wad -file", "-iwad a.wad -warp"] { assert (try parse(line.split(" "))).is_err() }
+}

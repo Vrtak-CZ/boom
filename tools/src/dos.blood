@@ -1,0 +1,504 @@
+namespace dos
+
+pub const HELP: str = """
+Compares the three demos of build/boom with the original program, every picture and palette of them.
+
+    build/tools dos DOSBOX-X FOLDER
+
+FOLDER holds DOOM.EXE and DOOM1.WAD of the shareware v1.9. Neither is changed, and DOSBox-X gets only a copy.
+docs/behaviour/dos.md says how it works. This takes about a minute and is no part of the scenarios.
+
+Its two halves can also run alone:
+
+    build/tools dos iwad IWAD OUT
+    build/tools dos compare VIDEO TRACE TIC...
+
+`iwad` writes an IWAD whose colours tell the palette index of a pixel and the number of the palette, because
+DOSBox-X records colours, not indexes. Each demo gets idle tics at its end, so that its last picture stays.
+
+`compare` reads the lossless video of DOSBox-X and looks for each picture of Boom's trace, in order. TIC are those
+in which v1.9 is known to show memory from outside a picture.
+"""
+
+priv const WIDTH: u64 = 320
+priv const HEIGHT: u64 = 200
+priv const MESSAGE_ROWS: u64 = 8
+priv const IDLE_TICS: u64 = 8
+priv const PALETTES: u64 = 14
+
+/// The original files and their SHA-256.
+priv const ORIGINAL: [(str, str); 2] = [
+    ("DOOM.EXE", "b8020523561a5ad9706e009a52d61c578f37faafd85ac471962308406292ce27")
+    ("DOOM1.WAD", "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771")
+]
+/// Each demo with the tics where v1.9 reads past the end of a picture, and Boom takes 0 for it.
+priv const DEMOS: [(str, str); 3] = [
+    ("demo1", "2366 2901 4732")
+    ("demo2", "1424 2153 2284 2448 3201 3595")
+    ("demo3", "186 262 2092")
+]
+/// DOSBox-X crashes when it records doubled lines. The speed is fixed, so that a run repeats: fast enough for each
+/// tic, and slow enough that the screen, with 70 pictures per second, misses none.
+priv const CONF: str = """
+[dosbox]
+fastlaunch=true
+machine=svga_s3
+memsize=16
+quit warning=false
+[render]
+aspect=false
+scaler=none
+doublescan=false
+[cpu]
+core=dynamic
+cputype=pentium
+cycles=fixed 34000
+turbo=true
+[ne2000]
+ne2000=false
+[ipx]
+ipx=false
+
+"""
+
+priv fn bad(message: str) -> tools.Error {
+    tools.Error { message: message.clone() }
+}
+
+priv fn palettes() -> Vec<u8> {
+    let result: Vec<u8> = []
+    for palette in 0..PALETTES {
+        for index in 0u64..256 {
+            // The program raises values below 128 by one, and the card takes the upper 6 bits.
+            for part in [index % 16 * 4, index / 16 * 4, palette * 4] { result.push((part * 4 + 1).to_u8()) }
+        }
+    }
+    result
+}
+
+/// The IWAD for both programs.
+pub fn tagged(iwad: [u8]) -> Vec<u8> fails { tools.Error } {
+    let entries = wad.open(iwad)?
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(iwad)
+    for i in 0..entries.len() {
+        let is_demo = entries[i].is("DEMO1") || entries[i].is("DEMO2") || entries[i].is("DEMO3")
+        if !is_demo && !entries[i].is("PLAYPAL") { continue }
+        let lump = wad.part(iwad, entries[i].start.to_i64(), entries[i].size.to_i64())?
+        if !is_demo {
+            let colours = palettes()
+            if lump.len() != colours.len() { fail bad("the IWAD has not $PALETTES palettes") }
+            let start = entries[i].start.to_u64()
+            let place = data.slice_mut(start, start + colours.len())
+            for at in 0..colours.len() { place[at] = colours[at] }
+        } else if lump.len() > 0 {
+            let start = data.len()
+            data.push_bytes(lump[0..lump.len() - 1])
+            for _ in 0..4 * IDLE_TICS { data.push_byte(0) }
+            data.push_byte(0x80)
+            entries[i].start = start.to_i32()
+            entries[i].size = (data.len() - start).to_i32()
+        }
+    }
+    // In its old place, because the rest of the file is as it was.
+    let at = std.bytes.load_u32_le(iwad, 8).to_u64()
+    let directory = data.slice_mut(at, at + 16 * entries.len())
+    for i in 0..entries.len() {
+        std.bytes.store_u32_le_slice(mut directory, 16 * i, entries[i].start.to_u32())
+        std.bytes.store_u32_le_slice(mut directory, 16 * i + 4, entries[i].size.to_u32())
+    }
+    data.into_vec()
+}
+
+/// A picture of the video: its hash without the row of messages, and the numbers of the palettes in it.
+@derive(Eq)
+pub struct Picture {
+    pub hash: str
+    pub palettes: Vec<u8>
+}
+
+/// `pixels` have blue, green, red and nothing, a byte each.
+priv fn picture(pixels: [u8]) -> Picture {
+    let indexes: Vec<u8> = Vec.with_capacity(WIDTH * HEIGHT)
+    let used: [bool; 16] = [false; 16]
+    for i in 0..WIDTH * HEIGHT {
+        let green = pixels[i * 4 + 1]
+        let red = pixels[i * 4 + 2]
+        indexes.push(if i < WIDTH * MESSAGE_ROWS { 0 } else { red >> 4 | green & 0xf0 })
+        used[(pixels[i * 4] >> 4).to_u64()] = true
+    }
+    Picture { hash: strip.fnv(indexes), palettes: [i.to_u8() for i in 0u64..16 if used[i]] }
+}
+
+/// Applies the changes of a picture, which are at the front of `body`. See the ZMBV format of DOSBox. Each block
+/// has where it comes from, and then what changes in it. Returns how long they are.
+priv fn change(mut pixels: Vec<u8>, body: [u8], block_width: u64, block_height: u64) -> u64 fails { tools.Error } {
+    let across = (WIDTH + block_width - 1) / block_width
+    let blocks = across * ((HEIGHT + block_height - 1) / block_height)
+    let place = (2 * blocks + 3) / 4 * 4
+    if body.len() < place { fail bad("the video is damaged") }
+    let old = pixels.clone()
+    for number in 0..blocks {
+        let right = body[2 * number].to_i8()
+        let down = (body[2 * number + 1].to_i8() >> 1).to_i64()
+        if body[2 * number] == 0 && down == 0 { continue }
+        let changed = right & 1 != 0
+        let left = number % across * block_width
+        let top = number / across * block_height
+        for y in top..std.num.min(top + block_height, HEIGHT) {
+            for x in left..std.num.min(left + block_width, WIDTH) {
+                let from_x = x.to_i64() + (right >> 1).to_i64()
+                let from_y = y.to_i64() + down
+                // What lies outside the picture is black.
+                let inside = from_x >= 0 && from_x < WIDTH.to_i64() && from_y >= 0 && from_y < HEIGHT.to_i64()
+                for part in 0u64..4 {
+                    let value = if inside { old[(from_y.to_u64() * WIDTH + from_x.to_u64()) * 4 + part] } else { 0 }
+                    if changed {
+                        if place >= body.len() { fail bad("the video is damaged") }
+                        value ^= body[place]
+                        place += 1
+                    }
+                    pixels[(y * WIDTH + x) * 4 + part] = value
+                }
+            }
+        }
+    }
+    place
+}
+
+/// A whole picture and the changes after it, whose bytes are one stream of zlib.
+priv struct Part {
+    priv packed: std.bytes.Bytes
+    priv changes: u64
+    priv block_width: u64
+    priv block_height: u64
+}
+
+/// Adds the pictures that differ from the one before.
+priv fn Part.unpack(mut p: Part, mut into: Vec<Picture>) fails { tools.Error } {
+    // The recorder never ends the stream, so here is an empty last block.
+    p.packed.push_bytes(b"\x01\x00\x00\xff\xff")
+    let bytes = std.compress.deflate.inflate_raw(p.packed, std.u64.MAX) catch { _ => fail bad("the video is damaged") }
+    let at = WIDTH * HEIGHT * 4
+    if bytes.len() < at { fail bad("the video is damaged") }
+    let pixels = bytes.slice(0, at)
+    for i in 0..p.changes + 1 {
+        if i > 0 { at += change(mut pixels, bytes.view_of()[at..], p.block_width, p.block_height)? }
+        let next = picture(pixels)
+        if into.is_empty() || next != into[into.len() - 1] { into.push(next) }
+    }
+}
+
+/// Each picture that differs from the one before.
+pub fn shown(video: [u8]) -> Vec<Picture> fails { tools.Error } {
+    let format = std.bytes.find(video, 0, video.len(), b"strf") + 12
+    if format + 8 > video.len() { fail bad("this is no video") }
+    let width = std.bytes.load_u32_le(video, format).to_u64()
+    let height = std.bytes.load_u32_le(video, format + 4).to_u64()
+    if width != WIDTH || height != HEIGHT {
+        fail bad("the pictures of the video are not ${WIDTH}x$HEIGHT")
+    }
+    let parts: Vec<Part> = []
+    let at = std.bytes.find(video, 0, video.len(), b"movi") + 4
+    while at + 8 <= video.len() {
+        let kind = video[at..at + 4]
+        if kind != b"00dc" && kind != b"01wb" { break }
+        let size = std.bytes.load_u32_le(video, at + 4).to_u64()
+        if at + 8 + size > video.len() { fail bad("the video is cut off") }
+        let chunk = video[at + 8..at + 8 + size]
+        at += 8 + size + size % 2
+        if kind != b"00dc" || size == 0 { continue }
+        if chunk[0] & 1 != 0 {
+            if size < 9 || chunk[3] != 1 || chunk[4] != 8 { fail bad("the video is not packed, or not in 32 bits") }
+            if chunk[5] == 0 || chunk[6] == 0 { fail bad("the video is damaged") }
+            // Without the two bytes of zlib's header.
+            let packed = std.bytes.Bytes.new()
+            packed.push_bytes(chunk[9..])
+            parts.push(Part { packed, changes: 0, block_width: chunk[5].to_u64(), block_height: chunk[6].to_u64() })
+        } else {
+            if parts.is_empty() { fail bad("the video does not begin with a whole picture") }
+            parts[parts.len() - 1].packed.push_bytes(chunk[1..])
+            parts[parts.len() - 1].changes += 1
+        }
+    }
+    let result: Vec<Picture> = []
+    for part in mut parts { part.unpack(mut result)? }
+    result
+}
+
+/// `[start, end)` of one list has `[first, after)` of the other in its place.
+@derive(Copy)
+priv struct Change {
+    priv start: u64
+    priv end: u64
+    priv first: u64
+    priv after: u64
+}
+
+/// The changes that Python's `difflib.SequenceMatcher` finds: it takes the longest common part, the first of
+/// several, and goes on before and after it.
+priv fn changes(mine: [str], theirs: [str]) -> Vec<Change> {
+    let places: Map<str, Vec<u64>> = Map.new()
+    for j in 0..theirs.len() { places.push_entry(theirs[j].clone(), j) }
+    let result: Vec<Change> = []
+    find_changes(mine, places, Change { start: 0, end: mine.len(), first: 0, after: theirs.len() }, mut result)
+    result
+}
+
+priv fn find_changes(mine: [str], places: Map<str, Vec<u64>>, all: Change, mut into: Vec<Change>) {
+    let best = Change { end: all.start, after: all.first, ..all }
+    // How long the common part is that ends with the last of `mine` and one of the others.
+    let lengths: Map<u64, u64> = Map.new()
+    for i in all.start..all.end {
+        let next: Map<u64, u64> = Map.new()
+        if places.get_view(mine[i]) is .Some(same) {
+            for j in same.view_of() {
+                if j < all.first || j >= all.after { continue }
+                let length = 1 + if j > 0 { lengths.lookup(j - 1) ?? 0 } else { 0 }
+                next.insert(j, length)
+                if length > best.end - best.start {
+                    best = Change { start: i + 1 - length, end: i + 1, first: j + 1 - length, after: j + 1 }
+                }
+            }
+        }
+        lengths = move next
+    }
+    if best.start == best.end {
+        if all.start < all.end || all.first < all.after { into.push(all) }
+        return
+    }
+    find_changes(mine, places, Change { end: best.start, after: best.first, ..all }, mut into)
+    find_changes(mine, places, Change { start: best.end, first: best.after, ..all }, mut into)
+}
+
+/// Leaves out what is the same as the one before.
+priv fn distinct<T: Clone + Eq>(items: [T]) -> Vec<T> {
+    [items[i].clone() for i in 0..items.len() if i == 0 || items[i] != items[i - 1]]
+}
+
+/// A picture of Boom's trace.
+priv struct Step {
+    priv step: i64
+    priv tic: i64
+    priv picture: str
+    priv palette: u8
+}
+
+/// The steps with a picture, and the last tic.
+priv fn steps(trace: str) -> (Vec<Step>, i64) fails { tools.Error } {
+    let numbers: Map<str, u8> = Map.new()
+    let colours = palettes()
+    for number in 0..PALETTES {
+        let part = colours[768 * number..768 * (number + 1)]
+        numbers.insert(strip.fnv([if value < 128 { value + 1 } else { value } for value in part]), number.to_u8())
+    }
+    let result: Vec<Step> = []
+    let last: i64 = 0
+    let full = ""
+    for line in trace.lines() {
+        let words = tools.words(line)
+        if words.len() > 1 && words[0] == "state" { last = number(words[1])? }
+        if words.len() < 5 || words[0] != "frame" { continue }
+        if words[3] == "full" { full = words[4].clone() }
+        if words[3] == "palette" {
+            let .Some(palette) = numbers.lookup(words[4]) else { fail bad("the trace has a palette of another IWAD") }
+            result.push(Step { step: number(words[1])?, tic: number(words[2])?, picture: full.clone(), palette })
+        }
+    }
+    (result, last)
+}
+
+priv fn number(text: str) -> i64 fails { tools.Error } {
+    std.num.parse_i64(text) catch { _ => fail bad("$text is no number") }
+}
+
+/// What the comparison says, and whether all is as it should be.
+pub struct Result {
+    pub lines: Vec<str>
+    pub good: bool
+}
+
+pub fn compare(video: [u8], trace: str, known: Vec<i64>) -> Result fails { tools.Error } {
+    let (all, last) = steps(trace)?
+    let idle = IDLE_TICS.to_i64()
+    // The first picture is only the one that the wipe leads to. The end of the program cuts into the last idle tics.
+    let kept = all.filter { s => s.step > 0 && s.tic <= last - idle + 1 }
+    if kept.is_empty() { fail bad("the trace has no pictures") }
+    let seen = shown(video)?
+    let result = Result { lines: [], good: true }
+    let equal = distinct(sorted(known))
+    let count = equal.len()
+
+    let tics = [kept[i].tic for i in 0..kept.len() if i == 0 || kept[i].picture != kept[i - 1].picture]
+    let mine = distinct([s.picture.clone() for s in kept])
+    let theirs = distinct([p.hash.clone() for p in seen])
+    for c in changes(mine, theirs) {
+        let inserted = c.start == c.end
+        // Before the first and after the last picture the video has more than the demo.
+        if inserted && (c.start == 0 || c.start == mine.len()) { continue }
+        let changed = tics.slice(c.start, c.end)
+        equal.retain { tic => !changed.contains(tic) }
+        let unknown = [tic for tic in changed if !known.contains(tic)]
+        if inserted || !unknown.is_empty() {
+            result.good = false
+            let place = if inserted { "${tics[c.start - 1]}" } else { "$unknown" }
+            result.lines.push("tics $place: ${c.end - c.start} pictures of Boom, ${c.after - c.first} others in DOS")
+        }
+    }
+    if !equal.is_empty() {
+        result.good = false
+        result.lines.push("tics $equal: no longer different")
+    }
+    result.lines.push("${mine.len()} pictures up to tic ${last - idle}, $count with known differences")
+
+    // The program starts with palette 0.
+    let numbers: Vec<u8> = [0]
+    for s in kept { numbers.push(s.palette) }
+    let wanted = distinct(numbers)
+    // A picture in which the palette changes half way has two.
+    let got = distinct([p.palettes[0] for p in seen if p.palettes.len() == 1])
+    result.lines.push("${wanted.len() - 1} changes of the palette")
+    if got.len() < wanted.len() || got[0..wanted.len()] != wanted.view_of() {
+        result.good = false
+        result.lines.push("the palettes differ")
+    }
+    result
+}
+
+priv fn sorted(numbers: [i64]) -> Vec<i64> {
+    let result = numbers.to_vec()
+    result.sort()
+    result
+}
+
+priv fn numbers(texts: [str]) -> Vec<i64> fails { tools.Error } {
+    let result: Vec<i64> = []
+    for text in texts { result.push(number(text)?) }
+    result
+}
+
+/// Runs a program for each demo beside each other. Both kinds have no window, and never the speakers of whoever
+/// runs this.
+priv fn start(commands: [Vec<str>], logs: [str]) -> Vec<std.sys.Output>
+    needs { std.sys.Host }
+    fails { std.sys.IoError }
+{
+    let all: Vec<std.sys.Command> = []
+    for i in 0..commands.len() {
+        let command = std.sys.command("env")
+        command.args = ["SDL_VIDEODRIVER=dummy", "SDL_AUDIODRIVER=dummy"]
+        for arg in commands[i] { command.args.push(arg.clone()) }
+        command.stdout = .File { path: logs[i].clone() }
+        command.stderr = .MergeStdout
+        all.push(command)
+    }
+    std.sys.run_batch(all, commands.len())?
+}
+
+/// The largest video in a folder. The text screens before and after the game have videos of their own.
+priv fn largest_video(folder: str) -> Option<str> needs { std.sys.Host } fails { std.sys.IoError } {
+    let best: Option<str> = .None
+    let size: u64 = 0
+    for entry in std.sys.Fs.list(folder)? {
+        let path = std.path.join(folder, entry.name)
+        let bytes = std.sys.Fs.stat(path)?.len
+        if entry.name.ends_with(".avi") && bytes > size {
+            best = .Some(path)
+            size = bytes
+        }
+    }
+    best
+}
+
+/// The last lines of what a program wrote.
+priv fn end_of(log: str) -> str needs { std.sys.Host } fails { std.sys.IoError } {
+    let lines = std.text.from_utf8_lossy(std.sys.Fs.read(log)?).lines()
+    std.text.join(lines.slice(lines.len() - std.num.min(lines.len(), 5), lines.len()), "\n")
+}
+
+/// Runs all three demos in the folder `dir`. Returns whether they are as they should be.
+priv fn demos(dosbox: str, original: str, dir: str) -> bool
+    needs { std.sys.Host }
+    fails { tools.Error, std.sys.IoError }
+{
+    for (name, hash) in ORIGINAL {
+        if std.enc.hex_32(std.crypto.sha256(files.read("$original/$name")?)) != hash {
+            fail bad("$original/$name is not that of the shareware v1.9")
+        }
+    }
+    let iwad = "$dir/tagged.wad"
+    files.write(iwad, tagged(files.read("$original/DOOM1.WAD")?)?)?
+    std.sys.write_text("$dir/settings", "screenblocks 9\ndetaillevel 0\n")?
+    std.sys.write_text("$dir/conf", CONF)?
+    let limit = std.sys.Env.var_non_empty("LIMIT") ?? "300"
+    let theirs: Vec<Vec<str>> = []
+    let ours: Vec<Vec<str>> = []
+    for (demo, _) in DEMOS {
+        let folder = "$dir/$demo"
+        for part in ["c", "home", "videos"] { std.sys.Fs.make_dir_all("$folder/$part")? }
+        let _ = std.sys.Fs.copy_file("$original/DOOM.EXE", "$folder/c/DOOM.EXE")?
+        let _ = std.sys.Fs.copy_file(iwad, "$folder/c/DOOM1.WAD")?
+        theirs.push([
+            "HOME=$folder/home", "timeout", "-k", "1", limit.clone(), dosbox.clone(), "-defaultconf"
+            "-conf", "$dir/conf"
+            "-set", "dosbox captures=$folder/videos", "-nogui", "-nomenu", "-c", "mount c $folder/c", "-c", "c:"
+            "-c", "dx-capture /v doom.exe -timedemo $demo > out.txt", "-c", "exit"
+        ])
+        ours.push([
+            "build/boom", "-iwad", iwad.clone(), "-playdemo", demo.clone(), "-config", "$dir/settings"
+            "--mask", "0", "0", "320", "8", "--records", "state,full,palette", "--trace", "$folder/trace"
+        ])
+    }
+    // How DOSBox-X ends says nothing.
+    let _ = start(theirs, ["$dir/$demo/dos.log" for (demo, _) in DEMOS])?
+    let played = start(ours, ["$dir/$demo/boom.log" for (demo, _) in DEMOS])?
+    let good = true
+    for i in 0..DEMOS.len() {
+        let (demo, known) = DEMOS[i]
+        let folder = "$dir/$demo"
+        let text = if played[i].status != .Code(0) {
+            good = false
+            "FAIL dos $demo: Boom stops\n${end_of("$folder/boom.log")?}\n"
+        } else if largest_video("$folder/videos")? is .Some(video) {
+            let result = compare(files.read(video)?, files.read_text("$folder/trace")?, numbers(tools.words(known))?)?
+            good = good && result.good
+            if result.good {
+                "ok   dos $demo: ${std.text.join(result.lines, " ")}\n"
+            } else {
+                "FAIL dos $demo:\n${std.text.join(result.lines, "\n")}\n"
+            }
+        } else {
+            good = false
+            "FAIL dos $demo: no video\n${end_of("$folder/dos.log")?}\n"
+        }
+        files.print(text)?
+    }
+    good
+}
+
+priv fn compare_all(dosbox: str, original: str) needs { std.os.Libc, std.sys.Host } fails { tools.Error } {
+    let good = try {
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "dos")?
+        defer std.sys.Fs.remove_tree(dir) catch { e => std.sys.Stdio.eprintln("$e") }
+        demos(dosbox, original, dir)?
+    } catch {
+        tools.Error { message } => fail tools.Error { message }
+        std.os.Errno { code } => fail bad("no temporary folder: error $code")
+        std.sys.IoError { path, kind } => fail files.failure(std.sys.IoError { path, kind })
+    }
+    if !good { fail bad("the programs differ") }
+}
+
+pub fn run(args: [str]) needs { std.os.Libc, std.sys.Host } fails { tools.Error } {
+    if args.len() == 3 && args[0] == "iwad" {
+        files.write(args[2], tagged(files.read(args[1])?)?)?
+    } else if args.len() >= 3 && args[0] == "compare" {
+        let result = compare(files.read(args[1])?, files.read_text(args[2])?, numbers(args[3..])?)?
+        files.print("${std.text.join(result.lines, "\n")}\n")?
+        if !result.good { fail bad("the programs differ") }
+    } else if args.len() == 2 {
+        compare_all(args[0], args[1])?
+    } else {
+        fail tools.usage(HELP)
+    }
+}

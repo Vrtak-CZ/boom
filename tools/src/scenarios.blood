@@ -1,0 +1,183 @@
+namespace scenarios
+
+pub const HELP: str = """
+Compares build/boom with the reference on every scenario.
+
+    build/tools scenarios
+    build/tools scenarios prepare FOLDER    only writes all files and the lists `jobs` and `windows`
+    build/tools scenarios run FOLDER LIST   runs one of these lists
+
+DOOM1_WAD, FREEDOOM1_WAD and FREEDOOM2_WAD name the game data, and JOBS how many scenarios run beside each other,
+6 without it. What later runs can use again stays in ~/.cache/boom, see "Stored answers" in docs/trace.md.
+"""
+
+/// The tests that need a window. They play in real time, so they run one at a time.
+priv const WINDOWS: [str; 6] = ["window", "live", "live-death", "live-exit", "live-keys", "live-record"]
+
+priv fn data(root: str) -> bench.Bench needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    bench.Bench {
+        dir: root.clone()
+        doom1: std.sys.Env.var("DOOM1_WAD") ?? "$home/.cache/boom/iwad/doom1.wad"
+        freedoom1: std.sys.Env.var("FREEDOOM1_WAD") ?? "/usr/share/games/doom/freedoom1.wad"
+        freedoom2: std.sys.Env.var("FREEDOOM2_WAD") ?? "/usr/share/games/doom/freedoom2.wad"
+    }
+}
+
+priv fn prepare(folder: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let b = data(folder)
+    bench_data.prepare(b)?
+    bench_scripts.drawing(b)?
+    bench_maps.starts(b, "build/boom")?
+    bench_maps.play(b)?
+    bench_maps.levels(b)?
+    bench_maps.fights(b)?
+    bench_scripts.play(b)?
+    bench_scripts.screens(b)?
+    bench_scripts.titles(b)?
+    bench_scripts.menus(b)?
+    bench_scripts.messages(b)?
+    bench_list.all(mut b)?
+    let windows = ""
+    let jobs = ""
+    for job in b.jobs {
+        if tools.has(WINDOWS, job.split("\t")[0]) { windows.push("$job\n") } else { jobs.push("$job\n") }
+    }
+    b.write("windows", windows)?
+    b.write("jobs", jobs)?
+}
+
+/// Runs one line of a list.
+priv fn verdict(p: checks.Place, this: str, line: str) -> compare.Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let words = line.split("\t")
+    let place = checks.Place { setting: p.setting.clone(), ..p.clone() }
+    let first: u64 = 0
+    while first < words.len() && (words[first] == "WORDS" || words[first].starts_with("LIMIT=")) {
+        if words[first] == "WORDS" {
+            place.setting.words = "${p.dir}/words"
+        } else {
+            place.setting.limit = std.num.parse_u64(words[first][6..words[first].len()]) ?? place.setting.limit
+        }
+        first += 1
+    }
+    let name = words[first].clone()
+    let args = words[first + 1..words.len()]
+    try {
+        if name == "compare" {
+            compare.compare(args, place.setting)?
+        } else if tools.has(WINDOWS, name) || tools.has(["check-settings", "record", "samples", "startup"], name) {
+            let command = std.sys.command(this)
+            command.args = words[first..words.len()].to_vec()
+            let output = std.sys.Process.run_status(command) catch { e => fail files.failure(e) }
+            compare.Verdict { good: output.status is .Code(0), text: "${output.stdout}${output.stderr}".trim() }
+        } else {
+            checks.run(place, name, args)?
+        }
+    } catch {
+        tools.Error { message } => compare.Verdict { good: false, text: "FAIL ${line.replace("\t", " ")}: $message" }
+    }
+}
+
+/// Runs a list, some lines beside each other, and prints each verdict as it comes.
+priv fn run_list(folder: str, list: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { tools.Error } {
+    let b = data(folder)
+    let p = checks.Place {
+        dir: folder.clone(), doom1: b.doom1, freedoom1: b.freedoom1, freedoom2: b.freedoom2, setting: compare.Setting.read()?
+    }
+    // Each scenario says itself what it needs of these.
+    p.setting.saves = ""
+    p.setting.words = ""
+    let this = std.sys.Process.self_path() catch { e => fail files.failure(e) }
+    let jobs = files.read_text("$folder/$list")?.lines()
+    let width = if list == "windows" { 1 } else { std.num.parse_u64(std.sys.Env.var("JOBS") ?? "6") ?? 6 }
+    let failed = std.sync.Atomic.new(0u64)
+    std.tasks.for_n_unordered(jobs.len(), std.num.max(width, 1)) { i =>
+        let v = verdict(p, this, jobs[i])
+        if !v.good { let _ = failed.fetch_add(1, .Relaxed) }
+        std.sys.Stdio.write_out("${v.text}\n") catch { std.sys.IoError { .. } => { let _ = failed.fetch_add(1, .Relaxed) } }
+    }
+    if failed.load(.Relaxed) > 0 { fail tools.Error { message: "${failed.load(.Relaxed)} of ${jobs.len()} scenarios in $list failed" } }
+}
+
+pub fn run(args: [str]) needs { std.os.Libc, std.sys.Host, std.tasks.Tasks } fails { tools.Error } {
+    if args.len() == 2 && args[0] == "prepare" {
+        prepare(args[1])?
+        return
+    }
+    if args.len() == 3 && args[0] == "run" {
+        run_list(args[1], args[2])?
+        return
+    }
+    if args.len() > 0 { fail tools.usage(HELP) }
+    everything()?
+}
+
+/// Another run of this program as `scenarios ARGS...`, with what all of them need in its environment.
+priv fn part(args: Vec<str>, nice: bool) -> std.sys.Command needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let this = std.sys.Process.self_path() catch { e => fail files.failure(e) }
+    let command = std.sys.command(if nice { "nice" } else { this.clone() })
+    command.args = if nice { ["-n", "10", this.clone(), "scenarios"] } else { ["scenarios"] }
+    tools.add(mut command.args, args.clone())
+    let all: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let key = entry.key.to_str() ?? ""
+        if key != "" && key != "BOOM" && key != "TEST_MAPS" { all.push("$key=${entry.value.to_str() ?? ""}") }
+    }
+    // Never an older program that the caller named.
+    all.push("BOOM=${compare.root()?}/build/boom")
+    all.push("TEST_MAPS=${test_maps()}")
+    command.env = .Some(all)
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    command
+}
+
+/// The whole IWADs with changes are links to files in this folder.
+priv fn test_maps() -> str needs { std.sys.Env } {
+    std.sys.Env.var("TEST_MAPS") ?? "${std.sys.Env.var("HOME") ?? ""}/.cache/boom/test-maps"
+}
+
+priv fn is_number(text: str) -> bool {
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    text != ""
+}
+
+/// Deletes the test maps that no run has used for a week. Only names that are a hash, wherever TEST_MAPS leads.
+priv fn forget_old_maps() needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let folder = test_maps()
+    if folder == "" || !std.sys.Fs.exists(folder)? { return }
+    let week_ago = std.sys.Clock.wall().ns - 7 * 24 * 3600 * 1_000_000_000
+    for entry in std.sys.Fs.list(folder)? {
+        // One that was not finished has the number of its program behind the hash.
+        let parts = entry.name.split(".")
+        if parts[0].len() != 64 || !std.enc.is_lower_hex(parts[0]) || parts.len() > 2 { continue }
+        if parts.len() == 2 && !is_number(parts[1]) { continue }
+        let path = "$folder/${entry.name}"
+        // Another run can have deleted it in the meantime.
+        let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => continue }
+        if stat.kind == .File && stat.modified.ns < week_ago { std.sys.Fs.remove_tree(path)? }
+    }
+}
+
+priv fn everything() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    let folder = std.r#test.TempDir.with_prefix("scenarios") catch { e => fail files.failure(e) }
+    defer std.r#test.TempDir.close_quiet(move folder)
+    try {
+        let build = std.sys.command("mise")
+        build.args = tools.words("exec -- blood build -o build/boom")
+        build.stdout = .Inherit
+        build.stderr = .Inherit
+        if !(std.sys.Process.run_status(build)?.status is .Code(0)) { fail tools.Error { message: "Boom does not build" } }
+        forget_old_maps()?
+        let prepared = std.sys.Process.run_status(part(["prepare", folder.path().clone()], false)?)?
+        if !(prepared.status is .Code(0)) { fail tools.Error { message: "" } }
+        // The window tests play in real time, so everything else gives way to them.
+        let windows = part(["run", folder.path().clone(), "windows"], false)?
+        let jobs = part(["run", folder.path().clone(), "jobs"], true)?
+        let (a, b) = all { std.sys.Process.run_status(windows)?, std.sys.Process.run_status(jobs)? }
+        if !(a.status is .Code(0)) || !(b.status is .Code(0)) { fail tools.Error { message: "" } }
+    } catch {
+        std.sys.IoError { path, kind } => fail files.failure(std.sys.IoError { path, kind })
+        tools.Error { message } => fail tools.Error { message }
+    }
+}

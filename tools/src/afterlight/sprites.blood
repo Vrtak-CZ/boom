@@ -1,0 +1,517 @@
+// The crew, the things in the coolant and the player's weapons.
+namespace afterlight
+
+/// Salvage suits, clawed scavengers and the pressure vessel at the last station.
+priv fn sentry(kind: str, frame: i64) -> canvas.Canvas {
+    let im = canvas.Canvas.new(68, 62, 255)
+    let soldier = kind is "POSS" | "PLAY"
+    let crawler = kind == "SARG"
+    let boss = kind == "BOSS"
+    let base: i64 = match kind {
+        "POSS" => 64
+        "TROO" => 160
+        "SARG" => 224
+        _ => 112
+    }
+    let last: i64 = if soldier { 5 } else { 6 }
+    let attack = frame >= 4 && frame <= last
+    let death = std.num.clamp(frame - last - 1, 0, 5)
+    let stride: i64 = if frame == 1 { 3 } else if frame == 3 { -3 } else { 0 }
+    let y = (if crawler { 32 } else { 19 }) + stride.abs() / 2 + death * 5
+    let rng = random.Random.of_number(frame.to_u64() + 123)
+    if death > 0 {
+        im.ellipse(9, 53, 59, 61, 161)
+        for _ in 0..18 {
+            let x = rng.within(4, 61)
+            im.line([x, 59, x + 4, rng.within(53, 61)], rng.within(162, 167))
+        }
+    }
+    if death >= 4 {
+        for _ in 0i64..15 {
+            dome(mut im, rng.within(10, 57), rng.within(51, 57), rng.within(2, 6), 3, rng.choice([base, 160, 0]))
+        }
+        dome(mut im, 40, 52, 9, 6, base)
+        im.thick([35, 53, 44, 55], 0, 3)
+        weather(mut im, mut rng)
+        return im
+    }
+    for side in [-1i64, 1] {
+        // Planted boot, shin and knee. The near foot leads the opposite arm.
+        let x = 34 + side * (8 + death * 2)
+        let foot = 34 + side * (10 + death * 4)
+        let toe = 56 + stride * side
+        let knee = std.num.min(50, y + 22 - stride * side)
+        im.thick([x, y + 11, x + stride, knee, foot, toe], 1, 10)
+        im.thick([x, y + 10, x + stride, knee, foot, toe], base + 5, 7)
+        dome(mut im, x + stride, knee, 5, 6, base)
+        dome(mut im, foot + side, toe, 6, 3, 224)
+        if !crawler {
+            im.thick([foot - 4, toe - 7, foot + 3, toe - 7], 6, 2)
+        }
+        let arm = 34 + side * (if soldier { 14 } else { 20 })
+        let elbow = y + (if attack { 3 } else { 11 }) + side * stride
+        im.thick([x, y, arm, elbow, arm - side * 3, elbow + 9], 1, 9)
+        im.thick([x, y, arm, elbow, arm - side * 3, elbow + 9], base + 7, 6)
+        dome(mut im, x + side * 3, y, 7, 7, base)
+        dome(mut im, arm, elbow, 5, 5, base)
+        if !soldier {
+            // Bone hooks fold in front of the head on a strike.
+            let end = arm - side * (if attack { 7 } else { 2 })
+            let tip = if attack { elbow - 12 } else { elbow + 14 }
+            dome(mut im, end, tip, 6, 5, 160)
+            for k in [-3i64, 1, 5] {
+                im.edged([(end + k - 3, tip), (end + k, tip - 1), (end + k + side * 3, tip + 8)], 141, 229)
+            }
+            if !crawler {
+                im.thick([x, y - 5, x + side * 9, y - 14, x + side * 15, y - 16], 229, 4)
+                im.thick([x, y - 6, x + side * 9, y - 15, x + side * 15, y - 17], 140, 2)
+            }
+        }
+    }
+    dome(mut im, 34, y + 7, 13, 13, base)
+    if soldier {
+        helmet(mut im, y, base, attack)
+        if frame == 5 {
+            // The shot.
+            let gun = y + 3
+            im.polygon([(26, gun - 6), (34, gun - 3), (35, gun - 10), (38, gun - 2), (45, gun), (35, gun + 5)], 253)
+        }
+    } else {
+        maw(mut im, y, base, attack, boss)
+        if attack && !crawler { dome(mut im, 20, y - 8, 6, 6, if boss { 48 } else { 240 }) }
+    }
+    if boss { im = im.scaled(94, 86) }
+    let grain = random.Random.of_number(672)
+    weather(mut im, mut grain, 0.7)
+    im
+}
+
+/// Chest webbing, breathing mask, twin amber lenses and the rifle.
+priv fn helmet(mut im: canvas.Canvas, y: i64, base: i64, attack: bool) {
+    for x in [24i64, 41] {
+        im.thick([x, y - 2, x, y + 14], 226, 5)
+        im.thick([x, y - 2, x, y + 14], 235, 2)
+        im.thick([x - 2, y + 1, x + 2, y + 1], 141, 2)
+    }
+    dome(mut im, 34, y - 8, 9, 10, base)
+    im.arc(25, y - 18, 43, y + 2, 190, 320, 140, 2)
+    dome(mut im, 34, y - 7, 7, 7, 0)
+    im.thick([28, y - 9, 40, y - 9], 1, 4)
+    for x in [30i64, 37] {
+        im.rectangle(x, y - 10, x + 2, y - 8, 249)
+        im.line([x, y - 10, x + 1, y - 10], 222)
+    }
+    dome(mut im, 34, y - 3, 5, 5, 224)
+    for x in [32i64, 34, 36] { im.line([x, y - 5, x, y - 1], 1) }
+    let gun = if attack { y + 3 } else { y + 11 }
+    im.thick([17, y + 14, 44, gun, 51, gun + 3], 1, 7)
+    im.thick([21, y + 12, 44, gun - 2, 50, gun + 1], 11, 2)
+    dome(mut im, 24, y + 12, 4, 4, 224)
+    dome(mut im, 46, gun + 2, 4, 4, 224)
+    dome(mut im, 35, gun, 5, 4, 96)
+    im.ellipse(33, gun - 2, 37, gun + 2, 0)
+}
+
+/// A lamprey mouth surrounded by plates, with a bright horizontal eye slit.
+priv fn maw(mut im: canvas.Canvas, y: i64, base: i64, attack: bool, boss: bool) {
+    dome(mut im, 34, y, 11, 12, base)
+    im.polygon([(24, y - 6), (34, y - 3), (44, y - 6), (40, y), (28, y)], 0)
+    for side in [-1i64, 1] {
+        im.polygon([(34 + side * 2, y - 2), (34 + side * 8, y - 5), (34 + side * 6, y - 2)], if boss { 62 } else { 222 })
+        im.thick([34 + side * 2, y - 4, 34 + side * 7, y - 7, 34 + side * 11, y - 7], base + 10, 2)
+        im.thick([34 + side * 9, y, 34 + side * 12, y + 4, 34 + side * 8, y + 12], base + 4, 3)
+        im.line([34 + side * 9, y, 34 + side * 11, y + 4, 34 + side * 9, y + 8], base + 11)
+        for k in 0i64..3 {
+            im.line([34 + side * (12 + k), y + 9 + k * 2, 34 + side * (18 + k), y + 4 + k * 2], base + 10)
+        }
+    }
+    im.polygon([(34, y - 5), (31, y + 1), (36, y)], base + 5)
+    im.line([34, y - 5, 33, y - 1], base + 12)
+    let jaw = if attack { 10 } else { 6 }
+    im.ellipse(26, y, 42, y + jaw + 3, 0)
+    im.ring(26, y, 42, y + jaw + 3, 163, 2)
+    for x in steps(29, 41, 2) {
+        let length = if x is 29 | 39 { 5 } else { 3 }
+        im.line([x, y + 2, x, y + length], 140)
+        im.point(x, y + 2, 143)
+        im.line([x + 1, y + jaw, x + 1, y + jaw + 1], 138)
+    }
+    im.line([31, y + jaw + 3, 37, y + jaw + 3], 171)
+    if boss {
+        for x in [14i64, 54] {
+            dome(mut im, x, y - 3, 9, 10, 96)
+            dome(mut im, x, y - 2, 6, 6, 224)
+            dome(mut im, x, y - 2, 4, 4, 48)
+        }
+    }
+}
+
+/// Lit, tapered cylinder, with an optional ribbed grip. Both ends are given as x, y and radius.
+priv fn barrel(mut im: canvas.Canvas, start: (i64, i64, i64), end: (i64, i64, i64), base: i64 = 96, ribs: i64 = 0) {
+    let (x0, y0, r0) = start
+    let (x1, y1, r1) = end
+    for y in y0..=y1 {
+        let t = (y - y0).to_f64() / (y1 - y0).to_f64()
+        let x = round(x0.to_f64() + (x1 - x0).to_f64() * t)
+        let r = round(r0.to_f64() + (r1 - r0).to_f64() * t)
+        for dx in -r..=r {
+            let u = dx.to_f64() / r.to_f64()
+            let shine = (1.0 - (u + 0.38).abs() * 3.0).max(0.0)
+            let value = 7 + round(5.0 * shine - 5.0 * u * u - 2.0 * u)
+            if ribs > 0 { value += [2i64, 1, -1, -3][(y % ribs * 4 / ribs).to_u64()] }
+            im.point(x + dx, y, base + std.num.clamp(value, 1, 14))
+        }
+        im.point(x - r, y, 0)
+        im.point(x + r, y, 0)
+    }
+}
+
+/// Leather cuff, bare forearm, then the heel, knuckles and thumb.
+priv fn glove(mut im: canvas.Canvas, x: i64, y: i64, side: i64) {
+    mirrored(mut im, x, y, side, [(-9, 18), (14, 13), (65, 80), (4, 80)], 34)
+    mirrored(mut im, x, y, side, [(-8, 22), (11, 17), (58, 76), (22, 74)], 38)
+    mirrored(mut im, x, y, side, [(-7, 23), (1, 22), (38, 74), (26, 74)], 42)
+    mirrored(mut im, x, y, side, [(-13, 15), (-4, 39), (28, 33), (18, 9)], 1)
+    mirrored(mut im, x, y, side, [(-9, 18), (-1, 34), (24, 30), (16, 14)], 228)
+    mirrored(mut im, x, y, side, [(-10, 22), (-4, 30), (23, 24), (20, 18)], 231)
+    mirrored(mut im, x, y, side, [(-9, 23), (-7, 26), (21, 20), (20, 18)], 234)
+    mirrored(mut im, x, y, side, [(-16, 1), (-7, -8), (9, -5), (19, 7), (14, 23), (-6, 27), (-14, 18)], 0)
+    mirrored(mut im, x, y, side, [(-12, 3), (-7, -6), (8, -3), (16, 7), (12, 20), (-3, 24), (-12, 14)], 228)
+    for k in 0i64..4 {
+        let u = k * 6 - 7
+        mirrored(mut im, x, y, side, [(u, -3), (u + 4, -5), (u + 7, 2), (u + 4, 10), (u - 1, 8)], 225)
+        mirrored(mut im, x, y, side, [(u, -3), (u + 3, -4), (u + 5, 2), (u + 3, 7), (u, 6)], 232)
+        mirrored(mut im, x, y, side, [(u, -2), (u + 2, -3), (u + 3, 1), (u, 2)], 236)
+    }
+    mirrored(mut im, x, y, side, [(-15, 9), (-14, -4), (-10, -11), (-5, -10), (-3, 1), (5, 9), (3, 19), (-6, 21)], 226)
+    mirrored(mut im, x, y, side, [(-13, 7), (-12, -4), (-9, -9), (-6, -8), (-7, 1), (2, 10), (-2, 16)], 232)
+    mirrored(mut im, x, y, side, [(-12, 3), (-10, -6), (-8, -7), (-9, 1), (-1, 10)], 235)
+}
+
+const WEAPON_Y: i64 = 82
+const FLASH_Y: i64 = 28
+const RECOIL: [i64; 5] = [0, 7, 11, 6, 0]
+
+priv fn weapon(kind: str, frame: i64) -> canvas.Canvas {
+    let im = canvas.Canvas.new(160, 105, 255)
+    match kind {
+        "PUNG" => {
+            glove(mut im, 102 - frame * 6, 28, 1)
+            for i in 0i64..4 { panel(mut im, 89 + i * 7 - frame * 6, 25, 95 + i * 7 - frame * 6, 33, 8) }
+        }
+        "PISG" => pistol(mut im)
+        "SHTG" => shotgun(mut im, [0i64, 10, 20, 13, 0][frame.to_u64()])
+        "SAWG" => saw(mut im, frame % 2)
+        "MISG" => launcher(mut im)
+        _ => chaingun(mut im, frame)
+    }
+    let grain = random.Random.of_number(819)
+    weather(mut im, mut grain, 0.8)
+    im
+}
+
+priv fn pistol(mut im: canvas.Canvas) {
+    glove(mut im, 104, 48, 1)
+    // Exposed hammer and slab-sided slide, viewed over the right wrist.
+    im.polygon([(72, 8), (89, 6), (108, 34), (111, 52), (105, 61), (108, 91), (87, 87), (80, 54), (70, 19)], 0)
+    im.polygon([(73, 12), (90, 8), (106, 33), (108, 52), (85, 54), (78, 36)], 99)
+    im.polygon([(71, 10), (87, 6), (103, 32), (82, 36)], 104)
+    im.polygon([(73, 11), (78, 10), (91, 34), (84, 34)], 107)
+    im.line([72, 11, 82, 35, 83, 44], 110)
+    im.thick([86, 8, 101, 32], 101, 3)
+    im.thick([78, 12, 86, 26], 103, 2)
+    for k in 0i64..5 { im.line([76 + k, 25 + k * 2, 76 + k, 35 + k * 2], 97) }
+    panel(mut im, 82, 32, 106, 52, 101)
+    panel(mut im, 88, 35, 100, 49, 99)
+    im.framed(91, 33, 96, 44, 105, 0)
+    for y in steps(35, 42, 2) { im.line([92, y, 95, y], 100) }
+    for x in [82i64, 97] {
+        panel(mut im, x, 26, x + 8, 34, 100)
+        im.thick([x + 2, 29, x + 5, 29], 14, 2)
+    }
+    im.framed(77, 2, 81, 10, 98, 0)
+    im.thick([79, 4, 79, 7], 189, 2)
+    im.edged([(82, 54), (103, 56), (108, 87), (89, 85)], 227, 0)
+    for y in steps(57, 86, 4) { im.line([86, y, 104, y + 1], 231) }
+    for k in 0i64..3 {
+        let y = 51 + k * 9
+        im.ellipse(76 + k * 2, y, 91 + k * 2, y + 11, 226)
+        im.ring(76 + k * 2, y, 91 + k * 2, y + 11, 0, 1)
+        im.ellipse(78 + k * 2, y + 1, 88 + k * 2, y + 7, 232)
+        im.line([80 + k * 2, y + 2, 86 + k * 2, y + 2], 235)
+    }
+    im.thick([105, 57, 112, 66, 119, 68], 233, 4)
+}
+
+priv fn shotgun(mut im: canvas.Canvas, pump: i64) {
+    let x = 81 + pump
+    glove(mut im, x - 17, 43 + pump, -1)
+    barrel(mut im, (79, 9, 10), (x + 18, 88, 24), 224, 6)
+    barrel(mut im, (78, 4, 8), (x + 14, 70, 15))
+    im.thick([72, 9, x - 1, 58], 109, 2)
+    im.thick([83, 8, x + 24, 62], 98, 3)
+    im.rectangle(76, 0, 80, 6, 2)
+    im.point(78, 1, 188)
+    for i in 0i64..3 { im.line([70 + i, 10 + i * 2, 86 + i, 9 + i * 2], 99) }
+    barrel(mut im, (x + 9, 48, 17), (x + 25, 104, 28), 0)
+    im.line([x - 8, 48, x + 24, 48], 12)
+    im.thick([x - 4, 50, x + 4, 80], 10, 2)
+    im.edged([(x + 11, 54), (x + 24, 54), (x + 35, 81), (x + 19, 81)], 2, 0)
+    im.thick([x + 14, 57, x + 23, 77], 8, 2)
+    for k in 0i64..3 { im.thick([x - 6 + k, 57 + 4 * k, x + 7 + k, 57 + 4 * k], 3, 2) }
+}
+
+priv fn saw(mut im: canvas.Canvas, shake: i64) {
+    glove(mut im, 36, 53, -1)
+    for i in 0i64..13 {
+        let x = 50 + i * 2
+        let y = 2 + i * 4
+        im.framed(x, y + shake, x + 18, y + 6, 11, 1)
+    }
+    im.edged([(52, 4), (67, 5), (90, 51), (76, 51)], 7, 3)
+    im.thick([56, 7, 76, 46], 10, 3)
+    panel(mut im, 41, 38, 122, 98, 72)
+    panel(mut im, 49, 45, 113, 72, 5)
+    for y in steps(49, 70, 4) { im.thick([52, y, 110, y], 1, 2) }
+    im.thick([25, 73, 28, 34, 121, 34, 130, 79], 0, 7)
+    im.thick([26, 72, 29, 32, 121, 32], 8, 2)
+}
+
+priv fn launcher(mut im: canvas.Canvas) {
+    glove(mut im, 114, 52, 1)
+    barrel(mut im, (80, 8, 15), (80, 100, 47), 112)
+    for y in [17i64, 36, 64] {
+        let r = 16 + y / 3
+        barrel(mut im, (80, y, r), (80, y + 8, r + 3), 0)
+    }
+    panel(mut im, 66, 26, 94, 58, 5)
+    panel(mut im, 70, 30, 90, 54, 2)
+    im.paste(text("R", 250, 3), 75, 35)
+    for x in [53i64, 96] {
+        panel(mut im, x, 13, x + 11, 44, 5)
+        im.rectangle(x + 4, 18, x + 7, 40, 185)
+    }
+}
+
+priv fn chaingun(mut im: canvas.Canvas, frame: i64) {
+        for i in [-1i64, 1] { barrel(mut im, (80 + 21 * i, 13, 9), (80 + 39 * i, 81, 17), 96, 4) }
+        barrel(mut im, (80, 4, 12), (80, 75, 22), 0)
+        for y in [15i64, 35, 47] {
+            let r = 30 + y / 3
+            panel(mut im, 80 - r, y, 80 + r, y + 7, 5)
+            for x in steps(85 - r + frame * 4, 80 + r, 9) { bolt(mut im, x, y + 3) }
+        }
+        barrel(mut im, (80, 51, 43), (80, 94, 54), 0)
+        panel(mut im, 56, 55, 104, 84, 100)
+        for x in steps(60, 102, 5) { im.thick([x, 60, x, 80], 1, 3) }
+}
+
+priv fn item(kind: str, frame: i64) -> canvas.Canvas {
+    let im = if kind == "SHOT" { canvas.Canvas.new(57, 17, 255) } else { canvas.Canvas.new(32, 24, 255) }
+    match kind {
+        "SHOT" => {
+            im.edged([(29, 5), (42, 6), (55, 9), (56, 16), (49, 16), (34, 10), (28, 11)], 227, 0)
+            im.thick([33, 7, 53, 12], 235, 2)
+            panel(mut im, 0, 1, 33, 6, 103)
+            panel(mut im, 6, 6, 24, 10, 232)
+            for x in steps(8, 23, 3) { im.line([x, 7, x, 9], 226) }
+            im.line([0, 2, 31, 2], 109)
+        }
+        "MGUN" | "LAUN" | "CSAW" => {
+            panel(mut im, 0, 7, 31, 15, 26)
+            panel(mut im, 9, 10, 26, 18, 22)
+            panel(mut im, 21, 16, 27, 23, 21)
+            im.rectangle(12, 12, 23, 14, 186)
+            if kind == "LAUN" {
+                panel(mut im, 0, 3, 7, 18, 184)
+            }
+            if kind == "CSAW" {
+                panel(mut im, 13, 4, 30, 18, 74)
+                for x in steps(1, 13, 3) { im.line([x, 6, x, 17], 28) }
+            }
+        }
+        "ARM1" => {
+            im.edged([(2, 4), (10, 0), (16, 5), (22, 0), (30, 4), (25, 20), (16, 23), (7, 20)], 120 + frame * 2, 1)
+            im.thick([7, 10, 16, 15, 25, 10], 125, 3)
+            for x in [8i64, 21] {
+                im.thick([x, 3, x, 15], 226, 3)
+                im.thick([x - 1, 8, x + 1, 8], 12, 2)
+            }
+            panel(mut im, 10, 10, 20, 19, 119 + frame)
+            im.thick([12, 12, 15, 15, 18, 12], 125, 2)
+        }
+        "BKEY" => {
+            panel(mut im, 2, 4, 29, 22, 152 + frame * 2)
+            im.rectangle(5, 9, 26, 12, 0)
+            im.rectangle(6, 15, 13, 19, 222)
+        }
+        "SBOX" => {
+            for x in steps(4, 28, 5) {
+                panel(mut im, x, 3, x + 4, 10, 184)
+                im.line([x + 1, 4, x + 3, 4], 220)
+            }
+            panel(mut im, 3, 10, 28, 23, 119)
+            im.paste(text("12 GA", 142), 7, 14)
+        }
+        "MEDI" => {
+            panel(mut im, 3, 6, 28, 23, 26)
+            im.rectangle(13, 8, 18, 21, 185)
+            im.rectangle(9, 12, 22, 17, 185)
+        }
+        _ => {
+            panel(mut im, 3, 6, 28, 23, 22)
+            im.paste(text(if kind == "BROK" { "RKT" } else { "AMO" }, 221), 10, 13)
+        }
+    }
+    if kind == "CLIP" { im = im.scaled(13, 14) }
+    let grain = random.Random.of_number(43)
+    weather(mut im, mut grain, 0.7)
+    im
+}
+
+/// Each jet ends at x, y from the barrel and starts with the given half-width.
+/// Keep the silhouettes distinct even when a flash lasts just a few tics.
+priv fn jets(kind: str, frame: i64) -> Vec<(i64, i64, i64)> {
+    match (kind, frame) {
+        ("MISF", 0) => [(-22, -5, 7), (-9, -12, 8), (4, -19, 11), (17, -9, 8), (24, -2, 7)]
+        ("MISF", 1) => [(-37, -8, 11), (-23, -25, 15), (-9, -29, 18), (3, -34, 15), (19, -24, 16), (31, -15, 12)]
+        ("MISF", 2) => [(-43, -4, 8), (-32, -20, 12), (-14, -17, 11), (7, -21, 16), (25, -16, 11), (41, -8, 9)]
+        ("MISF", 3) => [(-35, -7, 4), (-21, -12, 5), (-6, -8, 5), (16, -11, 5), (33, -5, 4)]
+        ("PISF", 0) => [(-19, -6, 4), (-11, -16, 5), (1, -24, 6), (7, -11, 4), (17, -8, 4), (13, 1, 3)]
+        ("SHTF", 0) => [
+            (-38, -7, 5), (-26, -23, 8), (-9, -18, 7), (-6, -37, 10), (7, -24, 6),
+            (25, -30, 7), (21, -11, 6), (38, -5, 5), (21, 4, 4),
+        ]
+        ("SHTF", 1) => [(-40, -8, 3), (-21, -14, 4), (-9, -24, 4), (4, -12, 6), (19, -19, 4), (32, -5, 4), (26, 3, 3)]
+        ("CHGF", 0) => [(-30, -5, 5), (-19, -25, 7), (-5, -14, 5), (5, -21, 6), (22, -9, 5), (27, 3, 3)]
+        _ => [(-25, -9, 4), (-10, -16, 6), (2, -13, 5), (16, -27, 7), (32, -6, 5)]
+    }
+}
+
+/// Matches the firing pose, including the chaingun's alternating recoil.
+priv fn muzzle_flash(kind: str, frame: i64) -> canvas.Canvas {
+    let (gun, pose, x, lip) = match kind {
+        "PISF" => ("PISG", 1i64, 79i64, 6i64)
+        "SHTF" => ("SHTG", 0i64, 78i64, 4i64)
+        "CHGF" => ("CHGG", frame, 80i64, 4i64)
+        _ => ("MISG", 1i64, 80i64, 8i64)
+    }
+    let top = WEAPON_Y - FLASH_Y - RECOIL[pose.to_u64()]
+    let y = top + lip
+    let im = canvas.Canvas.new(160, 76, 255)
+    let rng = random.Random.of_text("$kind$frame")
+    let jets = jets(kind, frame)
+    let colors: Vec<i64> = [248, 251, 253, 221, 223, 143, 15]
+    if kind == "MISF" && frame == 3 { colors.truncate(3) }
+    // Taper the jets from white at the muzzle to broken amber tips.
+    for layer in 0..colors.len() {
+        let scale = 1.0 - layer.to_f64() * 0.13
+        for (jet_x, jet_y, width) in jets {
+            let (dx, dy) = (jet_x.to_f64(), jet_y.to_f64())
+            let slope = width.to_f64() / dx.hypot(dy)
+            let points: Vec<(i64, i64)> = []
+            for side in [-1.0f64, 1.0] {
+                for i in 0i64..9 {
+                    let t = (if side > 0.0 { i } else { 8 - i }).to_f64() / 8.0
+                    let across = side * slope * (1.0 - t) * rng.uniform(0.55, 1.45)
+                    let u = round(scale * (dx * t - dy * across) + rng.uniform(-1.0, 1.0))
+                    let v = round(scale * (dy * t + dx * across) + rng.uniform(-1.0, 1.0))
+                    points.push((x + u, y + v))
+                }
+            }
+            im.polygon(points, colors[layer])
+        }
+    }
+    for (jet_x, jet_y, _) in jets {
+        let (dx, dy) = (jet_x.to_f64(), jet_y.to_f64())
+        for _ in 0..4 {
+            let t = rng.uniform(0.65, 1.24)
+            let u = x + round(dx * t) + rng.within(-5, 5)
+            let v = y + round(dy * t) + rng.within(-4, 4)
+            let ink = rng.choice(colors[0..std.num.min(4, colors.len())])
+            im.line([u, v, u + round(dx / 14.0), v + round(dy / 14.0)], ink)
+        }
+    }
+    // The flash draws last. Keep the sight clear and warm the highlights on the barrel.
+    let metal = weapon(gun, pose)
+    for u in 0..im.w {
+        for v in top..im.h {
+            let ink = metal.at(u, v - top)
+            if ink == 255 { continue }
+            let depth = v - y
+            let warm = depth >= 0 && depth < 5 && ink / 16 is 0 | 6 | 7 && ink % 16 > depth + 3
+            im.point(u, v, if warm { 32 + std.num.min(15, ink % 16 + 4 - depth) } else { 255 })
+        }
+    }
+    im
+}
+
+priv fn spark(kind: str, frame: i64) -> canvas.Canvas {
+    let im = canvas.Canvas.new(46, 46, 255)
+    let rng = random.Random.of_number(frame.to_u64() + 921)
+    let base: i64 = match kind {
+        "PUFF" => 0
+        "BLUD" => 160
+        "BAL7" | "TFOG" | "IFOG" => 48
+        _ => 240
+    }
+    let small = kind is "PUFF" | "BLUD"
+    let radius = if small { 4 + frame } else if frame < 2 { 9 } else { std.num.max(4, 22 - 2 * frame) }
+    for _ in 0..40 {
+        let x = rng.within(-radius, radius)
+        let y = rng.within(-radius, radius)
+        if x * x + y * y > radius * radius { continue }
+        let r = rng.within(1, std.num.max(3, radius / 2) - 1)
+        im.ellipse(23 + x - r, 23 + y - r, 23 + x + r, 23 + y + r, base + rng.within(3, 11))
+    }
+    if !small {
+        let r = radius / 2
+        im.ellipse(23 - r, 23 - r, 23 + r, 23 + r, base + 13)
+        im.ellipse(20, 20, 26, 26, 15)
+    }
+    im
+}
+
+pub fn sprites() -> Vec<Patch> {
+    let result: Vec<Patch> = []
+    for (kind, count) in [("POSS", 21i64), ("TROO", 21), ("SARG", 14), ("BOSS", 15), ("PLAY", 23)] {
+        for frame in 0..count { stand(mut result, kind, frame, sentry(kind, frame))  }
+    }
+    for kind in ["SHOT", "MGUN", "LAUN", "CSAW", "BROK", "CLIP", "AMMO", "SBOX", "MEDI"] {
+        stand(mut result, kind, 0, item(kind, 0)) 
+    }
+    for kind in ["ARM1", "BKEY"] { for frame in 0i64..2 { stand(mut result, kind, frame, item(kind, frame))  } }
+    for (kind, count) in [("PUFF", 4i64), ("BLUD", 3), ("BAL1", 5), ("BAL7", 5), ("TFOG", 10), ("IFOG", 5), ("MISL", 4)] {
+        for frame in 0..count {
+            let im = spark(kind, frame)
+            // The fogs stand on the floor, the others fly.
+            let top = if kind.ends_with("FOG") { im.h } else { 23 }
+            result.push(Patch { name: lump(kind, frame), left: im.w / 2, top, image: im })
+        }
+    }
+    for (kind, count) in [("MISF", 4i64), ("PISF", 1), ("SHTF", 2), ("CHGF", 2)] {
+        for frame in 0..count {
+            let im = muzzle_flash(kind, frame)
+            result.push(Patch { name: lump(kind, frame), left: im.w / 2 - 160, top: -FLASH_Y, image: im })
+        }
+    }
+    for (kind, count) in [("PISG", 3i64), ("SHTG", 5), ("CHGG", 2), ("PUNG", 4), ("MISG", 2), ("SAWG", 4)] {
+        for frame in 0..count {
+            let im = weapon(kind, frame)
+            let kick = if kind == "PUNG" { frame * 10 } else { RECOIL[frame.to_u64()] }
+            result.push(Patch { name: lump(kind, frame), left: im.w / 2 - 160, top: kick - WEAPON_Y, image: im })
+        }
+    }
+    result
+}
+
+/// Adds a sprite that stands on the floor.
+priv fn stand(mut sprites: Vec<Patch>, kind: str, frame: i64, move im: canvas.Canvas) {
+    sprites.push(Patch { name: lump(kind, frame), left: im.w / 2, top: im.h, image: im })
+}
+
+/// The name of a frame that looks the same from all sides.
+priv fn lump(kind: str, frame: i64) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "$kind${letters[frame.to_u64()..frame.to_u64() + 1]}0"
+}

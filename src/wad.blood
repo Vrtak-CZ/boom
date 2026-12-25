@@ -1,0 +1,192 @@
+namespace wad
+
+priv const HEADER_SIZE: u64 = 12
+priv const ENTRY_SIZE: u64 = 16
+/// Entries for which v1.9 has room, except in an IWAD.
+pub const MOST_ENTRIES: i64 = 4046
+
+/// WAD files in load order, with their directories joined into one list.
+pub struct Wad {
+    pub files: Vec<Vec<u8>>
+    pub lumps: Vec<Lump>
+}
+
+@derive(Copy)
+pub struct Lump {
+    /// Upper case, padded with zeros.
+    pub name: [u8; 8]
+    /// 0 for the IWAD, then the added files.
+    pub file: u64
+    priv start: i64
+    /// As in the directory, so it can be negative or reach past the end of the file.
+    pub size: i64
+}
+
+/// A wall texture as the WAD defines it. v1.9 also plays with sizes that make no sense, as long as
+/// it does not have to draw the texture.
+pub struct Texture {
+    /// As `Lump.name` has it.
+    pub name: [u8; 8]
+    /// Never negative.
+    pub width: i32
+    pub height: i32
+    /// A later one covers an earlier one.
+    pub pictures: Vec<Placed>
+}
+
+/// A picture lump and where it goes in a texture.
+@derive(Copy)
+pub struct Placed {
+    pub lump: u64
+    pub x: i32
+    pub y: i32
+}
+
+/// Textures are counted over both lists.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    BadMagic
+    TruncatedHeader
+    NegativeCount
+    TooManyEntries
+    TruncatedDirectory
+    LumpOutsideFile { index: u64 }
+    MissingTextureList
+    BadTextureList
+    BadPictureNames
+    BadTexture { texture: u64 }
+    MissingPicture { texture: u64 }
+}
+
+pub fn Wad.new() -> Wad {
+    Wad { files: [], lumps: [] }
+}
+
+/// Adds a file whose lumps override those of the same name added before it.
+pub fn Wad.add(mut w: Wad, move data: Vec<u8>) fails { Error } {
+    if data.len() < HEADER_SIZE { fail .TruncatedHeader }
+    if data[0..4] != b"IWAD" && data[0..4] != b"PWAD" { fail .BadMagic }
+    let count = std.bytes.load_i32_le(data, 4).to_i64()
+    let directory = std.bytes.load_i32_le(data, 8).to_i64()
+    let length = data.len().to_i64()
+    if count < 0 { fail .NegativeCount }
+    if data[0..4] == b"PWAD" && count > MOST_ENTRIES { fail .TooManyEntries }
+    if directory < 0 || directory + count * ENTRY_SIZE.to_i64() > length { fail .TruncatedDirectory }
+
+    let lumps = Vec.with_capacity(count.to_u64())
+    for index in 0..count.to_u64() {
+        let entry = directory.to_u64() + index * ENTRY_SIZE
+        lumps.push(Lump {
+            name: lump_name(data[entry + 8..entry + ENTRY_SIZE])
+            file: w.files.len()
+            start: std.bytes.load_i32_le(data, entry).to_i64()
+            size: std.bytes.load_i32_le(data, entry + 4).to_i64()
+        })
+    }
+    w.lumps.append_move(move lumps)
+    w.files.push(move data)
+}
+
+/// The index of the last lump with this name, in any case.
+pub fn Wad.find(w: Wad, name: [u8]) -> Option<u64> {
+    let wanted = lump_name(name)
+    let index = w.lumps.len()
+    while index > 0 {
+        index -= 1
+        if w.lumps[index].name == wanted { return .Some(index) }
+    }
+    .None
+}
+
+/// Whether the first file has a lump, which decides what game it is. Added files do not count.
+pub fn Wad.iwad_has(w: Wad, name: [u8; 8]) -> bool {
+    for lump in w.lumps {
+        if lump.file == 0 && lump.name == name { return true }
+    }
+    false
+}
+
+/// The lump's bytes, borrowed from the loaded file. v1.9 plays a WAD with entries that point
+/// outside it, so only reading such a lump fails.
+pub fn Wad.bytes(w: Wad, index: u64) -> [u8] from { w } fails { Error } {
+    let lump: view Lump = w.lumps[index]
+    let file: view Vec<u8> = w.files[lump.file]
+    // Markers are empty, and their position means nothing.
+    if lump.size == 0 { return file[0..0] }
+    let end = lump.start + lump.size
+    if lump.start < 0 || lump.size < 0 || end > file.len().to_i64() { fail .LumpOutsideFile(index) }
+    file[lump.start.to_u64()..end.to_u64()]
+}
+
+/// The wall textures of `TEXTURE1`, then of `TEXTURE2` if there is one.
+pub fn Wad.textures(w: Wad) -> Vec<Texture> fails { Error } {
+    let pictures = picture_lumps(w)?
+    let textures: Vec<Texture> = []
+    for list in [b"TEXTURE1", b"TEXTURE2"] {
+        let .Some(index) = w.find(list) else {
+            if list == b"TEXTURE1" { fail .MissingTextureList }
+            continue
+        }
+        let data = w.bytes(index)?
+        if data.len() < 4 { fail .BadTextureList }
+        let count = std.bytes.load_u32_le(data, 0).to_u64()
+        if data.len() < 4 + count * 4 { fail .BadTextureList }
+        for i in 0..count {
+            let at = std.bytes.load_u32_le(data, 4 + i * 4).to_u64()
+            if at > data.len() { fail .BadTextureList }
+            textures.push(texture(data[at..], pictures, textures.len())?)
+        }
+    }
+    textures
+}
+
+/// The lump of each name in `PNAMES`. Only a texture that uses a missing one is broken, whether the
+/// lump is missing or the name, which has to be there up to its first zero.
+priv fn picture_lumps(w: Wad) -> Vec<Option<u64>> fails { Error } {
+    let .Some(index) = w.find(b"PNAMES") else { fail .BadPictureNames }
+    let data = w.bytes(index)?
+    if data.len() < 4 { fail .BadPictureNames }
+    let count = std.bytes.load_u32_le(data, 0).to_u64()
+    let lumps: Vec<Option<u64>> = []
+    for i in 0..std.num.min(count, (data.len() - 4 + 7) / 8) {
+        let name = data[4 + i * 8..std.num.min(12 + i * 8, data.len())]
+        let whole = name.len() == 8 || lump_name(name)[name.len() - 1] == 0
+        lumps.push(if whole { w.find(name) } else { .None })
+    }
+    lumps
+}
+
+/// A texture's record: name, 4 unused bytes, width, height, 4 unused bytes and the number of its
+/// pictures. Each of those has its place, its number in `PNAMES` and 4 unused bytes.
+priv fn texture(data: [u8], pictures: [Option<u64>], texture: u64) -> Texture fails { Error } {
+    if data.len() < 22 { fail .BadTexture(texture) }
+    let width = std.bytes.load_i16_le(data, 12).to_i32()
+    let height = std.bytes.load_i16_le(data, 14).to_i32()
+    let count = std.bytes.load_i16_le(data, 20).to_i64()
+    if width < 0 || count < 0 { fail .BadTexture(texture) }
+    // The unused bytes of the last picture may be missing.
+    if data.len() < 18 + count.to_u64() * 10 { fail .BadTexture(texture) }
+    let placed: Vec<Placed> = []
+    for i in 0..count.to_u64() {
+        let at = 22 + i * 10
+        let number = std.bytes.load_u16_le(data, at + 4).to_u64()
+        if number >= pictures.len() { fail .MissingPicture(texture) }
+        let .Some(lump) = pictures[number] else { fail .MissingPicture(texture) }
+        placed.push(Placed {
+            lump
+            x: std.bytes.load_i16_le(data, at).to_i32()
+            y: std.bytes.load_i16_le(data, at + 2).to_i32()
+        })
+    }
+    Texture { name: lump_name(data[0..8]), width, height, pictures: placed }
+}
+
+/// A name as `Lump.name` has it. It ends at the first zero.
+pub fn lump_name(text: [u8]) -> [u8; 8] {
+    let name: [u8; 8] = b"\0\0\0\0\0\0\0\0"
+    for i in 0..text.len() {
+        if i == 8 || text[i] == 0 { break }
+        name[i] = std.text.ascii_upper(text[i])
+    }
+    name
+}

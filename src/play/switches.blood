@@ -1,0 +1,104 @@
+namespace play
+
+// The rules are those of docs/behaviour/triggers.md.
+
+/// The names after `SW1` and `SW2`, in the order of the search. The second list is not in the
+/// shareware game, and the third only in DOOM II.
+priv const SWITCHES: [str; 19] = [
+    "BRCOM", "BRN1", "BRN2", "BRNGN", "BROWN", "COMM", "COMP", "DIRT", "EXIT", "GRAY", "GRAY1", "METAL",
+    "PIPE", "SLAD", "STARG", "STON1", "STON2", "STONE", "STRTN",
+]
+priv const REGISTERED_SWITCHES: [str; 10] = [
+    "BLUE", "CMT", "GARG", "GSTON", "HOT", "LION", "SATYR", "SKIN", "VINE", "WOOD",
+]
+priv const DOOM2_SWITCHES: [str; 11] = [
+    "PANEL", "ROCK", "MET2", "WDMET", "BRIK", "MOD1", "ZIM", "STON6", "TEK", "MARB", "SKULL",
+]
+
+/// Tics until a switch flips back.
+priv const SWITCH_TICS: i32 = 35
+
+@derive(Copy, Eq)
+pub enum WallPart { Upper, Middle, Lower }
+
+/// A switch that will flip back to a texture.
+@derive(Copy)
+pub struct WaitingSwitch {
+    pub line: LineId
+    pub part: WallPart
+    pub texture: TextureId
+    pub left: i32
+}
+
+/// Finds the textures of all switches, each off and then on.
+pub fn find_switches(mut g: Game) fails { Error } {
+    let names: Vec<str> = []
+    for name in SWITCHES { names.push(name.clone()) }
+    if !g.shareware {
+        for name in REGISTERED_SWITCHES { names.push(name.clone()) }
+    }
+    if g.doom2 {
+        for name in DOOM2_SWITCHES { names.push(name.clone()) }
+    }
+    for i in 0..names.len() {
+        for prefix in ["SW1", "SW2"] {
+            let name = std.bytes.Bytes.new()
+            name.push_str("$prefix${names[i]}")
+            while name.len() < 8 { name.push_byte(0) }
+            g.switches.push(find_texture(g.textures, name) ?? fail .UnknownSwitch(i))
+        }
+    }
+}
+
+/// Flips the switch on the front of a line, if there is one. If the line works again, it flips back later.
+priv fn change_switch(mut g: Game, line: LineId, again: bool) {
+    let at = line.index.to_u64()
+    if !again { g.level.lines[at].special = 0 }
+    let side: view Side = g.level.sides[g.level.lines[at].front.index.to_u64()]
+    for i in 0..g.switches.len() {
+        let texture = g.switches[i]
+        let part: WallPart = if side.upper == texture { .Upper } else if side.middle == texture { .Middle }
+            else if side.lower == texture { .Lower } else { continue }
+        // As in v1.9, it sounds from the switch that waits in the first place, if there is one.
+        let source: SoundSource = if g.level.waiting[0] is .Some(first) {
+            .Sector(g.level.lines[first.line.index.to_u64()].front_sector)
+        } else { .None }
+        start_sound(mut g, .Swtchn, source)
+        set_wall(mut g, line, part, g.switches[i ^ 1])
+        if again { wait_to_flip(mut g, WaitingSwitch { line, part, texture, left: SWITCH_TICS }) }
+        return
+    }
+}
+
+priv fn wait_to_flip(mut g: Game, waiting: WaitingSwitch) {
+    if g.level.waiting.any({ one => one is .Some(other) && other.line == waiting.line }) { return }
+    let .Some(free) = g.level.waiting.find_index({ one => one is .None }) else {
+        g.refused = "more than ${g.level.waiting.len()} switches wait to flip back"
+        return
+    }
+    g.level.waiting[free] = .Some(waiting)
+}
+
+/// Counts down to the end of each wait.
+priv fn flip_switches(mut g: Game) {
+    for i in 0..g.level.waiting.len() {
+        let .Some(waiting) = g.level.waiting[i] else { continue }
+        if waiting.left > 1 {
+            g.level.waiting[i] = .Some(WaitingSwitch { left: waiting.left - 1, ..waiting })
+            continue
+        }
+        set_wall(mut g, waiting.line, waiting.part, waiting.texture)
+        start_sound(mut g, .Swtchn, .Switch(i.to_u32()))
+        g.level.waiting[i] = .None
+    }
+}
+
+/// Changes a texture on the front of a line.
+priv fn set_wall(mut g: Game, line: LineId, part: WallPart, texture: TextureId) {
+    let side = g.level.lines[line.index.to_u64()].front.index.to_u64()
+    match part {
+        .Upper => g.level.sides[side].upper = texture
+        .Middle => g.level.sides[side].middle = texture
+        .Lower => g.level.sides[side].lower = texture
+    }
+}

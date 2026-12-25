@@ -1,0 +1,33 @@
+namespace draw
+
+/// The error for a WAD file with empty pictures of these names, the first of which is lump 1.
+priv fn frames_error(names: [[u8; 8]]) -> Option<ArtError> {
+    let lumps: Vec<([u8; 8], Vec<u8>)> = [(b"S_START\0", [])]
+    for name in names { lumps.push((name, [])) }
+    lumps.push((b"S_END\0\0\0", []))
+    (try find_frames(wad.wad_of(lumps))).err()
+}
+
+test "a sprite can be missing, but one that is there has all frames up to its last and all their views" {
+    assert frames_error([]) == .None
+    assert frames_error([b"TROOB0\0\0", b"TROOA0\0\0"]) == .None
+    assert frames_error([b"TROOA1\0\0", b"TROOA2A8", b"TROOA3A7", b"TROOA4A6", b"TROOA5\0\0"]) == .None
+    assert frames_error([b"TROOB0\0\0"]) == .Some(.BadSprite(1))
+    assert frames_error([b"TROOA1\0\0", b"TROOA2A8", b"TROOA3A7", b"TROOA4A6"]) == .Some(.BadSprite(4))
+    assert frames_error([b"TROOA0\0\0", b"TROOA0\0\0"]) == .Some(.BadSprite(2))
+    assert frames_error([b"TROOA0\0\0", b"TROOA1\0\0"]) == .Some(.BadSprite(2))
+}
+
+test "a sprite has 29 frames of 8 views, and other names do no harm" {
+    // Frame 29 has the right name, but the ones before it are missing.
+    assert frames_error([b"TROO]0\0\0"]) == .Some(.BadSprite(1))
+    assert frames_error([b"TROO^0\0\0"]) == .Some(.BadSpriteName(1))
+    assert frames_error([b"TROOA9\0\0"]) == .Some(.BadSpriteName(1))
+    assert frames_error([b"TROOA0A\0"]) == .Some(.BadSpriteName(1))
+    assert frames_error([b"TROO\0\0\0\0"]) == .Some(.BadSpriteName(1))
+    assert frames_error([b"NONEA9\0\0"]) == .None
+}
+
+test "the end of the sprites comes after their start" {
+    assert (try find_frames(wad.wad_of([(b"S_END\0\0\0", []), (b"S_START\0", [])]))).err() == .Some(.MissingSprites)
+}

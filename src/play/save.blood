@@ -1,0 +1,212 @@
+namespace play
+
+// The rules are those of "Saves" in docs/behaviour/files.md.
+
+/// The largest save that v1.9 writes, in bytes of its own layout.
+priv const LARGEST_SAVE: u64 = 180224
+
+/// What comes back of a level when it is loaded over a fresh start of the same map. Its lists hold whole records, so a
+/// new field in one of them comes back too. A test names what else a level has.
+@derive(play.Kept)
+pub struct Save {
+    pub skill: i32
+    pub map: str
+    priv time: i32
+    /// None for those who are not in the game.
+    priv players: [Option<Player>; 4]
+    /// In the order in which they run, and without what points to another object.
+    priv mobjs: Vec<Mobj>
+    priv movers: Vec<Mover>
+    priv sectors: Vec<SavedSector>
+    /// The specials of the lines.
+    priv specials: Vec<i32>
+    priv sides: Vec<Side>
+}
+
+/// Those that come back. The light of a fire does not.
+@derive(play.Kept)
+priv enum Mover {
+    Door { door: Door }
+    Floor { floor: Floor }
+    Lift { lift: Lift }
+    Ceiling { ceiling: Ceiling }
+    Blink { light: Blink }
+    Strobe { light: Strobe }
+    Glow { light: Glow }
+}
+
+@derive(play.Kept)
+priv struct SavedSector {
+    priv floor: i32
+    priv ceiling: i32
+    priv floor_flat: FlatId
+    priv ceiling_flat: FlatId
+    priv light: i32
+    priv special: i32
+}
+
+/// Takes a save of the running level.
+pub fn save(g: Game) -> Save {
+    let players: [Option<Player>; 4] = [.None, .None, .None, .None]
+    for i in 0u64..4 {
+        if g.playing[i] {
+            players[i] = .Some(Player {
+                mobj: .None, attacker: .None, message: .None, command: Command {}, pulled: false, ..g.players[i].clone()
+            })
+        }
+    }
+    let mobjs: Vec<Mobj> = []
+    let movers: Vec<Mover> = []
+    for thinker in g.order {
+        if is_removed(g, thinker) { continue }
+        match thinker {
+            .Mobj(id) => mobjs.push(Mobj {
+                target: .None, tracer: .None, floor: 0, ceiling: 0, sector: SectorId { index: 0 }, sector_next: .None, block_next: .None
+                sector_before: .None, block_before: .None
+                ..g.mobjs[id.index.to_u64()].clone()
+            })
+            .Door(index) => movers.push(.Door(g.doors[index.to_u64()].clone()))
+            .Floor(index) => movers.push(.Floor(g.floors[index.to_u64()].clone()))
+            // One that a line has stopped is forgotten.
+            .Lift(index) => if !g.lifts[index.to_u64()].stopped { movers.push(.Lift(g.lifts[index.to_u64()].clone())) }
+            .Ceiling(index) => movers.push(.Ceiling(g.ceilings[index.to_u64()].clone()))
+            .Blink(index) => movers.push(.Blink(g.blinks[index.to_u64()].clone()))
+            .Strobe(index) => movers.push(.Strobe(g.strobes[index.to_u64()].clone()))
+            .Glow(index) => movers.push(.Glow(g.glows[index.to_u64()].clone()))
+            .Fire(_) => {}
+        }
+    }
+    Save {
+        skill: g.skill
+        map: g.level.name.clone()
+        time: g.level.time
+        players
+        mobjs
+        movers
+        sectors: [SavedSector {
+            floor: whole(sector.floor)
+            ceiling: whole(sector.ceiling)
+            floor_flat: sector.floor_flat
+            ceiling_flat: sector.ceiling_flat
+            light: sector.light
+            special: sector.special
+        } for sector in g.level.sectors]
+        specials: [line.special for line in g.level.lines]
+        sides: [Side { x: whole(side.x), y: whole(side.y), ..side } for side in g.level.sides]
+    }
+}
+
+/// Rounds down to whole units.
+priv fn whole(position: i32) -> i32 { position & -UNIT }
+
+/// Who is in the game of a save.
+pub fn Save.playing(s: Save) -> [bool; 4] {
+    [s.players[0].is_some(), s.players[1].is_some(), s.players[2].is_some(), s.players[3].is_some()]
+}
+
+/// Whether v1.9 has room for a save of the level, by the sizes of the reference.
+pub fn Save.fits(s: Save, l: Level) -> bool {
+    let size: u64 = 50
+    for player in s.players {
+        if player is .Some(_) { size = aligned(size) + 280 }
+    }
+    size += 14 * l.sectors.len()
+    for line in l.lines { size += if line.back is .Some(_) { 26 } else { 16 } }
+    for _ in s.mobjs { size = aligned(size + 1) + 154 }
+    // The end of a list takes a byte.
+    size += 1
+    for mover in s.movers {
+        size = aligned(size + 1) + match mover {
+            .Door(_) => 40
+            .Floor(_) => 42
+            .Lift(_) => 56
+            .Ceiling(_) => 48
+            .Blink(_) | .Strobe(_) => 36
+            .Glow(_) => 28
+        }
+    }
+    size + 2 <= LARGEST_SAVE
+}
+
+/// The next multiple of 4.
+priv fn aligned(size: u64) -> u64 { (size + 3) / 4 * 4 }
+
+/// A number for what the records of a save count in: the map, the wall textures and the floor textures it names. A
+/// save fits only WAD files with the same one. None if the map is missing.
+pub fn Save.fingerprint(s: Save, w: wad.Wad, textures: [[u8; 8]]) -> Option<u64> {
+    let .Some(start) = w.find(std.bytes.of_str(s.map)) else { return .None }
+    let all = std.bytes.Bytes.new()
+    for lump in start + 1..=start + 10 {
+        if lump < w.lumps.len() && (try w.bytes(lump)).ok() is .Some(data) { all.push_bytes(data) }
+    }
+    for name in textures { all.push_bytes(name) }
+    let flats: Vec<FlatId> = []
+    for sector in s.sectors {
+        flats.push(sector.floor_flat)
+        flats.push(sector.ceiling_flat)
+    }
+    for mover in s.movers {
+        if mover is .Floor(floor) && floor.surface is .Some(surface) { flats.push(surface.flat) }
+    }
+    for flat in flats {
+        if flat.lump.to_u64() < w.lumps.len() { all.push_bytes(w.lumps[flat.lump.to_u64()].name) }
+    }
+    .Some(std.hash.fnv1a(all.view_of()))
+}
+
+/// v1.9 stores skill 0 as the byte 255, and takes that for nightmare.
+pub fn Save.skill_when_loaded(s: Save) -> i32 { if s.skill == 0 { 5 } else { s.skill } }
+
+/// Puts a save in place of a level that has just started on the same map with the same players.
+pub fn restore(mut g: Game, move s: Save) {
+    g.level.time = s.time
+    for i in 0u64..4 {
+        if s.players[i] is .Some(player) { g.players[i] = player.clone() }
+    }
+    for i in 0..s.sectors.len() {
+        let saved: view SavedSector = s.sectors[i]
+        g.level.sectors[i].floor = saved.floor
+        g.level.sectors[i].ceiling = saved.ceiling
+        g.level.sectors[i].floor_flat = saved.floor_flat
+        g.level.sectors[i].ceiling_flat = saved.ceiling_flat
+        g.level.sectors[i].light = saved.light
+        g.level.sectors[i].special = saved.special
+        g.level.sectors[i].mobjs = .None
+        g.level.sectors[i].mover = .None
+    }
+    for i in 0..s.specials.len() { g.level.lines[i].special = s.specials[i] }
+    g.level.sides = s.sides.clone()
+
+    clear_order(mut g)
+    for first in mut g.level.blockmap.mobjs { first = .None }
+    for i in 0..s.mobjs.len() {
+        let sector = sector_at(g.level, s.mobjs[i].x, s.mobjs[i].y)
+        let floor = g.level.sectors[sector.index.to_u64()].floor
+        let ceiling = g.level.sectors[sector.index.to_u64()].ceiling
+        g.mobjs.push(Mobj { sector, floor, ceiling, ..s.mobjs[i].clone() })
+        let id = MobjId { index: i.to_u32() }
+        link(mut g, id)
+        g.order.push(.Mobj(id))
+        if g.mobjs[i].player is .Some(player) { g.players[player.to_u64()].mobj = .Some(id) }
+    }
+    for mover in s.movers {
+        match mover {
+            .Door(door) => add_door(mut g, door.clone())
+            .Floor(floor) => add_floor(mut g, floor.clone())
+            .Lift(lift) => add_lift(mut g, lift.clone())
+            .Ceiling(ceiling) => add_ceiling(mut g, ceiling.clone())
+            .Blink(light) => {
+                g.order.push(.Blink(g.blinks.len().to_u32()))
+                g.blinks.push(light.clone())
+            }
+            .Strobe(light) => {
+                g.order.push(.Strobe(g.strobes.len().to_u32()))
+                g.strobes.push(light.clone())
+            }
+            .Glow(light) => {
+                g.order.push(.Glow(g.glows.len().to_u32()))
+                g.glows.push(light.clone())
+            }
+        }
+    }
+}

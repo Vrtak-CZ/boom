@@ -1,0 +1,461 @@
+// Indexed pixel art. Each group of 16 colours is a ramp from shadow to highlight.
+namespace afterlight
+
+/// A picture of the WAD file. `left` and `top` say where it lies around its place on the screen.
+pub struct Patch {
+    pub name: str
+    pub image: canvas.Canvas
+    pub left: i64 = 0
+    pub top: i64 = 0
+}
+
+const RAMPS: [[i64; 3]; 16] = [
+    [0x000000, 0x696563, 0xfffff0], // granite
+    [0x090805, 0x756c5b, 0xe7dcbb], // concrete
+    [0x170806, 0xa45433, 0xffe0ad], // skin
+    [0x010801, 0x388019, 0xcaff61], // coolant
+    [0x100500, 0x8d3c16, 0xffb649], // oxidised steel
+    [0x0d080e, 0x852617, 0xffa143], // smoke
+    [0x030406, 0x666873, 0xdee6e8], // gunmetal
+    [0x080900, 0x606134, 0xd5d69c], // fatigues
+    [0x0f0903, 0x8c7050, 0xfff4c9], // sandstone
+    [0x000416, 0x1941bd, 0x89e4ff], // key
+    [0x130101, 0x882621, 0xff9681], // muscle
+    [0x100000, 0xc60d03, 0xff7a46], // lacquer
+    [0x09050c, 0x433439, 0x977a72], // ash
+    [0x190800, 0xc68619, 0xffff81], // brass
+    [0x060300, 0x493324, 0xab835d], // leather
+    [0x230000, 0xe14704, 0xfffdc0], // fire
+]
+
+/// The numbers from `from` to before `end`, `by` apart, up or down.
+priv fn steps(from: i64, end: i64, by: i64) -> Vec<i64> {
+    let result: Vec<i64> = []
+    let at = from
+    while if by > 0 { at < end } else { at > end } {
+        result.push(at)
+        at += by
+    }
+    result
+}
+
+/// Rounds to a whole number, with a half to the even one, as Python does.
+priv fn round(x: f64) -> i64 {
+    x.round_ties_even().to_i64()
+}
+
+priv fn split_color(color: i64) -> [i64; 3] {
+    [color >> 16, color >> 8 & 255, color & 255]
+}
+
+priv fn mix(a: [i64; 3], b: [i64; 3], step: i64, end: i64) -> [i64; 3] {
+    let part = [0i64; 3]
+    for i in 0..3 { part[i] = (a[i] * (end - step) + b[i] * step) / end }
+    part
+}
+
+priv fn colors() -> Vec<[i64; 3]> {
+    let result: Vec<[i64; 3]> = []
+    for ramp in RAMPS {
+        let middle = split_color(ramp[1])
+        for i in 0i64..8 { result.push(mix(split_color(ramp[0]), middle, i, 8)) }
+        for i in 0i64..8 { result.push(mix(middle, split_color(ramp[2]), i, 7)) }
+    }
+    // The automap uses fixed indices for lines and the player.
+    for index in [64u64, 96, 112, 176, 209] { result[index] = result[index + 12] }
+    result
+}
+
+/// The colours, then those of each flash: red when hurt, yellow for items and green in the suit.
+pub fn playpal() -> Vec<u8> {
+    let result: Vec<u8> = []
+    for (flash, first, last) in [([255i64, 25, 16], 0i64, 8i64), ([255, 202, 67], 1, 4), ([58, 255, 95], 3, 3)] {
+        for step in first..=last {
+            for color in colors() { for part in mix(color, flash, step, 12) { result.push(part.to_u8()) } }
+        }
+    }
+    result
+}
+
+pub fn colormap() -> Vec<u8> {
+    let result: Vec<u8> = []
+    for level in 0i64..32 {
+        for i in 0i64..256 {
+            let shade = i % 16 - (level - 1) / 3
+            // Lit signs and hot filaments stay visible in a dark corridor.
+            let lit = i is 62 | 63 | 158 | 159 | 188 | 189 | 221 | 222 | 253 | 254
+            let ink = if lit || level < 2 { i } else if shade > 1 { i / 16 * 16 + shade } else { std.num.max(0, shade) }
+            result.push(ink.to_u8())
+        }
+    }
+    for color in colors() { result.push((15 - (color[0] + color[1] + color[2]) / 51).to_u8()) }
+    for _ in 0..256 { result.push(0) }
+    result
+}
+
+/// Five rows of bits per glyph, from top to bottom, from the space to the underscore. M, N and W need wider
+/// diagonals.
+const GLYPHS: [[i64; 5]; 64] = [
+    [0, 0, 0, 0, 0], [2, 2, 2, 0, 2], [5, 5, 0, 0, 0], [5, 7, 5, 7, 5], [3, 7, 2, 1, 6], [5, 1, 2, 4, 5],
+    [2, 5, 6, 5, 3], [2, 2, 0, 0, 0], [2, 4, 4, 4, 2], [2, 1, 1, 1, 2], [0, 5, 2, 5, 0], [0, 2, 7, 2, 0],
+    [0, 0, 0, 2, 4], [0, 0, 7, 0, 0], [0, 0, 0, 0, 2], [1, 1, 2, 4, 4], [7, 5, 5, 5, 7], [2, 6, 2, 2, 7],
+    [7, 1, 6, 4, 7], [7, 1, 3, 1, 7], [5, 5, 7, 1, 1], [7, 4, 6, 1, 7], [7, 4, 7, 5, 7], [7, 1, 1, 2, 2],
+    [7, 5, 7, 5, 7], [7, 5, 7, 1, 7], [0, 2, 0, 2, 0], [0, 2, 0, 2, 4], [1, 2, 4, 2, 1], [0, 7, 0, 7, 0],
+    [4, 2, 1, 2, 4], [6, 1, 2, 0, 2], [7, 5, 7, 4, 3], [2, 5, 7, 5, 5], [6, 5, 6, 5, 6], [3, 4, 4, 4, 3],
+    [6, 5, 5, 5, 6], [7, 4, 6, 4, 7], [7, 4, 6, 4, 4], [3, 4, 5, 5, 3], [5, 5, 7, 5, 5], [7, 2, 2, 2, 7],
+    [1, 1, 1, 5, 2], [5, 5, 6, 5, 5], [4, 4, 4, 4, 7], [17, 27, 21, 17, 17], [17, 25, 21, 19, 17], [7, 5, 5, 5, 7],
+    [6, 5, 6, 4, 4], [7, 5, 5, 7, 3], [6, 5, 6, 5, 5], [7, 4, 2, 1, 7], [7, 2, 2, 2, 2], [5, 5, 5, 5, 7],
+    [5, 5, 5, 5, 2], [17, 17, 21, 21, 10], [5, 5, 2, 5, 5], [5, 5, 2, 2, 2], [7, 1, 2, 4, 7], [6, 4, 4, 4, 6],
+    [4, 4, 2, 1, 1], [3, 1, 1, 1, 3], [2, 5, 0, 0, 0], [0, 0, 0, 0, 7],
+]
+
+priv fn text(value: str, color: i64 = 143, scale: i64 = 1) -> canvas.Canvas {
+    let glyphs = [GLYPHS[(std.text.ascii_upper(letter) - 32).to_u64()] for letter in std.bytes.of_str(value)]
+    let width: i64 = 0
+    for glyph in glyphs { width += glyph_width(glyph) + 1 }
+    let im = canvas.Canvas.new(width * scale, 5 * scale + 1, 255)
+    for (offset, ink) in [(1i64, 0i64), (0, color)] {
+        let x: i64 = 0
+        for glyph in glyphs {
+            let width = glyph_width(glyph)
+            for row in 0i64..5 {
+                for col in 0..width {
+                    if glyph[row.to_u64()] >> width - col - 1 & 1 == 0 { continue }
+                    let left = x + col * scale
+                    let top = row * scale + offset
+                    im.rectangle(left, top, left + scale - 1, top + scale - 1, ink)
+                }
+            }
+            x += (width + 1) * scale
+        }
+    }
+    im
+}
+
+priv fn glyph_width(glyph: [i64; 5]) -> i64 {
+    for bits in glyph { if bits > 7 { return 5 } }
+    3
+}
+
+priv fn caption(mut im: canvas.Canvas, value: str, y: i64, color: i64 = 143, scale: i64 = 1) {
+    let label = text(value, color, scale)
+    im.paste(label, (im.w - label.w) / 2, y)
+}
+
+priv fn panel(mut im: canvas.Canvas, x: i64, y: i64, r: i64, b: i64, color: i64) {
+    im.framed(x, y, r, b, color, 0)
+    im.line([x + 1, b - 1, x + 1, y + 1, r - 1, y + 1], color + 2)
+    im.line([x + 1, b - 1, r - 1, b - 1, r - 1, y + 1], color - 3)
+}
+
+/// A polygon around `x`, `y`, whose left and right change places if `side` is -1.
+priv fn mirrored(mut im: canvas.Canvas, x: i64, y: i64, side: i64, points: [(i64, i64)], ink: i64) {
+    im.polygon([(x + side * p.0, y + p.1) for p in points], ink)
+}
+
+/// Mottling at a given grain size. 128 is neither lighter nor darker.
+priv fn noise(w: i64, h: i64, mut rng: random.Random, scale: i64) -> canvas.Canvas {
+    let field = canvas.Canvas.new(std.num.max(2, w / scale), std.num.max(2, h / scale), 0)
+    for pixel in mut field.pixels { pixel = rng.within(124, 132).to_u8() }
+    field.smooth(w, h)
+}
+
+/// Varies the shade within each ramp, preserving cutouts, ink and lights.
+priv fn weather(mut im: canvas.Canvas, mut rng: random.Random, strength: f64 = 1.0) {
+    let broad = noise(im.w, im.h, mut rng, 12)
+    let pits = noise(im.w, im.h, mut rng, 3)
+    for y in 0..im.h {
+        for x in 0..im.w {
+            let ink = im.at(x, y)
+            let value = ink % 16
+            if value < 2 || value > 13 { continue }
+            let grit = broad.at(x, y) + pits.at(x, y) - 256 + rng.within(-5, 5)
+            let shade = value + round(grit.to_f64() * strength / 5.0)
+            im.point(x, y, ink - value + std.num.clamp(shade, 2, 14))
+        }
+    }
+}
+
+/// Backlit ash clouds above an eclipsed sun, ridges and offshore derricks.
+priv fn skyline(width: i64, height: i64, horizon: i64, seed: u64) -> canvas.Canvas {
+    let rng = random.Random.of_number(seed)
+    let im = canvas.Canvas.new(width, height, 0)
+    let broad = noise(width, height, mut rng, 24)
+    let clouds = noise(width, height, mut rng, 9)
+    let wisps = noise(width, height, mut rng, 3)
+    let cx = width / 2
+    let cy = horizon - 38
+    for y in 0..horizon {
+        for x in 0..width {
+            let smoke = (broad.at(x, y) + clouds.at(x, y) + wisps.at(x, y) - 3 * 128).to_f64()
+            let r = (x - cx).to_f64().hypot((y - cy).to_f64() * 1.16)
+            let heat = ((13 * y).to_f64() / horizon.to_f64() + smoke / 2.0 + (60.0 - r).max(0.0) / 5.0).to_i64()
+            let ink = if r < 30.0 {
+                193 + std.num.max(0, ((r - 23.0) / 2.0 + smoke / 3.0).to_i64())
+            } else if r < 32.0 + smoke / 6.0 {
+                254
+            } else if heat < 14 {
+                80 + std.num.max(1, heat)
+            } else {
+                242 + std.num.min(12, heat - 7)
+            }
+            im.point(x, y, ink)
+        }
+    }
+    for (ridge, base) in [(0i64, 80i64), (1, 192), (2, 224)] {
+        let y = horizon - 28 + ridge * 10
+        for x in 0..width {
+            let u = x.to_f64()
+            let peak = 9.0 + 5.0 * (u * 0.07 + ridge.to_f64()).sin() + 2.0 * (u * 0.175).sin()
+            let altitude = horizon.to_f64() - (3 - ridge).to_f64() * peak
+            y += ((altitude - y.to_f64()) / 4.0).to_i64() + rng.within(-2, 2)
+            for row in y..horizon {
+                // The shift rounds down, also below zero.
+                let shade = 6 - ridge + (clouds.at(x, row) - 128 >> 1) - (row - y) / 5
+                im.point(x, row, base + std.num.max(1, shade))
+            }
+        }
+    }
+    for (x, h) in [(14i64, 45i64), (42, 27), (width - 54, 35), (width - 23, 55)] {
+        let y = horizon - h
+        im.polygon([(x - 9, horizon), (x - 3, y), (x + 3, y), (x + 9, horizon)], 0)
+        for k in steps(y + 5, horizon - 6, 6) {
+            let w = 1 + (k - y) / 10
+            im.polygon([(x - w, k), (x + w, k), (x - w, k + 4)], 86)
+            im.line([x - 8, k, x + 7, k], 0)
+        }
+        im.line([x, y - 9, x, y], 0)
+        im.line([x - 25, y + 18, x, y + 5, x + 26, y + 16], 0)
+        im.point(x, y - 9, 189)
+    }
+    for y in horizon..height {
+        for x in 0..width {
+            let ink: i64 = if (cx - x).abs() < rng.within(22, 56) { 82 } else { 192 }
+            im.point(x, y, ink + std.num.max(1, rng.within(2, 9) - (y - horizon) / 4))
+        }
+    }
+    im
+}
+
+priv fn bolt(mut im: canvas.Canvas, x: i64, y: i64) {
+    im.ellipse(x - 2, y - 2, x + 2, y + 2, 1)
+    im.rectangle(x - 1, y - 1, x + 1, y + 1, 6)
+    im.line([x - 1, y - 1, x, y - 1], 12)
+}
+
+const PIPE: [i64; 12] = [1, 4, 7, 11, 12, 9, 7, 6, 5, 3, 2, 1]
+
+/// A pipe from top to bottom, with its left side at `x`.
+priv fn pipe(mut im: canvas.Canvas, x: i64, base: i64) {
+    let at = x
+    for shade in PIPE {
+        im.line([at, 0, at, 127], base + shade)
+        at += 1
+    }
+}
+
+priv fn stripes(mut im: canvas.Canvas, y: i64) {
+    im.rectangle(0, y, 127, y + 9, 1)
+    for x in steps(-10, 128, 16) { im.polygon([(x, y + 8), (x + 7, y + 1), (x + 14, y + 1), (x + 7, y + 8)], 218) }
+}
+
+priv fn wall(name: str, mut rng: random.Random) -> canvas.Canvas {
+    let im = canvas.Canvas.new(128, 128, 3)
+    match name {
+        "HULL" => {
+            plates(mut im, mut rng, 16)
+            for x in [4i64, 68] {
+                panel(mut im, x, 26, x + 54, 40, 4)
+                im.rectangle(x + 4, 30, x + 50, 36, 12)
+                im.rectangle(x + 6, 32, x + 48, 34, 15)
+            }
+        }
+        "BAND" => {
+            plates(mut im, mut rng, 112)
+            stripes(mut im, 98)
+        }
+        "RUST" => plates(mut im, mut rng, 64)
+        "VENT" => vent(mut im, mut rng)
+        "POWER" => power(mut im, mut rng)
+        "HATCH" => hatch(mut im, "OPEN", 249)
+        "LOCK" => hatch(mut im, "BLUE KEY", 158)
+        "EXIT1" => switch(mut im, "EXIT", 188)
+        "SECRET1" => switch(mut im, "AUX", 158)
+        "EXIT2" => switch(mut im, "EXIT", 62)
+        _ => switch(mut im, "AUX", 62)
+    }
+    if name != "HATCH" && name != "LOCK" {
+        panel(mut im, 0, 0, 127, 6, 5)
+        for x in steps(0, 128, 32) {
+            panel(mut im, x, 116, x + 31, 127, 5)
+            bolt(mut im, x + 6, 121)
+        }
+    }
+    weather(mut im, mut rng, 1.45)
+    im
+}
+
+/// Poured concrete, olive armour or rust, with a sunken central panel.
+priv fn plates(mut im: canvas.Canvas, mut rng: random.Random, base: i64) {
+    for x in [0i64, 64] {
+        panel(mut im, x, 6, x + 63, 115, base + 8)
+        im.edged([(x + 7, 27), (x + 19, 15), (x + 56, 15), (x + 56, 92), (x + 45, 103), (x + 7, 103)], base + 6, base + 3)
+        im.line([x + 8, 104, x + 46, 104, x + 57, 93, x + 57, 15], base + 10)
+        for k in [6i64, 57] { for y in [12i64, 109] { bolt(mut im, x + k, y) } }
+        for k in steps(x + 31, x + 51, 4) {
+            im.thick([k, 84, k, 93], base + 3, 2)
+            im.line([k + 1, 85, k + 1, 93], base + 9)
+        }
+        // Oxide runs from the top seam.
+        for _ in 0..20 {
+            let a = x + rng.within(2, 60)
+            im.line([a, 8, a, rng.within(10, 37)], base + rng.within(4, 7))
+        }
+    }
+}
+
+priv fn vent(mut im: canvas.Canvas, mut rng: random.Random) {
+    for x in steps(2, 128, 16) {
+        pipe(mut im, x, rng.choice([64i64, 224, 0]))
+        for y in [21i64, 87] {
+            panel(mut im, x - 2, y, x + 13, y + 8, 6)
+            bolt(mut im, x + 6, y + 4)
+        }
+    }
+    for top in [35i64, 49, 63] {
+        let y = top
+        for shade in PIPE {
+            im.line([0, y, 127, y], 224 + shade)
+            y += 1
+        }
+    }
+    for x in [0i64, 58, 116] {
+        panel(mut im, x, 29, x + 11, 80, 6)
+        for y in [35i64, 74] { bolt(mut im, x + 5, y) }
+    }
+}
+
+priv fn power(mut im: canvas.Canvas, mut rng: random.Random) {
+    for x in [0i64, 64] {
+        panel(mut im, x, 6, x + 63, 115, 6)
+        for y in steps(14, 40, 4) {
+            im.rectangle(x + 6, y, x + 57, y + 2, 2)
+            im.line([x + 6, y + 2, x + 57, y + 2], 9)
+        }
+        panel(mut im, x + 4, 45, x + 59, 83, 4)
+        im.framed(x + 8, 49, x + 55, 79, 49, 0)
+        for y in steps(52, 77, 4) { im.line([x + 10, y, x + 53, y], 51) }
+        for k in 10i64..53 {
+            let u = k.to_f64()
+            im.point(x + k, 64 + (9.0 * (u * 0.36).sin() * (u * 0.08).sin()).to_i64(), 62)
+        }
+        for y in [87i64, 94, 101] {
+            for k in steps(x + 6, x + 56, 5) { im.rectangle(k, y, k + 2, y + 3, rng.choice([0i64, 2, 9, 188, 221, 61])) }
+        }
+    }
+}
+
+priv fn hatch(mut im: canvas.Canvas, label: str, accent: i64) {
+    for x in [0i64, 64] {
+        panel(mut im, x, 0, x + 63, 127, 8)
+        for y in [8i64, 70] {
+            panel(mut im, x + 9, y, x + 54, y + 49, 5)
+            for k in steps(y + 6, y + 48, 7) { im.thick([x + 14, k, x + 49, k], 2, 3) }
+        }
+        for k in [5i64, 58] { for y in steps(6, 128, 20) { bolt(mut im, x + k, y) } }
+    }
+    for y in [0i64, 117] { stripes(mut im, y) }
+    for x in [11i64, 109] {
+        im.rectangle(x, 14, x + 7, 113, 1)
+        for y in steps(16, 111, 12) { im.rectangle(x + 2, y, x + 5, y + 7, accent) }
+    }
+    panel(mut im, 25, 43, 102, 85, 7)
+    panel(mut im, 30, 48, 97, 80, 3)
+    caption(mut im, label, 59, accent, 2)
+}
+
+priv fn switch(mut im: canvas.Canvas, label: str, ink: i64) {
+    for x in steps(0, 128, 16) { pipe(mut im, x, 224) }
+    panel(mut im, 13, 18, 114, 106, 8)
+    panel(mut im, 17, 23, 110, 58, 3)
+    caption(mut im, label, 31, ink, 4)
+    panel(mut im, 41, 65, 86, 98, 4)
+    im.rectangle(48, 70, 79, 93, 1)
+    panel(mut im, 51, 73, 76, 89, ink - 3)
+}
+
+/// The walls and the flats, which share their random numbers.
+pub fn surfaces() -> (Vec<Patch>, Vec<Patch>) {
+    let rng = random.Random.of_number(82)
+    let walls: Vec<Patch> = []
+    for name in ["HULL", "VENT", "POWER", "BAND", "RUST", "LOCK", "HATCH", "EXIT1", "EXIT2", "SECRET1", "SECRET2"] {
+        walls.push(Patch { name: name.clone(), image: wall(name, mut rng) })
+    }
+    // Half a turn, so that the sun is not behind the player at the start.
+    let sun = skyline(256, 128, 104, 7)
+    let sky = sun.clone()
+    sky.paste(sun, 128, 0)
+    sky.paste(sun, -128, 0)
+    walls.push(Patch { name: "SKY1", image: sky })
+    let flats: Vec<Patch> = []
+    for (name, ink) in [("DECK", 24u8), ("GRID", 6), ("ROOF", 5), ("LAMP", 5), ("FLOOR7_2", 229), ("FLOOR4_8", 3)] {
+        let im = canvas.Canvas.new(64, 64, ink)
+        match name {
+            "GRID" => {
+                for y in steps(1, 64, 4) { im.thick([0, y, 63, y], 1, 2) }
+                for x in steps(0, 64, 8) { im.thick([x, 0, x, 63], 7, 2) }
+            }
+            "DECK" => {
+                im.line([0, 63, 0, 0, 63, 0], 21)
+                for _ in 0..3 {
+                    let x = rng.within(0, 63)
+                    let y = rng.within(0, 63)
+                    for _ in 0..14 {
+                        im.point(x, y, 20)
+                        x += rng.choice([-1i64, 0, 1])
+                        y += 1
+                    }
+                }
+            }
+            _ => {
+                for x in [0i64, 32] {
+                    panel(mut im, x, 0, x + 31, 63, ink.to_i64())
+                    for y in [5i64, 58] { bolt(mut im, x + 5, y) }
+                }
+            }
+        }
+        if name == "LAMP" {
+            panel(mut im, 6, 15, 57, 48, 4)
+            for y in [21i64, 30, 39] { im.framed(9, y, 54, y + 5, 14, 11) }
+        }
+        weather(mut im, mut rng, if name == "DECK" { 1.5 } else { 1.0 })
+        flats.push(Patch { name: name.clone(), image: im })
+    }
+    for i in 1..4 {
+        let im = canvas.Canvas.new(64, 64, 54)
+        for _ in 0..95 {
+            let x = rng.within(0, 63)
+            let y = rng.within(0, 63)
+            im.ellipse(x, y, x + rng.within(2, 11), y + 3, rng.within(52, 59))
+        }
+        weather(mut im, mut rng)
+        flats.push(Patch { name: "NUKAGE$i", image: im })
+    }
+    flats.push(Patch { name: "F_SKY1", image: canvas.Canvas.new(64, 64, 0) })
+    (walls, flats)
+}
+
+/// Round armour lit from above left. The edge catches warm reflected light.
+priv fn dome(mut im: canvas.Canvas, x: i64, y: i64, rx: i64, ry: i64, base: i64) {
+    for j in y - ry..=y + ry {
+        for i in x - rx..=x + rx {
+            let u = (i - x).to_f64() / rx.to_f64()
+            let v = (j - y).to_f64() / ry.to_f64()
+            if u * u + v * v > 1.0 { continue }
+            let z = (1.0 - (u * u + v * v)).sqrt()
+            let light = (0.65 * z - 0.4 * u - 0.6 * v).max(0.0)
+            let value = if z >= 0.24 { 2 + round(9.0 * light + 3.0 * light.pow(12.0)) } else if u > 0.0 { 6 } else { 1 }
+            im.point(i, j, base + value)
+        }
+    }
+}

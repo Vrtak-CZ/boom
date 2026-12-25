@@ -1,0 +1,9 @@
+namespace boom
+
+test "a character of the end screen has its colours and can blink" {
+    // Dark spaces, but the second character is a white A on red that blinks.
+    let data = Vec.filled(4000, 0u8)
+    data[2] = 'A'
+    data[3] = 0xcf
+    assert end_screen(data).starts_with("\x1b[0;30;40m \x1b[0;97;41;5mA\x1b[0;30;40m ")
+}

@@ -1,0 +1,104 @@
+namespace boom
+
+priv fn refused(text: str) -> bool { (try read_script(text)).is_err() }
+
+/// What the list of a script's commands stops with, or nothing.
+priv fn stop(text: str) -> str needs { std.sys.Fs } fails { Error } {
+    let script = read_script(text)?
+    try {
+        let commands: Vec<play.Command> = []
+        script_commands(wad.Wad.new(), script, mut commands)?
+        command_list(commands, [0])?
+        ""
+    } catch { Error { message } => message }
+}
+
+test "every event of the format is read" {
+    let script = read_script("1 down a\n1 up f12\n2 mouse -32768 32767\n2 cmd 4 -128 127 -32768 255\n9 end\n")?
+    let command = play.Command { forward: -128, side: 127, turn: -32768, buttons: 255 }
+    let events: Vec<Event> = [
+        .Down(.Letter('a')), .Up(.Function(12)), .Mouse { x: -32768, y: 32767 }
+        .Command { player: 4, command: command }
+    ]
+    assert script.tics == 9
+    assert script.events.len() == events.len()
+    for at in 0..events.len() { assert script.events[at].event == events[at] }
+}
+
+test "each place on the keyboard gives its key, by the codes of SDL" {
+    // From one place to the next, starting with these codes.
+    let rows: [(u32, str); 6] = [
+        (4, "a b c d e f g h i j k l m n o p q r s t u v w x y z 1 2 3 4 5 6 7 8 9 0 enter escape backspace tab space")
+        (45, "minus equals leftbracket rightbracket backslash")
+        (51, "semicolon quote backquote comma period slash")
+        (58, "f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12")
+        (72, "pause")
+        (79, "right left down up")
+    ]
+    let known: u64 = 0
+    for (first, names) in rows {
+        let code = first
+        for name in names.split(" ") {
+            assert key_at(code) == .Some(key(name)?)
+            code += 1
+            known += 1
+        }
+    }
+    for (code, name) in [(224u32, "ctrl"), (225, "shift"), (226, "alt"), (228, "ctrl"), (229, "shift"), (230, "alt")] {
+        assert key_at(code) == .Some(key(name)?)
+        known += 1
+    }
+    // Scripts have no names for these. The settings know them by their numbers on a PC keyboard.
+    let numbers: [(u32, i32); 12] = [
+        (57, 58), (70, 126), (71, 70), (73, 82), (74, 71), (75, 73), (76, 83), (77, 79), (78, 81), (85, 55), (87, 78), (93, 76)
+    ]
+    for (code, number) in numbers {
+        assert key_at(code) == .Some(.Numbered(number.to_u8())) && key_numbered(number) == key_at(code)
+        known += 1
+    }
+    for code in 0u32..512 {
+        if key_at(code) is .Some(_) { known -= 1 }
+    }
+    assert known == 0
+}
+
+test "a recorded key has the name that a script needs" {
+    for name in ["a", "7", "f12", "mouse3", "up", "ctrl", "space", "period", "leftbracket"] {
+        assert key_name(key(name)?) == name
+    }
+}
+
+test "anything else in a script is refused before the run, as in the reference" {
+    let scripts: Vec<str> = [
+        "", "3 end", "3 down a\n", "0 end\n", "03 end\n", "+3 end\n", "2147483648 end\n"
+        "\n3 end\n", "3 end\n3 end\n", "3 down a\n2 end\n", "3  end\n", "3 end \n", "3 end\r\n"
+        "3\tend\n", "3 end 1\n", "3 down a b\n3 end\n", "3 down\n3 end\n", "3 down A\n3 end\n"
+        "3 down foo\n3 end\n", "3 down f0\n3 end\n", "3 down f13\n3 end\n", "3 down mouse4\n3 end\n"
+        "3 press a\n3 end\n", "3 mouse 1\n3 end\n", "3 mouse 32768 1\n3 end\n"
+        "3 mouse -0 1\n3 end\n", "3 mouse 1 1\n3 up a\n3 mouse 1 1\n3 end\n"
+        "3 cmd 1 0 0 0 0\n3 cmd 1 0 0 0 0\n3 end\n", "3 cmd 0 0 0 0 0\n3 end\n"
+        "3 cmd 5 0 0 0 0\n3 end\n", "3 cmd 1 128 0 0 0\n3 end\n", "3 cmd 1 0 -129 0 0\n3 end\n"
+        "3 cmd 1 0 0 32768 0\n3 end\n", "3 cmd 1 0 0 0 256\n3 end\n", "3 cmd 1 0 0 0 -1\n3 end\n"
+    ]
+    for script in scripts { assert refused(script) }
+    assert !refused("3 cmd 1 0 0 0 0\n3 cmd 2 0 0 0 0\n4 cmd 1 0 0 0 0\n4 end\n")
+}
+
+test "a tic holds 60 events, and `end` is one of them" {
+    let events = ""
+    for _ in 0..59 { events.push("3 up a\n") }
+    assert !refused("${events}3 end\n")
+    assert refused("${events}3 up a\n3 end\n")
+    assert !refused("${events}3 up a\n4 end\n")
+    assert refused("${events}3 up a\n3 up a\n4 end\n")
+}
+
+test "what has no place in a list of commands stops the run when it is due" {
+    provide { std.sys.MemFs } {
+        assert stop("3 down up\n9 end\n")? == ""
+        assert stop("3 down escape\n9 end\n")? == "tic 3: a menu has no place in a list of commands"
+        assert stop("3 cmd 1 0 0 0 129\n9 end\n")? == "tic 3: a pause has no place in a list of commands"
+        assert stop("3 cmd 1 0 0 0 134\n9 end\n")? == "tic 3: a save has no place in a list of commands"
+        assert stop("3 cmd 2 0 0 0 0\n5 down 9\n9 end\n")? == "tic 3: player 2 is not in the game"
+    }
+}

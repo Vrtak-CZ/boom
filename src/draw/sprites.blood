@@ -1,0 +1,350 @@
+namespace draw
+
+// docs/behaviour/drawing-sprites.md describes all of this.
+
+/// Sprites in a picture. v1.9 leaves out all further ones.
+priv const MOST_SPRITES: u64 = 128
+/// Objects closer than this are not drawn.
+priv const NEAREST: i32 = 4 << 16
+
+/// A see-through column that has been drawn. v1.9 marks it with this number, so it leaves out a column
+/// of the texture that really has it.
+priv const DRAWN: i16 = 32767
+/// v1.9 marks a column that nothing hides yet with this number, so a limit that has it hides nothing.
+priv const NOT_SET: i16 = -2
+
+/// The middle of the screen in a weapon's picture, 100.5 rows below its top.
+priv const WEAPON_MIDDLE: i32 = 6586368
+priv const WEAPON_CENTRE: i32 = 160 << 16
+/// A weapon is as bright as a wall this near.
+priv const WEAPON_SCALE: i32 = 47 << 12
+
+/// The table of `COLORMAP` that darkens what is behind a shadow.
+priv const SHADOW_TABLE: u64 = 6
+/// Whether each pixel of a shadow shows the one below it or the one above.
+priv const SHADOW_ROWS: [u8; 50] = b"+-+-++-++-+++-+++----+--++++-+-++--++----++++-++-+"
+
+/// The colours of a player's clothes in the pictures, and what they become for each player.
+priv const CLOTHES: u8 = 112
+priv const CLOTHES_OF: [u8; 4] = [112, 96, 64, 32]
+
+/// An object in view.
+priv struct Sprite {
+    priv x: i32
+    priv y: i32
+    /// Heights in the level.
+    priv bottom: i32
+    priv top: i32
+    priv figure: Figure
+}
+
+/// A sprite's picture on the screen.
+@derive(Copy)
+priv struct Figure {
+    priv lump: u64
+    /// Of the picture.
+    priv width: i32
+    /// The first column of the view, and the one after the last.
+    priv first: u64
+    priv end: u64
+    /// The place in the picture at the first column, then the change per column.
+    priv start: i32
+    priv step: i32
+    /// The top above the eye, and the size of a row of the picture.
+    priv place: i32
+    priv scale: i32
+    /// Rows of the picture for each row of the screen.
+    priv row_step: i32
+    /// In `COLORMAP`, or none for a shadow.
+    priv table: Option<u8>
+    /// Of a player's clothes.
+    priv color: u8
+}
+
+/// The last row closed from above and the first closed from below.
+@derive(Copy)
+priv struct Limits {
+    priv above: i16
+    priv below: i16
+}
+
+/// Finds the objects of a sector that are in view, once in a picture.
+priv fn collect_sprites(mut r: Renderer, g: play.Game, art: Art, eye: Eye, sector: play.SectorId) fails { ViewError } {
+    let at = sector.index.to_u64()
+    if r.reached[at] { return }
+    r.reached[at] = true
+    // Each object once, unless a second removal has tied the list into a ring, see `play.unlink`.
+    let left = g.mobjs.len()
+    loop (next: Option<play.MobjId> = g.level.sectors[at].mobjs) {
+        let .Some(id) = next else { break }
+        if left == 0 { fail .EndlessSector }
+        left -= 1
+        let m: view play.Mobj = g.mobjs[id.index.to_u64()]
+        add_sprite(mut r, art, eye, m, g.level.sectors[at].light)?
+        continue(m.sector_next)
+    }
+}
+
+@overflow(wrap)
+priv fn add_sprite(mut r: Renderer, art: Art, eye: Eye, m: play.Mobj, light: i32) fails { ViewError } {
+    let .Some(state) = m.state else { return }
+    let dx = m.x - eye.x
+    let dy = m.y - eye.y
+    let cosine = math.cosine(entry(eye.angle))
+    let sine = math.SINE[entry(eye.angle)]
+    let depth = math.multiply(dx, cosine) + math.multiply(dy, sine)
+    if depth < NEAREST { return }
+    let aside = math.multiply(dx, sine) - math.multiply(dy, cosine)
+    if math.magnitude(aside) > depth << 2 { return }
+
+    let frame: view Frame = shown_frame(art, state)?
+    let turned = math.angle(eye.x, eye.y, m.x, m.y) - m.angle + 0x90000000
+    let turn: view Turn = frame.turns[(turned >> 29).to_u64()]
+    let raw_scale = math.divide(r.view.projection, depth)
+    let step = math.divide(1 << 16, raw_scale)
+    let .Some(figure) = figure(r.view, turn, aside, raw_scale, step) else { return }
+    if r.sprites.len() == MOST_SPRITES { return }
+    let bright = play.STATES[state.index()].bright
+    figure.table = if m.flags.shadow { .None } else { .Some(sprite_light(r.view, eye, bright, light, figure.scale)) }
+    figure.place = m.z + (turn.top << 16) - eye.z
+    figure.color = m.color
+    r.sprites.push(Sprite { x: m.x, y: m.y, bottom: m.z, top: m.z + (turn.top << 16), figure })
+}
+
+priv fn shown_frame(art: Art, state: play.StateId) -> view Frame from { art } fails { ViewError } {
+    let .Some(frame) = art.shown_frames[state.index()] else { fail .MissingFrame(state.index()) }
+    art.frames[frame]
+}
+
+/// Where a picture lies whose origin is `x` to the right of the view's middle, unless it is beside the
+/// view. `scale` is in columns and `step` its inverse.
+@overflow(wrap)
+priv fn figure(v: View, turn: Turn, x: i32, scale: i32, step: i32) -> Option<Figure> {
+    let left = x - (turn.left << 16)
+    let columns = v.columns.to_i32()
+    let first = (v.projection + math.multiply(left, scale)) >> 16
+    if first > columns { return .None }
+    let end = (v.projection + math.multiply(left + (turn.width << 16), scale)) >> 16
+    if end <= 0 { return .None }
+    let start = if turn.mirrored { (turn.width << 16) - 1 } else { 0 }
+    let column_step = if turn.mirrored { -step } else { step }
+    if first < 0 { start -= column_step * first }
+    // In low detail each column is two pixels wide, but a row is still one high.
+    let doubled = v.columns < v.width
+    .Some(Figure {
+        lump: turn.lump
+        width: turn.width
+        first: std.num.max(first, 0).to_u64()
+        end: std.num.min(end, columns).to_u64()
+        start
+        step: column_step
+        place: 0
+        scale: if doubled { scale << 1 } else { scale }
+        row_step: if doubled { step >> 1 } else { step }
+        table: .None
+        color: 0
+    })
+}
+
+/// The number of the `COLORMAP` table for a sprite that is not a shadow.
+priv fn sprite_light(v: View, eye: Eye, bright: bool, light: i32, scale: i32) -> u8 {
+    if eye.colormap != 0 { return eye.colormap }
+    if bright { 0 } else { v.wall_light(((light >> 4) + eye.glare) << 4, scale) }
+}
+
+/// Draws objects and see-through walls, from the farthest to the nearest.
+pub fn draw_sprites(mut r: Renderer, g: play.Game, art: Art, eye: Eye) fails { ViewError } {
+    let sprites = std.mem.take(mut r.sprites)
+    let order: Vec<u64> = [i for i in 0..sprites.len()]
+    order.sort_by { a, b =>
+        let by_scale = sprites[a].figure.scale.cmp(sprites[b].figure.scale)
+        if by_scale is .Equal { a.cmp(b) } else { by_scale }
+    }
+    for i in order {
+        if sprites[i].figure.first < sprites[i].figure.end { draw_sprite(mut r, g.level, art, eye, sprites[i])? }
+    }
+    let i = r.pieces.len()
+    while i > 0 {
+        i -= 1
+        let first = r.pieces[i].first
+        let last = r.pieces[i].last
+        draw_through(mut r, g.level, art, eye, i, first, last)?
+    }
+}
+
+/// Draws an object where no wall before it hides it, and first the see-through walls behind it.
+priv fn draw_sprite(mut r: Renderer, l: play.Level, art: Art, eye: Eye, s: Sprite) fails { ViewError } {
+    let above: [Option<i16>; 320] = [.None; 320]
+    let below: [Option<i16>; 320] = [.None; 320]
+    let i = r.pieces.len()
+    while i > 0 {
+        i -= 1
+        let first = std.num.max(r.pieces[i].first, s.figure.first)
+        let last = std.num.min(r.pieces[i].last, s.figure.end - 1)
+        if first > last { continue }
+        if is_behind(l, r.pieces[i], s) {
+            draw_through(mut r, l, art, eye, i, first, last)?
+            continue
+        }
+        let p: view Piece = r.pieces[i]
+        let hides_below = p.hides_below is .Some(height) && s.bottom < height
+        let hides_above = p.hides_above is .Some(height) && s.top > height
+        for x in first..=last {
+            let limits: view Limits = r.limits[p.first_limit + x - p.first]
+            if hides_below && below[x].is_none() && limits.below != NOT_SET { below[x] = .Some(limits.below) }
+            if hides_above && above[x].is_none() && limits.above != NOT_SET { above[x] = .Some(limits.above) }
+        }
+    }
+    let rows: [Limits; 320] = [Limits { above: -1, below: r.view.height.to_i16() }; 320]
+    for x in s.figure.first..s.figure.end {
+        if above[x] is .Some(row) { rows[x].above = row }
+        if below[x] is .Some(row) { rows[x].below = row }
+    }
+    draw_figure(mut r, art, s.figure, rows)?
+}
+
+/// Whether a piece of wall is farther away than an object.
+priv fn is_behind(l: play.Level, p: Piece, s: Sprite) -> bool {
+    if std.num.max(p.scale, p.last_scale) < s.figure.scale { return true }
+    if std.num.min(p.scale, p.last_scale) >= s.figure.scale { return false }
+    let seg: view play.Seg = l.segs[p.seg.to_u64()]
+    let from: view play.Vertex = l.vertices[seg.from.index.to_u64()]
+    let to: view play.Vertex = l.vertices[seg.to.index.to_u64()]
+    !play.is_left_of(from.x, from.y, to.x.wrapping_sub(from.x), to.y.wrapping_sub(from.y), s.x, s.y)
+}
+
+/// Draws those columns of a piece's see-through wall that have not been drawn yet.
+@overflow(wrap)
+priv fn draw_through(mut r: Renderer, l: play.Level, art: Art, eye: Eye, piece: u64, first: u64, last: u64) fails { ViewError } {
+    let .Some(part) = shown_part(l, art, r.pieces[piece].through) else { return }
+    let texture: view Texture = art.textures[part.texture.index.to_u64()]
+    for x in first..=last {
+        let at = x - r.pieces[piece].first
+        let through = r.pieces[piece].first_through + at
+        let number = r.through_columns[through]
+        if number == DRAWN { continue }
+        r.through_columns[through] = DRAWN
+        let scale = r.pieces[piece].scale + r.pieces[piece].step * at.to_i32()
+        let light = r.pieces[piece].through_light << 4
+        let table = if eye.colormap != 0 { eye.colormap } else { r.view.wall_light(light, scale) }
+        let column: view Column = texture.columns[texture.wrap(number.to_i32())]
+        // The runs of a column start 3 bytes before its first pixel. Nothing is there in a block.
+        let .Some(lump) = column.picture else { fail .AssembledColumn(part.texture.index) }
+        if column.at < 3 { fail .AssembledColumn(part.texture.index) }
+        let post = Post { x, place: part.place, scale, step: std.u32.MAX / scale.to_u32(), shadow: false, wraps: true }
+        let rows: view Limits = r.limits[r.pieces[piece].first_limit + at]
+        draw_posts(mut r, art, post, lump_bytes(art, lump), column.at - 3, art.colormap(table.to_u64()), rows)?
+    }
+}
+
+/// Draws the player's weapon and its flash.
+@overflow(wrap)
+pub fn draw_weapon(mut r: Renderer, g: play.Game, art: Art, eye: Eye) fails { ViewError } {
+    let p: view play.Player = g.players[g.watched]
+    let .Some(id) = p.mobj else { return }
+    let light = g.level.sectors[g.mobjs[id.index.to_u64()].sector.index.to_u64()].light
+    let rows: [Limits; 320] = [Limits { above: -1, below: r.view.height.to_i16() }; 320]
+    for slot in [play.WEAPON, play.FLASH] {
+        let sprite: view play.WeaponSprite = p.sprites[slot]
+        let .Some(state) = sprite.state else { continue }
+        let frame: view Frame = shown_frame(art, state)?
+        let turn: view Turn = frame.turns[0]
+        let x = sprite.x - WEAPON_CENTRE
+        let .Some(figure) = figure(r.view, turn, x, r.view.weapon_scale, r.view.weapon_step) else { continue }
+        let bright = play.STATES[state.index()].bright
+        // The effect blinks before it ends.
+        if p.invisible <= 128 && p.invisible & 8 == 0 {
+            figure.table = .Some(sprite_light(r.view, eye, bright, light, WEAPON_SCALE))
+        }
+        figure.place = WEAPON_MIDDLE - sprite.y + (turn.top << 16)
+        draw_figure(mut r, art, figure, rows)?
+    }
+}
+
+/// Draws a picture between the limits of each column of the view.
+@overflow(wrap)
+priv fn draw_figure(mut r: Renderer, art: Art, f: Figure, limits: [Limits; 320]) fails { ViewError } {
+    if f.first >= f.end { return }
+    let data = lump_bytes(art, f.lump)
+    let colours: [u8; 256] = [0; 256]
+    if f.table is .Some(table) {
+        let darker = art.colormap(table.to_u64())
+        for i in 0u64..256 {
+            let dressed = if i >> 4 == 7 { i - CLOTHES.to_u64() + CLOTHES_OF[f.color.to_u64()].to_u64() } else { i }
+            colours[i] = byte_or_0(darker, dressed)
+        }
+    }
+    let place = f.start
+    for x in f.first..f.end {
+        let column = place >> 16
+        if column < 0 || column >= f.width { fail .OutsidePicture(f.lump) }
+        let post = Post {
+            x
+            place: f.place
+            scale: f.scale
+            step: f.row_step.to_u32()
+            shadow: f.table is .None
+            wraps: f.color == 0
+        }
+        draw_posts(mut r, art, post, data, column_start(data, column.to_u64()), colours, limits[x])?
+        place += f.step
+    }
+}
+
+/// How the runs of pixels in a column of a picture come to the screen.
+@derive(Copy)
+priv struct Post {
+    priv x: u64
+    /// The picture's top above the eye.
+    priv place: i32
+    priv scale: i32
+    priv step: u32
+    priv shadow: bool
+    /// Whether rows repeat after 128. v1.9 does not do that for players in other colours.
+    priv wraps: bool
+}
+
+/// Draws the runs of pixels that start at a place in a picture's lump.
+@overflow(wrap)
+priv fn draw_posts(mut r: Renderer, art: Art, p: Post, data: [u8], start: u64, colours: [u8], limits: Limits) fails { ViewError } {
+    let top = ((r.view.height / 2).to_i32() << 16) - math.multiply(p.place, p.scale)
+    let at = start
+    // A post: first row, count, an unused byte, the pixels, an unused byte.
+    while at + 1 < data.len() && data[at] != 255 {
+        let row = data[at].to_i32()
+        let count = data[at + 1].to_i32()
+        let from = top + p.scale * row
+        let to = from + p.scale * count
+        let first = std.num.max((from + 0xffff) >> 16, limits.above.to_i32() + 1)
+        let last = std.num.min((to - 1) >> 16, limits.below.to_i32() - 1)
+        if first <= last {
+            if first < 0 || last >= (HEIGHT - r.view.top).to_i32() { fail .OutsideScreen }
+            if p.shadow {
+                shade(mut r, art, p.x, first, last)
+            } else {
+                // Rounding can ask for the row before the first. If rows do not repeat, that is the unused byte.
+                let before: u64 = if p.wraps { 0 } else { 1 }
+                let place = p.place - (row << 16) + (before.to_i32() << 16)
+                let texels = data[std.num.min(at + 3 - before, data.len())..]
+                let strip = Strip { x: p.x, top: first, bottom: last, place, step: p.step }
+                paint_strip(mut r.screen, r.view, strip, texels, colours, if p.wraps { 127 } else { 0xffff })
+            }
+        }
+        at += count.to_u64() + 4
+    }
+}
+
+/// Darkens a column of the screen with the pixels above and below. The rows at the edges of the view
+/// have no such neighbour and stay.
+priv fn shade(mut r: Renderer, art: Art, x: u64, top: i32, bottom: i32) {
+    let darker = art.colormap(SHADOW_TABLE)
+    let repeat = r.view.width / r.view.columns
+    let first = std.num.max(top, 1)
+    let last = std.num.min(bottom, r.view.height.to_i32() - 2)
+    for y in first..=last {
+        let at = (r.view.top + y.to_u64()) * WIDTH + r.view.left + x * repeat
+        let from = if SHADOW_ROWS[r.shadow] == '+' { at + WIDTH } else { at - WIDTH }
+        for i in 0..repeat { r.screen[at + i] = byte_or_0(darker, r.screen[from + i].to_u64()) }
+        r.shadow = (r.shadow + 1) % SHADOW_ROWS.len()
+    }
+}

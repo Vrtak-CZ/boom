@@ -1,0 +1,10 @@
+namespace trace
+
+test "games start on the maps that the IWAD's kind of game has" {
+    let shareware = wad.wad_of([(b"E1M1\0\0\0\0", []), (b"E2M1\0\0\0\0", []), (b"MAP02\0\0\0", [])])
+    assert start_maps(shareware) == ["E1M1"]
+    let registered = wad.wad_of([(b"E3M1\0\0\0\0", []), (b"E2M1\0\0\0\0", []), (b"E4M1\0\0\0\0", [])])
+    assert start_maps(registered) == ["E2M1", "E3M1"]
+    let doom2 = wad.wad_of([(b"MAP01\0\0\0", []), (b"MAP35\0\0\0", []), (b"E1M1\0\0\0\0", [])])
+    assert start_maps(doom2) == ["MAP01", "MAP35"]
+}

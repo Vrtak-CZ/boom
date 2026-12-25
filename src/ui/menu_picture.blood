@@ -1,0 +1,110 @@
+namespace ui
+
+/// The settings that the menus show, and that others keep.
+@derive(Copy)
+pub struct Shown {
+    /// Of the 3D view, 3 to 11 or less.
+    pub size: i32
+    pub low_detail: bool
+    /// Whether messages are on.
+    pub messages: bool
+    /// The volumes, 0 to 15.
+    pub effects: i32
+    pub music: i32
+}
+
+/// Draws the open menu or prompt over a finished picture.
+pub fn draw_menu(
+    mut screen: Vec<u8>, w: wad.Wad, l: Letters, m: Menu, doom2: bool, shown: Shown,
+) fails { Error } {
+    if !m.open { return }
+    if m.prompt is .Some(prompt) {
+        draw_prompt(mut screen, w, l, lines_of(prompt, m.names))?
+        return
+    }
+    let (left, top) = place(m.page, doom2)
+    match m.page {
+        .Main => draw_named(mut screen, w, "M_DOOM", 94, 2)?
+        .Episode => draw_named(mut screen, w, "M_EPISOD", 54, 38)?
+        .Skill => {
+            draw_named(mut screen, w, "M_NEWG", 96, 14)?
+            draw_named(mut screen, w, "M_SKILL", 54, 38)?
+        }
+        .Options => {
+            draw_named(mut screen, w, "M_OPTTTL", 108, 15)?
+            draw_named(mut screen, w, if shown.low_detail { "M_GDLOW" } else { "M_GDHIGH" }, 235, 69)?
+            draw_named(mut screen, w, if shown.messages { "M_MSGON" } else { "M_MSGOFF" }, 180, 53)?
+            draw_slider(mut screen, w, 60, 133, 10, m.sensitivity)?
+            draw_slider(mut screen, w, 60, 101, 9, shown.size.wrapping_sub(draw.SMALLEST_VIEW.to_i32()))?
+        }
+        .Sound => {
+            draw_named(mut screen, w, "M_SVOL", 60, 38)?
+            draw_slider(mut screen, w, 80, 80, 16, shown.effects)?
+            draw_slider(mut screen, w, 80, 112, 16, shown.music)?
+        }
+        .Load => {
+            draw_named(mut screen, w, "M_LOADG", 72, 28)?
+            draw_slots(mut screen, w, l, m, left, top)?
+        }
+        .Save => {
+            draw_named(mut screen, w, "M_SAVEG", 72, 28)?
+            draw_slots(mut screen, w, l, m, left, top)?
+        }
+        .Help => draw_named(mut screen, w, "HELP2", 0, 0)?
+        .LastHelp => draw_named(mut screen, w, if doom2 { "HELP" } else { "HELP1" }, 0, 0)?
+    }
+    let y = top
+    for item in items(m.page, doom2) {
+        // One that the WAD lacks can be chosen all the same.
+        if item.picture != "" && w.find(std.bytes.of_str(item.picture)) is .Some(lump) {
+            draw_lump(mut screen, w, lump, left, y)?
+        }
+        y += ROW
+    }
+    // It is new in tic 2, without a change.
+    let second = (std.num.max(m.tics, 2) - 2) / POINTER_TICS % 2 == 1
+    draw_named(mut screen, w, if second { "M_SKULL2" } else { "M_SKULL1" }, left - 32, top - 5 + ROW * m.item)?
+}
+
+/// The rows of pixels between two items.
+priv const ROW: u64 = 16
+
+/// Where the first item of a menu is.
+priv fn place(page: Page, doom2: bool) -> (u64, u64) {
+    match page {
+        .Main => (97, if doom2 { 72 } else { 64 })
+        .Episode | .Skill => (48, 63)
+        .Options => (60, 37)
+        .Sound => (80, 64)
+        .Load | .Save => (80, 54)
+        .Help => (280, 185)
+        .LastHelp => (330, if doom2 { 165 } else { 175 })
+    }
+}
+
+priv fn draw_named(mut screen: Vec<u8>, w: wad.Wad, name: str, x: u64, y: u64) fails { Error } {
+    draw_lump(mut screen, w, find(w, name)?, x, y)?
+}
+
+priv fn draw_slider(mut screen: Vec<u8>, w: wad.Wad, x: u64, y: u64, steps: u64, value: i32) fails { Error } {
+    draw_named(mut screen, w, "M_THERML", x, y)?
+    for step in 1..=steps { draw_named(mut screen, w, "M_THERMM", x + step * 8, y)? }
+    draw_named(mut screen, w, "M_THERMR", x + 8 + steps * 8, y)?
+    // The settings can put the knob beyond the ends. v1.9 stops too, if it leaves the screen.
+    let knob = value.wrapping_mul(8).wrapping_add(x.to_i32() + 8)
+    let lump = find(w, "M_THERMO")?
+    if knob < 0 { fail .BadPicture(lump) }
+    draw_lump(mut screen, w, lump, knob.to_u64(), y)?
+}
+
+/// Draws the rows with the names of the saves.
+priv fn draw_slots(mut screen: Vec<u8>, w: wad.Wad, l: Letters, m: Menu, x: u64, top: u64) fails { Error } {
+    for slot in 0..m.names.len() {
+        let y = top + slot * ROW
+        draw_named(mut screen, w, "M_LSLEFT", x - 8, y + 7)?
+        for part in 0u64..24 { draw_named(mut screen, w, "M_LSCNTR", x + part * 8, y + 7)? }
+        draw_named(mut screen, w, "M_LSRGHT", x + 192, y + 7)?
+        let typed = m.typing.is_some() && slot == m.item
+        draw_text(l, mut screen, w, if typed { "${m.names[slot]}_" } else { m.names[slot].clone() }, x, y)?
+    }
+}

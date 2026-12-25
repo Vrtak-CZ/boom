@@ -1,0 +1,302 @@
+namespace monsters
+
+pub const HELP: str = """
+Writes the changes that make the maps for `build/tools scenarios` in which monsters act. Most are those of
+docs/behaviour/monsters.md and monsters-later.md, "Checks".
+
+    build/tools monsters DIR
+
+For each map, DIR gets a file of edits for `edit-map`. `coop` plays the demo of that name, and the maps
+`games-` play three demos in the title sequence.
+"""
+
+/// A thing of a map with its options: 7 is for all skills, and 8 more is deaf.
+@derive(Copy)
+priv struct Thing {
+    priv x: i64
+    priv y: i64
+    priv angle: i64
+    priv number: i64
+    priv options: i64
+}
+
+priv fn thing(x: i64, y: i64, angle: i64, number: i64, options: i64) -> Thing { Thing { x, y, angle, number, options } }
+
+/// The player and things in place of all others.
+priv fn put(player: Thing, things: [Thing]) -> Vec<str> {
+    let result: Vec<str> = ["thing all gone"]
+    let all: Vec<Thing> = [player]
+    all.append_copy(things.to_vec())
+    for t in all { result.push("thing new x=${t.x} y=${t.y} angle=${t.angle} number=${t.number} options=${t.options}") }
+    result
+}
+
+/// The same thing many times.
+priv fn times(count: u64, t: Thing) -> Vec<Thing> { Vec.filled(count, t) }
+
+/// Several things at the place of a player.
+priv fn under(player: Thing, numbers: [i64]) -> Vec<Thing> { [thing(player.x, player.y, 0, number, 7) for number in numbers] }
+
+priv fn grid(count: i64) -> Vec<Thing> { [thing(-60 + 40 * (i / count), -60 + 40 * (i % count), 0, 2014, 7) for i in 0i64..count * count] }
+
+/// Invulnerability, a plasma rifle and cells.
+priv const KIT: [i64; 5] = [2022, 2004, 17, 17, 17]
+priv const BFG_KIT: [i64; 5] = [2022, 2006, 17, 17, 17]
+
+priv fn e1m1() -> Thing { thing(1056, -3616, 90, 1, 7) }
+// Freedoom 1, then 2.
+priv fn e2m8() -> Thing { thing(-1040, -16, 90, 1, 7) }
+priv fn map11() -> Thing { thing(-248, -2304, 90, 1, 7) }
+
+/// Where a noise reaches the most monsters of each map, and none is near.
+priv const PLACES: [(i64, i64); 9] = [
+    (3712, -3264), (320, -512), (-1088, -912), (1152, 1152), (-64, -608), (320, 768), (1600, -1600), (832, -224), (160, -272),
+]
+
+/// All monsters become demons and spectres, who only bite. Columns around the player keep them off, so
+/// they walk around for as long as the run lasts.
+priv fn hunt(number: u64, x: i64, y: i64) -> Vec<str> {
+    let result: Vec<str> = ["thing number=1 x=$x y=$y"]
+    for (old, new) in [(3004i64, 3002i64), (9, 58), (3001, 3002), (3003, 58)] { result.push("thing number=$old number=$new") }
+    for dx in [-40i64, 0, 40] {
+        for dy in [-40i64, 0, 40] {
+            if dx != 0 || dy != 0 { result.push("thing new x=${x + dx} y=${y + dy} number=48") }
+        }
+    }
+    // Those of two maps stay deaf, so they keep standing until they see the player.
+    if number != 3 && number != 9 {
+        for options in [12i64, 14, 15] { result.push("thing options=$options options=${options - 8}") }
+    }
+    result
+}
+
+/// A step over the line takes the player onto the boss, which dies at once.
+priv fn crushed(player: Thing, line: u64, boss: Thing, things: [Thing]) -> Vec<str> {
+    let all: Vec<Thing> = [thing(player.x, player.y, 0, 2022, 7), boss, thing(boss.x, boss.y, 0, 14, 7)]
+    all.append_copy(things.to_vec())
+    edits.flat<str>([put(player, all), ["line $line special=97 tag=77", "sector tag=0 tag=77"]])
+}
+
+/// The maps, for the folder `dir`, whose name the edits need.
+priv struct Maps {
+    priv dir: str
+    priv out: Vec<files.File>
+}
+
+priv fn Maps.put(mut m: Maps, name: str, player: Thing, things: [Thing], more: [str]) {
+    let result = put(player, things)
+    for edit in more { result.push(edit.clone()) }
+    m.out.push(files.lines(name, result))
+}
+
+/// A demo of players who do nothing, but the first one presses `buttons` in some tics. Returns the edit that makes it DEMO`number`.
+priv fn Maps.demo(mut m: Maps, name: str, number: u64, header: commands.Demo, tics: u64, buttons: [(u64, i64)]) -> str {
+    let players: Vec<Vec<commands.Command>> = [Vec.filled(tics, commands.WAIT) for _ in header.players]
+    // Tics count from 1.
+    for (tic, pressed) in buttons { players[0][tic - 1].buttons = pressed }
+    m.out.push(files.File { name: "$name$number.demo", bytes: header.bytes(commands.in_turn(players)) })
+    "lump DEMO$number ${std.path.join(m.dir, name)}$number.demo"
+}
+
+/// The header of a demo with monsters.
+priv fn header(skill: u8, fast: bool, map: u8) -> commands.Demo {
+    commands.Demo { skill, fast, map, monsters: true }
+}
+
+/// What a game with fast monsters changes shows in the next ones: `fast`, `slow` or `skill5` for each demo.
+priv fn Maps.games(mut m: Maps, name: str, kinds: [str]) {
+    let plays: Vec<str> = []
+    for i in 0..kinds.len() {
+        let skill: u8 = if kinds[i] == "skill5" { 5 } else { 3 }
+        plays.push(m.demo("games-$name", i + 1, header(skill, kinds[i] == "fast", 1), 250, []))
+    }
+    m.put("games-$name", e1m1(), [thing(1056, -3000, 270, 3002, 7), thing(1100, -3050, 270, 3001, 7)], plays)
+}
+
+/// The monsters of the shareware.
+priv fn Maps.shareware(mut m: Maps) {
+    for i in 0..PLACES.len() { m.out.push(files.lines("hunt${i + 1}", hunt(i + 1, PLACES[i].0, PLACES[i].1))) }
+    for kind in [3004i64, 9, 3001, 3002, 58, 3003] { m.put("duel-$kind", e1m1(), [thing(1056, -3300, 270, kind, 7)], []) }
+    m.put("infight", e1m1(), [
+        thing(1056, -3300, 270, 3001, 7), thing(1056, -3450, 270, 3004, 7), thing(1120, -3300, 270, 9, 7),
+    ], [])
+    m.put("fast", e1m1(), [thing(1056, -3300, 270, 3002, 7), thing(1120, -3300, 270, 3001, 7)], [])
+    m.put("respawn", e1m1(), [thing(1056, -3500, 90, 3004, 15), thing(1056, -3400, 90, 3004, 7)], [])
+    m.put("noise", e1m1(), [
+        thing(1000, -3300, 90, 3004, 7), thing(1120, -3300, 90, 3004, 15), thing(1150, -3600, 90, 3004, 7),
+    ], [])
+    m.put("second", e1m1(), [thing(1056, -3300, 90, 3003, 7)], [])
+    m.put("door", thing(1480, -2496, 0, 1, 7), [thing(1750, -2496, 180, 3001, 7)], [])
+
+    let e1m8 = thing(416, 2700, 90, 1, 7)
+    // They hold the baron behind them in place and kill it.
+    let barrels: Vec<Thing> = [thing(416 + 2 * (n % 4), 2975, 0, 2035, 7) for n in 0i64..14]
+    barrels.push(thing(416, 3000, 90, 3003, 15))
+    m.put("e1m8-last", e1m8, barrels, [])
+    m.put("e1m8-both", e1m8, edits.flat<Thing>([barrels.clone(), [thing(424, 3000, 90, 3003, 15)]]), [])
+    m.put("e1m8-one", e1m8, edits.flat<Thing>([barrels, [thing(416, 3936, 270, 3003, 15)]]), [])
+
+    // The monster loses sight of the first player, and turns to the second one.
+    let two = commands.Demo { monsters: true, players: [1, 2] }
+    let coop = m.demo("coop", 1, two, 80, [(26, 1)])
+    m.put("coop", e1m1(), [thing(1600, -3550, 90, 2, 7), thing(1470, -3550, 180, 3001, 7)], [coop])
+    m.games("option", ["fast", "slow", "skill5"])
+    m.games("skill", ["skill5", "slow", "fast"])
+    // The last tic of a fast demo no longer has the option.
+    let end = m.demo("games-end", 1, header(3, true, 1), 31, [])
+    m.put("games-end", e1m1(), [thing(1056, -3300, 270, 3001, 7)], [end])
+}
+
+/// The kinds of the registered game.
+priv fn Maps.registered(mut m: Maps) {
+    let start = e2m8()
+    for kind in [3005i64, 3006, 7, 16] {
+        m.put("later-$kind", start, edits.flat<Thing>([under(start, KIT), [thing(-1040, 484, 270, kind, 7)]]), [])
+    }
+    // The skull hits a demon that sleeps. The demon wakes and steps, and so its own charge ends, not the skull's.
+    m.put("skull-demon", start, edits.flat<Thing>([
+        [thing(-1040, 308, 270, 3006, 7), thing(-998, 134, 90, 3002, 15)], times(10, thing(-1000, -100, 0, 2014, 7)),
+    ]), [])
+    // It stops at an item, too.
+    m.put("skull-item", start, [thing(-1040, 384, 270, 3006, 7), thing(-1040, 200, 0, 2014, 7)], [])
+    // The floor under a skull that rises is faster than the skull, which then turns down. The player presses a switch.
+    let switch = thing(32, 200, 270, 1, 7)
+    m.put("skull-floor", switch, edits.flat<Thing>([[thing(1, 24, 90, 3006, 7)], times(8, thing(-1040, -16, 0, 2014, 7))]), [
+        "line 14 special=131 tag=99", "sector 0 floor=-60 tag=99", "sector 1 floor=0",
+    ])
+    // The rising floor fits a skull that has just begun its charge over one of many items. That ends the charge, and the
+    // skull steps before it gets its new floor.
+    m.put("skull-fitted", switch, edits.flat<Thing>([[thing(32, 34, 90, 3006, 7)], grid(5)]), [
+        "line 14 special=101 tag=99", "sector 0 floor=-40 tag=99", "sector 1 floor=0",
+    ])
+    // The step after such an end takes the skull over a teleporter, which counts as the last test of a place.
+    m.put("skull-ported", thing(32, 210, 270, 1, 7), edits.flat<Thing>([
+        grid(5), [thing(20, 85, 90, 3006, 7), thing(-1040, 200, 270, 14, 7)], times(4, thing(-1040, 300, 0, 2014, 7)),
+    ]), [
+        "line 14 special=101 tag=99", "sector all tag=98", "sector 0 floor=-16 tag=99", "sector 1 floor=0",
+        "line 3 special=97 tag=98",
+    ])
+    // It kills the player and stops firing.
+    m.put("huge-7", start, [thing(-1040, 484, 270, 7, 7)], [])
+    // So far away that the limit of its doubt counts.
+    m.put("huge-16", start, edits.flat<Thing>([
+        [thing(-1040, -16, 0, 2022, 7), thing(-1040, 800, 270, 16, 7)], times(3, thing(-1000, -100, 0, 2014, 7)),
+    ]), [])
+    // The BFG kills a cyberdemon in view, then skulls and a cacodemon.
+    m.put("bfg-16", start, edits.flat<Thing>([under(start, BFG_KIT), [
+        thing(-1040, 200, 270, 16, 7), thing(-1180, 250, 270, 3006, 7), thing(-900, 250, 270, 3006, 7),
+        thing(-1200, 400, 270, 3005, 7), thing(-880, 400, 270, 3005, 7),
+    ]]), [])
+    // The player is dead when the ball explodes, and it sprays all the same.
+    m.put("bfg-dead", start, edits.flat<Thing>([
+        under(start, BFG_KIT[1..]), [thing(-1040, 250, 90, 3003, 15)], times(4, thing(-1040, 35, 0, 2035, 7)),
+    ]), [])
+    // Rockets hurt it, their blasts do not.
+    m.put("rockets-7", start, edits.flat<Thing>([under(start, [2022, 2003, 2046]), [thing(-1040, 484, 270, 7, 7)]]), [])
+    m.put("bfg-3006", start, edits.flat<Thing>([under(start, BFG_KIT), [
+        thing(-1100, 280, 270, 3006, 7), thing(-980, 330, 270, 3006, 7), thing(-1040, 400, 270, 3005, 7),
+    ]]), [])
+    let boss1 = thing(2490, 320, 0, 1, 7)
+    m.out.push(files.lines("boss1-7", crushed(boss1, 764, thing(1152, -1568, 0, 7, 15), [thing(-320, -256, 315, 3003, 15)])))
+    m.out.push(files.lines("boss1-16", crushed(boss1, 764, thing(1152, -1568, 0, 16, 15), [])))
+    // The other kind may live.
+    m.out.push(files.lines("boss2-16", crushed(switch, 14, thing(128, -416, 0, 16, 15), [thing(-1040, 484, 90, 7, 15)])))
+    let boss3 = thing(-7340, 392, 0, 1, 7)
+    m.out.push(files.lines("boss3-16", crushed(boss3, 12, thing(-6976, 1152, 0, 16, 15), [thing(-5376, 384, 0, 7, 15)])))
+    m.out.push(files.lines("boss3-7", crushed(boss3, 12, thing(-6976, 1152, 0, 7, 15), [])))
+}
+
+/// The kinds of DOOM II.
+priv fn Maps.second(mut m: Maps) {
+    let start = map11()
+    for kind in [65i64, 67, 68, 69, 84] {
+        m.put("later-$kind", start, edits.flat<Thing>([under(start, KIT), [thing(-248, -1904, 270, kind, 7)]]), [])
+    }
+    let keen = thing(-248, -2050, 270, 72, 7)
+    let without_sphere = under(start, KIT[1..])
+    m.put("later-72", start, edits.flat<Thing>([without_sphere.clone(), [keen, thing(-190, -2050, 270, 72, 7)]]), [])
+    // The door with the tag 666 opens.
+    m.put("later-keen", start, edits.flat<Thing>([without_sphere, [keen]]), [])
+    // The missiles of barons and hell knights do not hurt the other kind.
+    let item = thing(-248, -2380, 0, 2014, 7)
+    m.put("kin-3003", start, edits.flat<Thing>([[thing(-248, -2130, 90, 69, 15), thing(-248, -1904, 270, 3003, 7)], times(3, item)]), [])
+    m.put("kin-69", start, edits.flat<Thing>([[thing(-248, -1904, 270, 69, 7), thing(-248, -2130, 90, 3003, 15)], times(2, item)]), [])
+    // It kills the player and stops firing.
+    m.put("burst-65", start, edits.flat<Thing>([[thing(-248, -2050, 270, 65, 7)], times(10, item)]), [])
+    let spider = thing(230, 32, 0, 67, 15)
+    m.put("map07-67", thing(-96, 32, 0, 1, 7), edits.flat<Thing>([times(12, thing(180, 32, 0, 2035, 7)), [spider]]), [])
+    // The other kind may live.
+    let map07 = crushed(thing(-30, 32, 180, 1, 7), 14, thing(2528, 64, 0, 68, 15), [spider])
+    m.out.push(files.lines("map07-68", edits.flat<str>([["sector 176 tag=667"], map07])))
+}
+
+/// The special monsters of DOOM II.
+priv fn Maps.special(mut m: Maps) {
+    let start = map11()
+    let sphere = thing(-248, -2304, 0, 2022, 7)
+    let item = thing(-248, -2380, 0, 2014, 7)
+    let kit = under(start, KIT)
+    let skeletons: Vec<Thing> = [thing(-248, -1904, 270, 66, 7), thing(-168, -1904, 270, 66, 7)]
+    m.put("later-66", start, edits.flat<Thing>([kit.clone(), skeletons.clone()]), [])
+    m.put("later-71", start, edits.flat<Thing>([kit.clone(), [thing(-248, -1904, 270, 71, 7)]]), [])
+    m.put("later-64", start, edits.flat<Thing>([kit, [thing(-248, -1904, 270, 64, 7)]]), [])
+    m.put("raise", start, [
+        sphere, thing(-288, -2150, 270, 3004, 7), thing(-210, -2150, 270, 58, 7), thing(-248, -1920, 270, 64, 7),
+    ], [])
+    // A crusher makes a body so small that it walks through everything once it is raised.
+    m.put("ghost", thing(-216, -2425, 270, 1, 7), [
+        thing(-216, -2425, 0, 2022, 7), thing(-264, -2010, 90, 3004, 15), thing(-224, -1818, 90, 64, 15),
+    ], ["line 2486 special=6 tag=99", "sector 436 tag=99"])
+    // The player strikes with the fist, which changes the puffs of the missiles.
+    m.put("punches", start, edits.flat<Thing>([
+        [sphere, thing(-248, -1884, 270, 66, 7), thing(-168, -1904, 270, 66, 7)], times(6, item),
+    ]), [])
+    // One skull still fits into the level, the next one does not.
+    let skulls: Vec<Thing> = [thing(-224 + n % 5 * 40, 32 + n / 5 * 40, 90, 3006, 15) for n in 0i64..20]
+    m.put("skulls", start, edits.flat<Thing>([[sphere, thing(-248, -1904, 270, 71, 7)], skulls]), [])
+    // A skull hits the player in a step of its chase. Its charge ends, it steps again, and the first step goes by that.
+    m.put("skulls-step", start, edits.flat<Thing>([[sphere, thing(-246, -1913, 270, 71, 7)], times(4, item)]), [])
+    // On other maps than MAP30 the monster of a cube kills nobody.
+    m.put("cube", start, [
+        sphere, thing(-248, -1800, 270, 89, 7), thing(-300, -2100, 0, 87, 7), thing(-300, -2100, 0, 2035, 7),
+        thing(-310, -2110, 0, 2035, 7),
+    ], [])
+    // The first step of the monster takes it over a higher floor, but it stands on that under its centre.
+    m.put("cube-step", start, [thing(-248, -1800, 270, 89, 7), thing(-395, -2250, 0, 87, 7)], ["sector 432 floor=16"])
+    // Blows at the end of the first demo change the missiles' puffs in the second one.
+    let blows: Vec<(u64, i64)> = [(tic, 1) for tic in 30..61]
+    blows.push((1, 4))
+    let punches: Vec<str> = [m.demo("punch-games", 1, header(3, false, 11), 60, blows)]
+    punches.push(m.demo("punch-games", 2, header(3, false, 11), 120, []))
+    m.put("punch-games", start, skeletons, punches)
+
+    // The brain stands in front of the player, with the places of its cubes.
+    let map30 = thing(-2208, 3500, 90, 1, 7)
+    let cubes: Vec<Thing> = [
+        thing(-1618, 3200, 180, 87, 7), thing(-2798, 3200, 0, 87, 7), thing(-480, 4096, 180, 87, 7), thing(-2804, 2724, 45, 87, 7),
+        thing(-3936, 4096, 0, 87, 7), thing(-2208, 4331, 270, 89, 7), thing(-2448, 3592, 0, 87, 7), thing(-3392, 3840, 0, 87, 7),
+        thing(-1024, 3840, 180, 87, 7), thing(-1968, 3592, 180, 87, 7), thing(-1612, 2724, 135, 87, 7),
+    ]
+    // So far away that it only walks.
+    m.put("far-64", map30, [thing(-3936, 4096, 0, 64, 7)], [])
+    m.put("brain", map30, edits.flat<Thing>([under(map30, KIT), cubes.clone(), [thing(-2208, 3620, 270, 88, 7)]]), [])
+    // The switch of the spitter outlives a game, so the second demo of three has no cube.
+    let games: Vec<str> = []
+    for number in 1..4 { games.push(m.demo("brain-games", number, header(2, false, 30), 200, [])) }
+    m.put("brain-games", map30, cubes, games)
+}
+
+/// The maps and the demos, for the folder `dir`.
+pub fn maps(dir: str) -> Vec<files.File> {
+    let m = Maps { dir: dir.clone(), out: [] }
+    m.shareware()
+    m.registered()
+    m.second()
+    m.special()
+    m.out
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs } fails { tools.Error } {
+    if args.len() == 0 { fail tools.usage(HELP) }
+    files.write_all(args[0], maps(args[0]))?
+}

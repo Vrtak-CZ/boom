@@ -1,0 +1,69 @@
+namespace dos
+
+// No scenario runs this, because it needs DOSBox-X and the original program. All expected values come from the
+// program in Python that it replaced.
+
+priv const PLACES: u64 = 520
+
+/// Bytes in blocks of deflate that are not packed. More can follow.
+priv fn stored(bytes: [u8]) -> Vec<u8> {
+    let result = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let size = std.num.min(bytes.len() - at, 0xffff)
+        result.push_byte(0)
+        result.push_u16_le(size.to_u16())
+        result.push_u16_le(~size.to_u16())
+        result.push_bytes(bytes[at..at + size])
+        at += size
+    }
+    result.into_vec()
+}
+
+priv fn add(mut video: std.bytes.Bytes, start: [u8], bytes: [u8]) {
+    let packed = stored(bytes)
+    video.push_str("00dc")
+    video.push_u32_le((start.len() + packed.len()).to_u32())
+    video.push_bytes(start)
+    video.push_bytes(packed)
+    if (start.len() + packed.len()) % 2 != 0 { video.push_byte(0) }
+}
+
+test "a video with a whole picture, blocks that move and change, and nothing new" {
+    let whole: Vec<u8> = []
+    for y in 0u64..200 {
+        for x in 0u64..320 {
+            for value in [1u64, y % 16 * 16 + 1, x % 16 * 16 + 1, 0] { whole.push(value.to_u8()) }
+        }
+    }
+    // The first block comes from outside the picture in part and changes, the last one only moves.
+    let change: Vec<u8> = [0u8 for _ in 0..PLACES]
+    change[0] = 3 * 2 + 1
+    change[1] = 252
+    change[518] = 5 * 2
+    change[519] = 4 * 2
+    for _ in 0u64..16 * 16 * 4 { change.push(16) }
+    let video = std.bytes.Bytes.new()
+    video.push_str("strf")
+    for number in [40u32, 40, 320, 200] { video.push_u32_le(number) }
+    video.push_str("movi")
+    add(mut video, [1, 0, 1, 1, 8, 16, 16, 0x78, 0x9c], whole)
+    add(mut video, [0], change)
+    add(mut video, [0], [0u8 for _ in 0..PLACES])
+    let pictures = shown(video)?
+    assert pictures.len() == 2
+    assert pictures[0].hash == "820a21a975324325" && pictures[0].palettes == [0]
+    assert pictures[1].hash == "dc0b0dd4724984e5" && pictures[1].palettes == [0, 1]
+}
+
+priv fn check_changes(mine: str, theirs: str, expected: str) {
+    let result = ""
+    for c in changes(mine.split(" "), theirs.split(" ")) { result.push("${c.start} ${c.end} ${c.first} ${c.after}, ") }
+    assert result == expected
+}
+
+test "the changes that difflib finds, also with several common parts of one length" {
+    check_changes("a b c a b b a", "c b a b a c", "0 0 0 2, 2 2 4 5, 3 7 6 6, ")
+    check_changes("a b x c d", "a b c d x y", "2 3 2 2, 5 5 4 6, ")
+    check_changes("a a b b", "b b a a", "0 0 0 2, 2 4 4 4, ")
+}

@@ -1,0 +1,72 @@
+namespace draw
+
+pub const WIDTH: u64 = 320
+pub const HEIGHT: u64 = 200
+
+priv const PALETTE_SIZE: u64 = 768
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    TruncatedHeader
+    BadSize
+    TruncatedColumn { column: u64 }
+    OutsideScreen { column: u64 }
+    TruncatedPalette
+}
+
+pub fn blank_screen() -> Vec<u8> {
+    let screen = Vec.with_capacity(WIDTH * HEIGHT)
+    for _ in 0..WIDTH * HEIGHT { screen.push(0) }
+    screen
+}
+
+/// Draws a picture lump with its origin at `x`, `y`. Rows that no post covers keep their pixels.
+pub fn picture(mut screen: Vec<u8>, data: [u8], x: i64, y: i64) fails { Error } {
+    turned_picture(mut screen, data, x, y, false)?
+}
+
+/// The same, or with the columns in reverse order from the same left edge.
+pub fn turned_picture(mut screen: Vec<u8>, data: [u8], x: i64, y: i64, mirrored: bool) fails { Error } {
+    if data.len() < 8 { fail .TruncatedHeader }
+    let width = std.bytes.load_i16_le(data, 0).to_i64()
+    let height = std.bytes.load_i16_le(data, 2).to_i64()
+    if width <= 0 || height <= 0 { fail .BadSize }
+    let columns = width.to_u64()
+    if data.len() < 8 + columns * 4 { fail .TruncatedHeader }
+    let left = x - std.bytes.load_i16_le(data, 4).to_i64()
+    let top = y - std.bytes.load_i16_le(data, 6).to_i64()
+
+    for column in 0..columns {
+        let source = if mirrored { columns - 1 - column } else { column }
+        let at = std.bytes.load_u32_le(data, 8 + source * 4).to_u64()
+        loop {
+            if at >= data.len() { fail .TruncatedColumn(column) }
+            if data[at] == 255 { break }
+            // A post: first row, count, an unused byte, the pixels, an unused byte.
+            if at + 1 >= data.len() { fail .TruncatedColumn(column) }
+            let count = data[at + 1].to_u64()
+            if at + count + 4 > data.len() { fail .TruncatedColumn(column) }
+            let to_x = left + column.to_i64()
+            let to_y = top + data[at].to_i64()
+            if to_x < 0 || to_x >= WIDTH.to_i64() || to_y < 0
+                || to_y + count.to_i64() > HEIGHT.to_i64() { fail .OutsideScreen(column) }
+            let to = to_y.to_u64() * WIDTH + to_x.to_u64()
+            for row in 0..count {
+                screen[to + row * WIDTH] = data[at + 3 + row]
+            }
+            at += count + 4
+        }
+    }
+}
+
+/// A table of `PLAYPAL` at a gamma setting, 0 to 4.
+pub fn palette(playpal: [u8], table: u64, gamma: u64) -> Vec<u8> fails { Error } {
+    let start = table * PALETTE_SIZE
+    if playpal.len() < start + PALETTE_SIZE { fail .TruncatedPalette }
+    let colours = Vec.with_capacity(PALETTE_SIZE)
+    for value in playpal[start..start + PALETTE_SIZE] {
+        let part = (value.to_f64() + 1.0) / 256.0
+        colours.push(std.f64.floor(255.0 * std.f64.pow(part, 1.0 - gamma.to_f64() / 8.0) + 0.5).to_u8())
+    }
+    colours
+}

@@ -1,0 +1,75 @@
+namespace ui
+
+@derive(Eq, Show)
+pub enum Error {
+    MissingLump { name: str }
+    /// The picture is broken, or does not fit where it goes. v1.9 stops too.
+    BadPicture { lump: u64 }
+}
+
+/// Pixels in a row and in a column of a floor picture.
+priv const FLOOR_SIDE: u64 = 64
+
+/// A rectangle of the screen, in pixels.
+@derive(Copy)
+priv struct Area {
+    priv left: u64
+    priv top: u64
+    priv width: u64
+    priv height: u64
+}
+
+/// The last lump with a name, like any lump that v1.9 looks up.
+priv fn find(w: wad.Wad, name: str) -> u64 fails { Error } {
+    w.find(std.bytes.of_str(name)) ?? fail .MissingLump(name.clone())
+}
+
+priv fn draw_lump(mut screen: Vec<u8>, w: wad.Wad, lump: u64, x: u64, y: u64) fails { Error } {
+    let data = w.bytes(lump) catch { _ => fail .BadPicture(lump) }
+    draw.picture(mut screen, data, x.to_i64(), y.to_i64()) catch { _ => fail .BadPicture(lump) }
+}
+
+@derive(Copy)
+priv struct Size {
+    priv width: u64
+    priv height: u64
+}
+
+priv fn size_of(w: wad.Wad, lump: u64) -> Size fails { Error } {
+    let data = w.bytes(lump) catch { _ => fail .BadPicture(lump) }
+    if data.len() < 4 { fail .BadPicture(lump) }
+    Size { width: std.bytes.load_u16_le(data, 0).to_u64(), height: std.bytes.load_u16_le(data, 2).to_u64() }
+}
+
+/// The rectangle of a picture on the status bar with its origin at `x`, `y`. As in v1.9 it may leave the bar
+/// until it is replaced.
+priv fn area_of(w: wad.Wad, lump: u64, x: u64, y: u64) -> Area fails { Error } {
+    let data = w.bytes(lump) catch { _ => fail .BadPicture(lump) }
+    if data.len() < 8 { fail .BadPicture(lump) }
+    let width = std.bytes.load_i16_le(data, 0).to_i64()
+    let height = std.bytes.load_i16_le(data, 2).to_i64()
+    let left = x.to_i64() - std.bytes.load_i16_le(data, 4).to_i64()
+    let top = y.to_i64() - std.bytes.load_i16_le(data, 6).to_i64()
+    if width < 0 || height < 0 || left < 0 || top < draw.STATUS_BAR_TOP.to_i64() || left + width > draw.WIDTH.to_i64()
+        || top + height > draw.HEIGHT.to_i64() { fail .BadPicture(lump) }
+    Area { left: left.to_u64(), top: top.to_u64(), width: width.to_u64(), height: height.to_u64() }
+}
+
+/// Copies a rectangle to the same place on another screen.
+priv fn copy_area(mut screen: Vec<u8>, from: Vec<u8>, area: Area) {
+    for row in area.top..area.top + area.height {
+        let start = row * draw.WIDTH + area.left
+        for at in start..start + area.width { screen[at] = from[at] }
+    }
+}
+
+/// Fills the first rows of a screen with a floor picture.
+priv fn draw_floor(mut screen: Vec<u8>, w: wad.Wad, name: str, rows: u64) fails { Error } {
+    let lump = find(w, name)?
+    let floor = w.bytes(lump) catch { _ => fail .BadPicture(lump) }
+    for at in 0..rows * draw.WIDTH {
+        let from = at / draw.WIDTH % FLOOR_SIDE * FLOOR_SIDE + at % draw.WIDTH % FLOOR_SIDE
+        // As in a level, missing bytes count as 0.
+        screen[at] = if from < floor.len() { floor[from] } else { 0 }
+    }
+}

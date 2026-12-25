@@ -1,0 +1,632 @@
+namespace play
+
+// Names and order come from the 3DO source, info.c and doom.h, as far as it goes. Values, and the kinds
+// after `Burningbarrel`, are measured: see "States and kinds" in docs/trace.md.
+
+/// One picture of an animation: how long it shows, what happens when it starts and what follows.
+@derive(Copy)
+pub struct State {
+    pub sprite: [u8; 4]
+    /// 0 is the frame called A.
+    pub frame: u8
+    /// Drawn at full brightness, however dark the place is.
+    pub bright: bool
+    /// -1 lasts forever.
+    pub tics: i32
+    pub action: Action
+    /// An object without a next state disappears.
+    pub next: Option<StateId>
+}
+
+@derive(Copy, Eq)
+pub enum Action {
+    None
+    Object(ObjectAction)
+    Weapon(WeaponAction)
+}
+
+@derive(Copy, Eq, Show)
+pub enum ObjectAction {
+    // From the 3DO source.
+    BfgSpray, Explode, Pain, Scream, Fall, XScream, Look, Chase, FaceTarget, PosAttack,
+    SPosAttack, TroopAttack, SargAttack, HeadAttack, BruisAttack, BossDeath, SkullAttack,
+    // From the table of states in docs/behaviour/monsters-later.md.
+    Rocket, KeepFiring10, HoofChase, MetalChase, ChaingunShot, KeepFiring40, LegsChase, Plasma, Growl,
+    PairLeft, PairRight, PairMiddle, KeenDies, Swing, Punch, HomingMissile, Steer, SpitSkull, Burst,
+    RaiseOrChase, Chant, Flame, FlameStart, FlameCrackle, FlameMove, FlameBlast, BrainHurt, BrainDies,
+    BrainFire, BrainEnds, BrainWakes, SpitCube, CubeSound, CubeFlies,
+}
+
+@derive(Copy, Eq, Show)
+pub enum WeaponAction {
+    // From the 3DO source.
+    Light0, WeaponReady, Lower, Raise, Punch, ReFire, FirePistol, Light1, FireShotgun, Light2,
+    FireCGun, GunFlash, FireMissile, Saw, FirePlasma, BfgSound, FireBfg,
+    // From the round of the super shotgun in docs/behaviour/weapons.md.
+    DoubleShot, AmmoCheck, Open, Load, Close,
+}
+
+/// A row of `WEAPONS`.
+@derive(Copy, Eq, std.arena.Ordinal, play.Kept)
+pub enum Weapon {
+    Fist, Pistol, Shotgun, Chaingun, Missile, Plasma, Bfg, Chainsaw, Supershotgun,
+}
+
+/// The state a weapon enters for each thing it does.
+@derive(Copy)
+pub struct WeaponStates {
+    pub up: StateId
+    pub down: StateId
+    pub ready: StateId
+    pub attack: StateId
+    pub flash: Option<StateId> = .None
+}
+
+pub const WEAPONS: [WeaponStates; 9] = [
+    WeaponStates { up: .Punchup, down: .Punchdown, ready: .Punch, attack: .Punch1 }, // Fist
+    // Pistol
+    WeaponStates {
+        up: .Pistolup, down: .Pistoldown, ready: .Pistol, attack: .Pistol1
+        flash: .Some(.Pistolflash)
+    },
+    WeaponStates { up: .Sgunup, down: .Sgundown, ready: .Sgun, attack: .Sgun1, flash: .Some(.Sgunflash1) }, // Shotgun
+    WeaponStates { up: .Chainup, down: .Chaindown, ready: .Chain, attack: .Chain1, flash: .Some(.Chainflash1) }, // Chaingun
+    // Missile
+    WeaponStates {
+        up: .Missileup, down: .Missiledown, ready: .Missile, attack: .Missile1
+        flash: .Some(.Missileflash1)
+    },
+    // Plasma
+    WeaponStates {
+        up: .Plasmaup, down: .Plasmadown, ready: .Plasma, attack: .Plasma1
+        flash: .Some(.Plasmaflash1)
+    },
+    WeaponStates { up: .Bfgup, down: .Bfgdown, ready: .Bfg, attack: .Bfg1, flash: .Some(.Bfgflash1) }, // Bfg
+    WeaponStates { up: .Sawup, down: .Sawdown, ready: .Saw, attack: .Saw1 }, // Chainsaw
+    // Supershotgun
+    WeaponStates {
+        up: .SupershotgunUp, down: .SupershotgunDown, ready: .SupershotgunHeld, attack: .SupershotgunFire1
+        flash: .Some(.SupershotgunFlash1)
+    },
+]
+
+/// A row of `KINDS`.
+@derive(Copy, Eq, std.arena.Ordinal, play.Kept)
+pub enum Kind {
+    Player, Possessed, Shotguy, Troop, Sergeant, Shadows, Head, Bruiser, Skull, Barrel,
+    Troopshot, Headshot, Bruisershot, Rocket, Plasma, Bfg, Puff, Blood, Tfog, Ifog,
+    Teleportman, Extrabfg, Misc0, Misc1, Misc2, Misc3, Misc4, Misc5, Misc6, Misc7, Misc8,
+    Misc9, Misc10, Misc11, Misc12, Invulnerability, Misc13, Invisibility, Misc14, Misc15,
+    Misc16, Clip, Misc17, Misc18, Misc19, Misc20, Misc21, Misc22, Misc23, Misc24, Misc25,
+    Chaingun, Misc26, Misc27, Misc28, Shotgun, Misc29, Misc30, Misc31, Misc32, Misc33, Misc34,
+    Misc35, Misc36, Misc37, Misc38, Misc39, Misc40, Misc41, Misc42, Deadcacodemon, Misc44,
+    Misc45, Deadimp, Deadshotguy, Grossplayer1, Grossplayer2, Fiveskulls, Gibs, Skullonpole,
+    Impaledhuman, Burningbarrel,
+    Mastermind, DeadPlayer, Cyberdemon, DeadLostSoul, WrithingOnPole, CandlesAndSkulls,
+    HighGreenPillar, HighRedPillar, BeatingHeart, SkullPillar, WatchingEye, HighBlueTorch,
+    HighGreenTorch, HighRedTorch, SwayingBody, HangingArmsWide, HangingOnOneLeg, HangingLegs,
+    BroadTree, PassableArmsWide, PassableLegs, PassableOnOneLeg, PassableSwayingBody, Archvile,
+    Chaingunner, Revenant, Mancubus, Arachnotron, HellKnight, PainElemental, CommanderKeen,
+    HangingOpenBelly, HangingEmptyHead, HangingTorsoFaceDown, HangingTorsoSplitHead,
+    HangingTorsoFaceUp, HangingTorsoEmptyHead, BloodPuddle, BloodPuddleSmall, SpilledBrain,
+    Supershotgun, Megasphere, SsGuard, HighLamp, LowLamp, CubeTarget, IconOfSin, CubeThrower,
+    ArachnotronPlasma, FlyingCube, HomingMissile, ArchvileFlame, CubeFlame, MancubusFireball,
+    HomingSmoke,
+}
+
+/// What an object starts with, and the state it enters for each thing that happens to it.
+///
+/// The reference's list lacks speed, mass, damage, pain chance and sounds. These come from the notes in
+/// docs/behaviour.
+@derive(Copy)
+pub struct KindInfo {
+    /// The number a map uses for it.
+    pub number: Option<i32> = .None
+    pub radius: i32 = USUAL_RADIUS
+    pub height: i32 = USUAL_HEIGHT
+    pub health: i32 = 1000
+    /// Tics before it may attack.
+    pub reaction: i32 = 8
+    /// Of a missile, in each tic. Of a monster, in whole units for each step.
+    pub speed: i32 = 0
+    /// The least that a missile or a charge does. It is up to 8 times as much.
+    pub damage: i32 = 0
+    /// Weakens the push of a hit.
+    pub mass: i32 = 100
+    /// A hit hurts if a random number is below it.
+    pub pain_chance: i32 = 0
+    /// Of a monster that wakes, or a missile that starts.
+    pub see_sound: Option<Sound> = .None
+    /// Of a monster whose claws or teeth reach somebody.
+    pub attack_sound: Option<Sound> = .None
+    /// Of a monster now and then on its way.
+    pub idle_sound: Option<Sound> = .None
+    pub pain_sound: Option<Sound> = .None
+    pub death_sound: Option<Sound> = .None
+    pub flags: Flags = Flags {}
+    pub spawn: Option<StateId> = .None
+    pub see: Option<StateId> = .None
+    pub pain: Option<StateId> = .None
+    pub melee: Option<StateId> = .None
+    pub missile: Option<StateId> = .None
+    pub death: Option<StateId> = .None
+    /// Death by heavy damage.
+    pub xdeath: Option<StateId> = .None
+    /// Return from the dead.
+    pub raise: Option<StateId> = .None
+}
+
+/// The flags an object can start with, in the order of docs/trace.md, which says what they mean.
+@derive(Copy, play.Kept)
+pub struct Flags {
+    pub special: bool = false
+    pub solid: bool = false
+    pub shootable: bool = false
+    pub no_sector: bool = false
+    pub no_blockmap: bool = false
+    /// Only from the map, not from the kind.
+    pub ambush: bool = false
+    /// Hurt, and strikes back.
+    pub just_hit: bool = false
+    /// Has attacked. A player with a chainsaw is pulled then.
+    pub just_attacked: bool = false
+    pub spawn_ceiling: bool = false
+    pub no_gravity: bool = false
+    pub dropoff: bool = false
+    pub pickup: bool = false
+    pub no_clip: bool = false
+    pub float: bool = false
+    pub missile: bool = false
+    /// By a monster that died.
+    pub dropped: bool = false
+    pub shadow: bool = false
+    pub no_blood: bool = false
+    pub corpse: bool = false
+    /// Rises or sinks past something in its way.
+    pub in_float: bool = false
+    pub count_kill: bool = false
+    pub count_item: bool = false
+    /// Charges at its target.
+    pub skull_fly: bool = false
+    pub nodeathmatch: bool = false
+}
+
+/// One map unit in 16.16.
+priv const UNIT: i32 = 65536
+
+// A field's default cannot calculate, but it can be a constant.
+priv const USUAL_RADIUS: i32 = 20 * UNIT
+priv const USUAL_HEIGHT: i32 = 16 * UNIT
+
+priv const PICKUP: Flags = Flags { special: true }
+priv const COUNTED_PICKUP: Flags = Flags { special: true, count_item: true }
+priv const KEY: Flags = Flags { special: true, nodeathmatch: true }
+priv const SOLID: Flags = Flags { solid: true }
+priv const HANGING: Flags = Flags { solid: true, spawn_ceiling: true, no_gravity: true }
+priv const HANGING_LOOSE: Flags = Flags { spawn_ceiling: true, no_gravity: true }
+priv const MONSTER: Flags = Flags { solid: true, shootable: true, count_kill: true }
+priv const MISSILE: Flags = Flags { no_blockmap: true, no_gravity: true, dropoff: true, missile: true }
+priv const EFFECT: Flags = Flags { no_blockmap: true, no_gravity: true }
+
+pub const KINDS: [KindInfo; 137] = [
+    // Player
+    KindInfo {
+        radius: 16 * UNIT, height: 56 * UNIT, health: 100, reaction: 0
+        pain_chance: 255, pain_sound: .Some(.Plpain), death_sound: .Some(.Pldeth)
+        flags: Flags { solid: true, shootable: true, dropoff: true, pickup: true, nodeathmatch: true }
+        spawn: .Some(.Play), see: .Some(.PlayRun1), pain: .Some(.PlayPain)
+        missile: .Some(.PlayAtk1), death: .Some(.PlayDie1), xdeath: .Some(.PlayXdie1)
+    },
+    // Possessed
+    KindInfo {
+        number: .Some(3004), height: 56 * UNIT, health: 20, flags: MONSTER
+        speed: 8, see_sound: .Some(.Posit1), idle_sound: .Some(.Posact)
+        pain_chance: 200, pain_sound: .Some(.Popain), death_sound: .Some(.Podth1)
+        spawn: .Some(.PossStnd), see: .Some(.PossRun1), pain: .Some(.PossPain)
+        missile: .Some(.PossAtk1), death: .Some(.PossDie1), xdeath: .Some(.PossXdie1)
+        raise: .Some(.PossRevive1)
+    },
+    // Shotguy
+    KindInfo {
+        number: .Some(9), height: 56 * UNIT, health: 30, flags: MONSTER
+        speed: 8, see_sound: .Some(.Posit2), idle_sound: .Some(.Posact)
+        pain_chance: 170, pain_sound: .Some(.Popain), death_sound: .Some(.Podth2)
+        spawn: .Some(.SposStnd), see: .Some(.SposRun1), pain: .Some(.SposPain)
+        missile: .Some(.SposAtk1), death: .Some(.SposDie1), xdeath: .Some(.SposXdie1)
+        raise: .Some(.SposRevive1)
+    },
+    // Troop
+    KindInfo {
+        number: .Some(3001), height: 56 * UNIT, health: 60, flags: MONSTER
+        speed: 8, see_sound: .Some(.Bgsit1), idle_sound: .Some(.Bgact)
+        pain_chance: 200, pain_sound: .Some(.Popain), death_sound: .Some(.Bgdth1)
+        spawn: .Some(.TrooStnd), see: .Some(.TrooRun1), pain: .Some(.TrooPain)
+        melee: .Some(.TrooAtk1), missile: .Some(.TrooAtk1), death: .Some(.TrooDie1)
+        xdeath: .Some(.TrooXdie1), raise: .Some(.TrooRevive1)
+    },
+    // Sergeant
+    KindInfo {
+        number: .Some(3002), radius: 30 * UNIT, height: 56 * UNIT, health: 150, flags: MONSTER
+        speed: 10, see_sound: .Some(.Sgtsit), attack_sound: .Some(.Sgtatk), idle_sound: .Some(.Dmact)
+        mass: 400, pain_chance: 180, pain_sound: .Some(.Dmpain), death_sound: .Some(.Sgtdth)
+        spawn: .Some(.SargStnd), see: .Some(.SargRun1), pain: .Some(.SargPain)
+        melee: .Some(.SargAtk1), death: .Some(.SargDie1), raise: .Some(.SargRevive1)
+    },
+    // Shadows
+    KindInfo {
+        number: .Some(58), radius: 30 * UNIT, height: 56 * UNIT, health: 150
+        speed: 10, see_sound: .Some(.Sgtsit), attack_sound: .Some(.Sgtatk), idle_sound: .Some(.Dmact)
+        mass: 400, pain_chance: 180, pain_sound: .Some(.Dmpain), death_sound: .Some(.Sgtdth)
+        flags: Flags { shadow: true, ..MONSTER }
+        spawn: .Some(.SargStnd), see: .Some(.SargRun1), pain: .Some(.SargPain)
+        melee: .Some(.SargAtk1), death: .Some(.SargDie1), raise: .Some(.SargRevive1)
+    },
+    // Head
+    KindInfo {
+        number: .Some(3005), radius: 31 * UNIT, height: 56 * UNIT, health: 400
+        speed: 8, see_sound: .Some(.Cacsit), idle_sound: .Some(.Dmact)
+        mass: 400, pain_chance: 128, pain_sound: .Some(.Dmpain), death_sound: .Some(.Cacdth)
+        flags: Flags { no_gravity: true, float: true, ..MONSTER }
+        spawn: .Some(.HeadStnd), see: .Some(.HeadRun1), pain: .Some(.HeadPain)
+        missile: .Some(.HeadAtk1), death: .Some(.HeadDie1), raise: .Some(.HeadRevive1)
+    },
+    // Bruiser
+    KindInfo {
+        number: .Some(3003), radius: 24 * UNIT, height: 64 * UNIT, flags: MONSTER
+        speed: 8, see_sound: .Some(.Brssit), idle_sound: .Some(.Dmact)
+        mass: 1000, pain_chance: 50, pain_sound: .Some(.Dmpain), death_sound: .Some(.Brsdth)
+        spawn: .Some(.BossStnd), see: .Some(.BossRun1), pain: .Some(.BossPain)
+        melee: .Some(.BossAtk1), missile: .Some(.BossAtk1), death: .Some(.BossDie1)
+        raise: .Some(.BossRevive1)
+    },
+    // Skull
+    KindInfo {
+        number: .Some(3006), radius: 16 * UNIT, height: 56 * UNIT, health: 100
+        speed: 8, damage: 3, idle_sound: .Some(.Dmact)
+        mass: 50, pain_chance: 256, pain_sound: .Some(.Dmpain), death_sound: .Some(.Firxpl)
+        flags: Flags { solid: true, shootable: true, no_gravity: true, float: true }
+        spawn: .Some(.SkullStnd), see: .Some(.SkullRun1), pain: .Some(.SkullPain)
+        missile: .Some(.SkullAtk1), death: .Some(.SkullDie1)
+    },
+    // Barrel
+    KindInfo {
+        number: .Some(2035), radius: 10 * UNIT, height: 42 * UNIT, health: 20
+        pain_chance: 0, death_sound: .Some(.Barexp)
+        flags: Flags { solid: true, shootable: true, no_blood: true }
+        spawn: .Some(.Bar1), death: .Some(.Bexp)
+    },
+    // Troopshot
+    KindInfo {
+        radius: 6 * UNIT, height: 8 * UNIT, flags: MISSILE
+        speed: 10 * UNIT, damage: 3, see_sound: .Some(.Firsht), death_sound: .Some(.Firxpl)
+        spawn: .Some(.Tball1), death: .Some(.Tballx1)
+    },
+    // Headshot
+    KindInfo {
+        radius: 6 * UNIT, height: 8 * UNIT, flags: MISSILE
+        speed: 10 * UNIT, damage: 5, see_sound: .Some(.Firsht), death_sound: .Some(.Firxpl)
+        spawn: .Some(.Rball1), death: .Some(.Rballx1)
+    },
+    // Bruisershot
+    KindInfo {
+        radius: 6 * UNIT, height: 8 * UNIT, flags: MISSILE
+        speed: 15 * UNIT, damage: 8, see_sound: .Some(.Firsht), death_sound: .Some(.Firxpl)
+        spawn: .Some(.Brball1), death: .Some(.Brballx1)
+    },
+    // Rocket
+    KindInfo {
+        radius: 11 * UNIT, height: 8 * UNIT, flags: MISSILE
+        speed: 20 * UNIT, damage: 20, see_sound: .Some(.Rlaunc), death_sound: .Some(.Barexp)
+        spawn: .Some(.Rocket), death: .Some(.Explode1)
+    },
+    // Plasma
+    KindInfo {
+        radius: 13 * UNIT, height: 8 * UNIT, flags: MISSILE
+        speed: 25 * UNIT, damage: 5, see_sound: .Some(.Plasma), death_sound: .Some(.Firxpl)
+        spawn: .Some(.Plasball), death: .Some(.Plasexp)
+    },
+    // Bfg
+    KindInfo {
+        radius: 13 * UNIT, height: 8 * UNIT, flags: MISSILE
+        speed: 25 * UNIT, damage: 100, death_sound: .Some(.Rxplod)
+        spawn: .Some(.Bfgshot), death: .Some(.Bfgland)
+    },
+    KindInfo { flags: EFFECT, spawn: .Some(.Puff1) }, // Puff
+    KindInfo { flags: Flags { no_blockmap: true }, spawn: .Some(.Blood1) }, // Blood
+    KindInfo { flags: EFFECT, spawn: .Some(.Tfog) }, // Tfog
+    KindInfo { flags: EFFECT, spawn: .Some(.Ifog) }, // Ifog
+    KindInfo { number: .Some(14), flags: Flags { no_sector: true, no_blockmap: true } }, // Teleportman
+    KindInfo { flags: EFFECT, spawn: .Some(.Bfgexp) }, // Extrabfg
+    KindInfo { number: .Some(2018), flags: PICKUP, spawn: .Some(.Arm1) }, // Misc0
+    KindInfo { number: .Some(2019), flags: PICKUP, spawn: .Some(.Arm2) }, // Misc1
+    KindInfo { number: .Some(2014), flags: COUNTED_PICKUP, spawn: .Some(.Bon1) }, // Misc2
+    KindInfo { number: .Some(2015), flags: COUNTED_PICKUP, spawn: .Some(.Bon2) }, // Misc3
+    KindInfo { number: .Some(5), flags: KEY, spawn: .Some(.Bkey) }, // Misc4
+    KindInfo { number: .Some(13), flags: KEY, spawn: .Some(.Rkey) }, // Misc5
+    KindInfo { number: .Some(6), flags: KEY, spawn: .Some(.Ykey) }, // Misc6
+    KindInfo { number: .Some(39), flags: KEY, spawn: .Some(.Yskull) }, // Misc7
+    KindInfo { number: .Some(38), flags: KEY, spawn: .Some(.Rskull) }, // Misc8
+    KindInfo { number: .Some(40), flags: KEY, spawn: .Some(.Bskull) }, // Misc9
+    KindInfo { number: .Some(2011), flags: PICKUP, spawn: .Some(.Stim) }, // Misc10
+    KindInfo { number: .Some(2012), flags: PICKUP, spawn: .Some(.Medi) }, // Misc11
+    KindInfo { number: .Some(2013), flags: COUNTED_PICKUP, spawn: .Some(.Soul) }, // Misc12
+    KindInfo { number: .Some(2022), flags: COUNTED_PICKUP, spawn: .Some(.Pinv) }, // Invulnerability
+    KindInfo { number: .Some(2023), flags: COUNTED_PICKUP, spawn: .Some(.Pstr) }, // Misc13
+    KindInfo { number: .Some(2024), flags: COUNTED_PICKUP, spawn: .Some(.Pins) }, // Invisibility
+    KindInfo { number: .Some(2025), flags: PICKUP, spawn: .Some(.Suit) }, // Misc14
+    KindInfo { number: .Some(2026), flags: COUNTED_PICKUP, spawn: .Some(.Pmap) }, // Misc15
+    KindInfo { number: .Some(2045), flags: COUNTED_PICKUP, spawn: .Some(.Pvis) }, // Misc16
+    KindInfo { number: .Some(2007), flags: PICKUP, spawn: .Some(.Clip) }, // Clip
+    KindInfo { number: .Some(2048), flags: PICKUP, spawn: .Some(.Ammo) }, // Misc17
+    KindInfo { number: .Some(2010), flags: PICKUP, spawn: .Some(.Rock) }, // Misc18
+    KindInfo { number: .Some(2046), flags: PICKUP, spawn: .Some(.Brok) }, // Misc19
+    KindInfo { number: .Some(2047), flags: PICKUP, spawn: .Some(.Cell) }, // Misc20
+    KindInfo { number: .Some(17), flags: PICKUP, spawn: .Some(.Celp) }, // Misc21
+    KindInfo { number: .Some(2008), flags: PICKUP, spawn: .Some(.Shel) }, // Misc22
+    KindInfo { number: .Some(2049), flags: PICKUP, spawn: .Some(.Sbox) }, // Misc23
+    KindInfo { number: .Some(8), flags: PICKUP, spawn: .Some(.Bpak) }, // Misc24
+    KindInfo { number: .Some(2006), flags: PICKUP, spawn: .Some(.Bfug) }, // Misc25
+    KindInfo { number: .Some(2002), flags: PICKUP, spawn: .Some(.Mgun) }, // Chaingun
+    KindInfo { number: .Some(2005), flags: PICKUP, spawn: .Some(.Csaw) }, // Misc26
+    KindInfo { number: .Some(2003), flags: PICKUP, spawn: .Some(.Laun) }, // Misc27
+    KindInfo { number: .Some(2004), flags: PICKUP, spawn: .Some(.Plas) }, // Misc28
+    KindInfo { number: .Some(2001), flags: PICKUP, spawn: .Some(.Shot) }, // Shotgun
+    KindInfo { number: .Some(2028), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Colu) }, // Misc29
+    KindInfo { number: .Some(31), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Shrtgrncol) }, // Misc30
+    KindInfo { number: .Some(33), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Shrtredcol) }, // Misc31
+    KindInfo { number: .Some(42), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Floatskull) }, // Misc32
+    KindInfo { number: .Some(43), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Torchtree) }, // Misc33
+    KindInfo { number: .Some(55), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Btorchshrt) }, // Misc34
+    KindInfo { number: .Some(56), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Gtorchshrt) }, // Misc35
+    KindInfo { number: .Some(57), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Rtorchshrt) }, // Misc36
+    KindInfo { number: .Some(47), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Stalagtite) }, // Misc37
+    KindInfo { number: .Some(48), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Techpillar) }, // Misc38
+    KindInfo { number: .Some(34), spawn: .Some(.Candlestik) }, // Misc39
+    KindInfo { number: .Some(35), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Candelabra) }, // Misc40
+    KindInfo { number: .Some(53), radius: 16 * UNIT, height: 52 * UNIT, flags: HANGING, spawn: .Some(.Meat5) }, // Misc41
+    KindInfo { number: .Some(62), height: 52 * UNIT, flags: HANGING_LOOSE, spawn: .Some(.Meat5) }, // Misc42
+    KindInfo { number: .Some(22), spawn: .Some(.HeadDie6) }, // Deadcacodemon
+    KindInfo { number: .Some(18), spawn: .Some(.PossDie5) }, // Misc44
+    KindInfo { number: .Some(21), spawn: .Some(.SargDie6) }, // Misc45
+    KindInfo { number: .Some(20), spawn: .Some(.TrooDie5) }, // Deadimp
+    KindInfo { number: .Some(19), spawn: .Some(.SposDie5) }, // Deadshotguy
+    KindInfo { number: .Some(10), spawn: .Some(.PlayXdie9) }, // Grossplayer1
+    KindInfo { number: .Some(12), spawn: .Some(.PlayXdie9) }, // Grossplayer2
+    KindInfo { number: .Some(28), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Headsonstick) }, // Fiveskulls
+    KindInfo { number: .Some(24), spawn: .Some(.Gibs) }, // Gibs
+    KindInfo { number: .Some(27), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Headonastick) }, // Skullonpole
+    KindInfo { number: .Some(25), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Deadstick) }, // Impaledhuman
+    KindInfo { number: .Some(70), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.Bbar1) }, // Burningbarrel
+    // Mastermind
+    KindInfo {
+        number: .Some(7), radius: 128 * UNIT, height: 100 * UNIT, health: 3000, flags: MONSTER
+        speed: 12, see_sound: .Some(.Spisit), idle_sound: .Some(.Dmact)
+        mass: 1000, pain_chance: 40, pain_sound: .Some(.Dmpain), death_sound: .Some(.Spidth)
+        spawn: .Some(.MastermindStnd1), see: .Some(.MastermindRun1)
+        pain: .Some(.MastermindPain1), missile: .Some(.MastermindAtk1)
+        death: .Some(.MastermindDie1)
+    },
+    KindInfo { number: .Some(15), spawn: .Some(.PlayDie7) }, // DeadPlayer
+    // Cyberdemon
+    KindInfo {
+        number: .Some(16), radius: 40 * UNIT, height: 110 * UNIT, health: 4000, flags: MONSTER
+        speed: 16, see_sound: .Some(.Cybsit), idle_sound: .Some(.Dmact)
+        mass: 1000, pain_chance: 20, pain_sound: .Some(.Dmpain), death_sound: .Some(.Cybdth)
+        spawn: .Some(.CyberdemonStnd1), see: .Some(.CyberdemonRun1)
+        pain: .Some(.CyberdemonPain), missile: .Some(.CyberdemonAtk1)
+        death: .Some(.CyberdemonDie1)
+    },
+    KindInfo { number: .Some(23), spawn: .Some(.SkullDie6) }, // DeadLostSoul
+    KindInfo { number: .Some(26), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.WrithingOnPole1) }, // WrithingOnPole
+    KindInfo { number: .Some(29), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.CandlesAndSkulls1) }, // CandlesAndSkulls
+    KindInfo { number: .Some(30), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.HighGreenPillar) }, // HighGreenPillar
+    KindInfo { number: .Some(32), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.HighRedPillar) }, // HighRedPillar
+    KindInfo { number: .Some(36), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.BeatingHeart1) }, // BeatingHeart
+    KindInfo { number: .Some(37), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.SkullPillar) }, // SkullPillar
+    KindInfo { number: .Some(41), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.WatchingEye1) }, // WatchingEye
+    KindInfo { number: .Some(44), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.HighBlueTorch1) }, // HighBlueTorch
+    KindInfo { number: .Some(45), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.HighGreenTorch1) }, // HighGreenTorch
+    KindInfo { number: .Some(46), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.HighRedTorch1) }, // HighRedTorch
+    // SwayingBody
+    KindInfo {
+        number: .Some(49), radius: 16 * UNIT, height: 68 * UNIT, flags: HANGING
+        spawn: .Some(.SwayingBody1)
+    },
+    // HangingArmsWide
+    KindInfo {
+        number: .Some(50), radius: 16 * UNIT, height: 84 * UNIT, flags: HANGING
+        spawn: .Some(.HangingArmsWide)
+    },
+    // HangingOnOneLeg
+    KindInfo {
+        number: .Some(51), radius: 16 * UNIT, height: 84 * UNIT, flags: HANGING
+        spawn: .Some(.HangingOnOneLeg)
+    },
+    // HangingLegs
+    KindInfo {
+        number: .Some(52), radius: 16 * UNIT, height: 68 * UNIT, flags: HANGING
+        spawn: .Some(.HangingLegs)
+    },
+    KindInfo { number: .Some(54), radius: 32 * UNIT, flags: SOLID, spawn: .Some(.BroadTree) }, // BroadTree
+    // PassableArmsWide
+    KindInfo {
+        number: .Some(59), height: 84 * UNIT, flags: HANGING_LOOSE
+        spawn: .Some(.HangingArmsWide)
+    },
+    KindInfo { number: .Some(60), height: 68 * UNIT, flags: HANGING_LOOSE, spawn: .Some(.HangingLegs) }, // PassableLegs
+    // PassableOnOneLeg
+    KindInfo {
+        number: .Some(61), height: 52 * UNIT, flags: HANGING_LOOSE
+        spawn: .Some(.HangingOnOneLeg)
+    },
+    // PassableSwayingBody
+    KindInfo {
+        number: .Some(63), height: 68 * UNIT, flags: HANGING_LOOSE
+        spawn: .Some(.SwayingBody1)
+    },
+    // Archvile
+    KindInfo {
+        number: .Some(64), height: 56 * UNIT, health: 700, flags: MONSTER
+        speed: 15, see_sound: .Some(.Vilsit), idle_sound: .Some(.Vilact)
+        mass: 500, pain_chance: 10, pain_sound: .Some(.Vipain), death_sound: .Some(.Vildth)
+        spawn: .Some(.ArchvileStnd1), see: .Some(.ArchvileRun1), pain: .Some(.ArchvilePain1)
+        missile: .Some(.ArchvileAtk1), death: .Some(.ArchvileDie1)
+    },
+    // Chaingunner
+    KindInfo {
+        number: .Some(65), height: 56 * UNIT, health: 70, flags: MONSTER
+        speed: 8, see_sound: .Some(.Posit2), idle_sound: .Some(.Posact)
+        pain_chance: 170, pain_sound: .Some(.Popain), death_sound: .Some(.Podth2)
+        spawn: .Some(.ChaingunnerStnd1), see: .Some(.ChaingunnerRun1)
+        pain: .Some(.ChaingunnerPain1), missile: .Some(.ChaingunnerAtk1)
+        death: .Some(.ChaingunnerDie1), xdeath: .Some(.ChaingunnerXdie1)
+        raise: .Some(.ChaingunnerRaise1)
+    },
+    // Revenant
+    KindInfo {
+        number: .Some(66), height: 56 * UNIT, health: 300, flags: MONSTER
+        speed: 10, see_sound: .Some(.Skesit), idle_sound: .Some(.Skeact)
+        mass: 500, pain_chance: 100, pain_sound: .Some(.Popain), death_sound: .Some(.Skedth)
+        spawn: .Some(.RevenantStnd1), see: .Some(.RevenantRun1), pain: .Some(.RevenantPain1)
+        melee: .Some(.RevenantHit1), missile: .Some(.RevenantAtk1)
+        death: .Some(.RevenantDie1), raise: .Some(.RevenantRaise1)
+    },
+    // Mancubus
+    KindInfo {
+        number: .Some(67), radius: 48 * UNIT, height: 64 * UNIT, health: 600, flags: MONSTER
+        speed: 8, see_sound: .Some(.Mansit), idle_sound: .Some(.Posact)
+        mass: 1000, pain_chance: 80, pain_sound: .Some(.Mnpain), death_sound: .Some(.Mandth)
+        spawn: .Some(.MancubusStnd1), see: .Some(.MancubusRun1), pain: .Some(.MancubusPain1)
+        missile: .Some(.MancubusAtk1), death: .Some(.MancubusDie1)
+        raise: .Some(.MancubusRaise1)
+    },
+    // Arachnotron
+    KindInfo {
+        number: .Some(68), radius: 64 * UNIT, height: 64 * UNIT, health: 500, flags: MONSTER
+        speed: 12, see_sound: .Some(.Bspsit), idle_sound: .Some(.Bspact)
+        mass: 600, pain_chance: 128, pain_sound: .Some(.Dmpain), death_sound: .Some(.Bspdth)
+        spawn: .Some(.ArachnotronStnd1), see: .Some(.ArachnotronRun1)
+        pain: .Some(.ArachnotronPain1), missile: .Some(.ArachnotronAtk1)
+        death: .Some(.ArachnotronDie1), raise: .Some(.ArachnotronRaise1)
+    },
+    // HellKnight
+    KindInfo {
+        number: .Some(69), radius: 24 * UNIT, height: 64 * UNIT, health: 500, flags: MONSTER
+        speed: 8, see_sound: .Some(.Kntsit), idle_sound: .Some(.Dmact)
+        mass: 1000, pain_chance: 50, pain_sound: .Some(.Dmpain), death_sound: .Some(.Kntdth)
+        spawn: .Some(.HellKnightStnd1), see: .Some(.HellKnightRun1)
+        pain: .Some(.HellKnightPain1), melee: .Some(.HellKnightHit1)
+        missile: .Some(.HellKnightHit1), death: .Some(.HellKnightDie1)
+        raise: .Some(.HellKnightRaise1)
+    },
+    // PainElemental
+    KindInfo {
+        number: .Some(71), radius: 31 * UNIT, height: 56 * UNIT, health: 400
+        speed: 8, see_sound: .Some(.Pesit), idle_sound: .Some(.Dmact)
+        mass: 400, pain_chance: 128, pain_sound: .Some(.Pepain), death_sound: .Some(.Pedth)
+        flags: Flags { no_gravity: true, float: true, ..MONSTER }
+        spawn: .Some(.PainElementalStnd), see: .Some(.PainElementalRun1)
+        pain: .Some(.PainElementalPain1), missile: .Some(.PainElementalAtk1)
+        death: .Some(.PainElementalDie1), raise: .Some(.PainElementalRaise1)
+    },
+    // CommanderKeen
+    KindInfo {
+        number: .Some(72), radius: 16 * UNIT, height: 72 * UNIT, health: 100
+        flags: Flags { shootable: true, count_kill: true, ..HANGING }
+        mass: 10000000, pain_chance: 256, pain_sound: .Some(.Keenpn), death_sound: .Some(.Keendt)
+        spawn: .Some(.CommanderKeenStnd), pain: .Some(.CommanderKeenPain1)
+        death: .Some(.CommanderKeenDie1)
+    },
+    // HangingOpenBelly
+    KindInfo {
+        number: .Some(73), radius: 16 * UNIT, height: 88 * UNIT, flags: HANGING
+        spawn: .Some(.HangingOpenBelly)
+    },
+    // HangingEmptyHead
+    KindInfo {
+        number: .Some(74), radius: 16 * UNIT, height: 88 * UNIT, flags: HANGING
+        spawn: .Some(.HangingEmptyHead)
+    },
+    // HangingTorsoFaceDown
+    KindInfo {
+        number: .Some(75), radius: 16 * UNIT, height: 64 * UNIT, flags: HANGING
+        spawn: .Some(.HangingTorsoFaceDown)
+    },
+    // HangingTorsoSplitHead
+    KindInfo {
+        number: .Some(76), radius: 16 * UNIT, height: 64 * UNIT, flags: HANGING
+        spawn: .Some(.HangingTorsoSplitHead)
+    },
+    // HangingTorsoFaceUp
+    KindInfo {
+        number: .Some(77), radius: 16 * UNIT, height: 64 * UNIT, flags: HANGING
+        spawn: .Some(.HangingTorsoFaceUp)
+    },
+    // HangingTorsoEmptyHead
+    KindInfo {
+        number: .Some(78), radius: 16 * UNIT, height: 64 * UNIT, flags: HANGING
+        spawn: .Some(.HangingTorsoEmptyHead)
+    },
+    KindInfo { number: .Some(79), flags: Flags { no_blockmap: true }, spawn: .Some(.BloodPuddle) }, // BloodPuddle
+    // BloodPuddleSmall
+    KindInfo {
+        number: .Some(80), flags: Flags { no_blockmap: true }
+        spawn: .Some(.BloodPuddleSmall)
+    },
+    KindInfo { number: .Some(81), flags: Flags { no_blockmap: true }, spawn: .Some(.SpilledBrain) }, // SpilledBrain
+    KindInfo { number: .Some(82), flags: PICKUP, spawn: .Some(.Supershotgun) }, // Supershotgun
+    KindInfo { number: .Some(83), flags: COUNTED_PICKUP, spawn: .Some(.Megasphere1) }, // Megasphere
+    // SsGuard
+    KindInfo {
+        number: .Some(84), height: 56 * UNIT, health: 50, flags: MONSTER
+        speed: 8, see_sound: .Some(.Sssit), idle_sound: .Some(.Posact)
+        pain_chance: 170, pain_sound: .Some(.Popain), death_sound: .Some(.Ssdth)
+        spawn: .Some(.SsGuardStnd1), see: .Some(.SsGuardRun1), pain: .Some(.SsGuardPain1)
+        missile: .Some(.SsGuardAtk1), death: .Some(.SsGuardDie1), xdeath: .Some(.SsGuardXdie1)
+        raise: .Some(.SsGuardRaise1)
+    },
+    KindInfo { number: .Some(85), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.HighLamp1) }, // HighLamp
+    KindInfo { number: .Some(86), radius: 16 * UNIT, flags: SOLID, spawn: .Some(.LowLamp1) }, // LowLamp
+    KindInfo { number: .Some(87), height: 32 * UNIT, flags: Flags { no_sector: true, no_blockmap: true } }, // CubeTarget
+    // IconOfSin
+    KindInfo {
+        number: .Some(88), radius: 16 * UNIT, health: 250
+        mass: 10000000, pain_chance: 255
+        flags: Flags { solid: true, shootable: true }
+        spawn: .Some(.IconOfSinStnd), pain: .Some(.IconOfSinPain)
+        death: .Some(.IconOfSinDie1)
+    },
+    // CubeThrower
+    KindInfo {
+        number: .Some(89), height: 32 * UNIT
+        flags: Flags { no_sector: true, no_blockmap: true }
+        spawn: .Some(.CubeThrowerStnd), see: .Some(.CubeThrowerRun1)
+    },
+    // ArachnotronPlasma
+    KindInfo {
+        radius: 13 * UNIT, height: 8 * UNIT, flags: MISSILE
+        speed: 25 * UNIT, damage: 5, see_sound: .Some(.Plasma), death_sound: .Some(.Firxpl)
+        spawn: .Some(.ArachnotronPlasma1), death: .Some(.ArachnotronPlasmaDie1)
+    },
+    // FlyingCube
+    KindInfo {
+        radius: 6 * UNIT, height: 32 * UNIT, flags: Flags { no_clip: true, ..MISSILE }
+        speed: 10 * UNIT, see_sound: .Some(.Bospit)
+        spawn: .Some(.FlyingCube1)
+    },
+    // HomingMissile
+    KindInfo {
+        radius: 11 * UNIT, height: 8 * UNIT, flags: MISSILE
+        speed: 10 * UNIT, damage: 10, see_sound: .Some(.Skeatk), death_sound: .Some(.Barexp)
+        spawn: .Some(.HomingMissile1), death: .Some(.HomingMissileDie1)
+    },
+    KindInfo { flags: EFFECT, spawn: .Some(.ArchvileFlame1) }, // ArchvileFlame
+    KindInfo { flags: EFFECT, spawn: .Some(.CubeFlame1) }, // CubeFlame
+    // MancubusFireball
+    KindInfo {
+        radius: 6 * UNIT, height: 8 * UNIT, flags: MISSILE
+        speed: 20 * UNIT, damage: 8, see_sound: .Some(.Firsht), death_sound: .Some(.Firxpl)
+        spawn: .Some(.MancubusFireball1), death: .Some(.MancubusFireballDie1)
+    },
+    KindInfo { flags: EFFECT, spawn: .Some(.HomingSmoke1) }, // HomingSmoke
+]

@@ -1,0 +1,159 @@
+namespace requests
+
+pub const HELP: str = """
+Prints the function probes that Boom and the reference must answer alike. docs/trace.md and
+docs/behaviour/drawing-probes.md describe them.
+
+    build/tools requests
+"""
+
+priv const MIN: i64 = -(1 << 31)
+priv const MAX: i64 = (1 << 31) - 1
+priv const LIMITS: [i64; 26] = [
+    MIN, MIN + 1, -(1 << 30), -65537, -65536, -65535, -16384, -512, -2, -1,
+    0, 1, 2, 255, 256, 511, 512, 16383, 16384, 65535, 65536, 65537, 1 << 29, 1 << 30, MAX - 1, MAX,
+]
+priv const ANGLES: [i64; 11] = [
+    0, 1, (1 << 19) - 1, 1 << 19, (1 << 30) - 1, 1 << 30, (1 << 31) - 1, 1 << 31, 3 * (1 << 30) - 1, 3 * (1 << 30), (1 << 32) - 1,
+]
+priv const DISTANCES: [i64; 9] = [MIN, -1, 0, 1, 255, 65536, 1 << 22, 1 << 30, MAX]
+priv const POINTS: [i64; 8] = [-(1 << 30), -65536, -1, 0, 1, 511, 512, (1 << 30) - 1]
+/// How many kinds of light the probes ask for, from -16 in steps of 16.
+priv const LIGHTS: i64 = 18
+
+priv struct Probes {
+    priv rng: random.Random
+    priv out: std.bytes.Bytes
+}
+
+priv fn Probes.ask(mut p: Probes, request: str) {
+    p.out.push_str(request)
+    p.out.push_byte('\n')
+}
+
+priv fn Probes.bits(mut p: Probes, count: u64) -> i64 { p.rng.bits(count).to_i64() }
+
+/// Any number of bits is equally likely, so that small and large values meet.
+priv fn Probes.number(mut p: Probes) -> i64 {
+    let value = p.bits(32) - (1 << 31)
+    value >> p.bits(5)
+}
+
+/// An angle less than 90 degrees to either side.
+priv fn Probes.in_front(mut p: Probes) -> i64 { p.bits(31) - (1 << 30) & (1 << 32) - 1 }
+
+/// A probe that takes a place in a table, for each place.
+priv fn Probes.each(mut p: Probes, name: str, count: i64) {
+    for index in 0i64..count { p.ask("$name $index") }
+}
+
+priv fn Probes.arithmetic(mut p: Probes) {
+    let pairs: Vec<(i64, i64)> = []
+    for a in LIMITS { for b in LIMITS { pairs.push((a, b)) } }
+    for _ in 0..25000 {
+        let a = p.number()
+        pairs.push((a, p.number()))
+    }
+    for (a, b) in pairs {
+        p.ask("multiply $a $b")
+        // Depends on the processor in the reference, which divides by 0 here.
+        if a != MIN || b != 0 { p.ask("divide $a $b") }
+        p.ask("distance $a $b")
+        p.ask("slope ${a & MAX} ${b & MAX}")
+        p.ask("angle 0 0 $a $b")
+        let c = p.number()
+        p.ask("angle $a $b $c ${p.number()}")
+    }
+}
+
+/// The view: every entry of every table, at every size and detail. Requests for one view stay
+/// together, because the reference works its tables out again whenever the view changes.
+priv fn Probes.view(mut p: Probes, size: i64, detail: i64) {
+    let view = "$size $detail"
+    let columns = std.num.min(size * 32, 320) >> detail
+    let height = if size == 10 { 168 } else if size == 11 { 200 } else { size * 16 }
+    for name in [
+        "windowleft", "windowtop", "windowwidth", "windowheight", "columns", "middlecolumn",
+        "middlerow", "projection", "weaponscale", "weaponstep",
+    ] { p.ask("$name $view") }
+    p.each("columnangle $view", columns + 1)
+    p.each("anglecolumn $view", 4096)
+    p.each("rowdistance $view", height)
+    p.each("columnstretch $view", columns)
+    // Both ends of every step.
+    for i in 0i64..LIGHTS {
+        for step in 0i64..49 {
+            p.ask("walllight $view ${16 * i - 16} ${step * 4096}")
+            p.ask("walllight $view ${16 * i - 16} ${step * 4096 + 4095}")
+        }
+    }
+    for a in ANGLES { for b in ANGLES { for distance in DISTANCES { p.ask("wallscale $view $a $b $distance") } } }
+    let angles = ANGLES.to_vec()
+    for _ in 0..500 { angles.push(p.bits(32)) }
+    for angle in angles {
+        p.ask("floorstepx $view $angle")
+        p.ask("floorstepy $view $angle")
+    }
+    for _ in 0..1000 {
+        let a = p.bits(32)
+        let b = p.bits(32)
+        p.ask("wallscale $view $a $b ${p.number()}")
+        // Walls as a level has them, which are rarely at a limit.
+        let c = p.in_front()
+        let d = p.in_front()
+        let distance = p.bits(31)
+        p.ask("wallscale $view $c $d ${distance >> p.bits(3)}")
+        let light = p.bits(8)
+        p.ask("walllight $view $light ${p.bits(18)}")
+    }
+}
+
+priv fn Probes.defaults(mut p: Probes) {
+    // Every entry of the sine table, at the default size.
+    for index in 0i64..8192 {
+        p.ask("floorstepx 9 0 ${index << 19}")
+        p.ask("floorstepy 9 0 ${index << 19}")
+    }
+    for light in LIMITS {
+        for value in LIMITS {
+            p.ask("walllight 9 0 $light $value")
+            p.ask("floorlight $light $value")
+        }
+    }
+    p.ask("walllight 9 0 160 -1")
+    for i in 0i64..LIGHTS {
+        for step in 0i64..129 {
+            p.ask("floorlight ${16 * i - 16} ${step << 20}")
+            p.ask("floorlight ${16 * i - 16} ${(step + 1 << 20) - 1}")
+        }
+    }
+    for a in POINTS { for b in POINTS { for c in POINTS { for d in POINTS { p.ask("walldistance $a $b $c $d") } } } }
+    for _ in 0..18000 {
+        let light = p.bits(8)
+        p.ask("floorlight $light ${p.bits(27)}")
+        let request: str = "walldistance"
+        for _ in 0..4 {
+            let point = p.bits(31) - (1 << 30)
+            request.push(" ${point >> p.bits(4)}")
+        }
+        p.ask(request)
+    }
+}
+
+pub fn probes() -> std.bytes.Bytes {
+    let p = Probes { rng: random.Random.of_number(3), out: std.bytes.Bytes.new() }
+    // Two rounds of draws from the start of the sequence, each with the step from 255 to 0.
+    for draw in 1..513 { p.ask("random ${draw % 256}") }
+    p.each("sine", 10240)
+    p.each("cosine", 8192)
+    p.each("tangent", 4096)
+    p.each("arctangent", 2049)
+    p.arithmetic()
+    for size in 3i64..12 { for detail in 0i64..2 { p.view(size, detail) } }
+    p.defaults()
+    p.out
+}
+
+pub fn run(_args: [str]) needs { std.sys.Stdio } fails { tools.Error } {
+    files.print(probes())?
+}

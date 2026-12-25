@@ -1,0 +1,206 @@
+namespace sound
+
+/// Decides which sound plays on which channel, how loud and from where, by the rules of
+/// `docs/behaviour/sound.md`.
+pub struct Channels {
+    /// The volume setting, 0 to 15.
+    pub setting: i32 = 8
+    /// What happened, in order. The caller empties it.
+    pub changes: Vec<Change> = []
+    priv playing: Vec<Option<Playing>>
+    /// The volume setting of the music, 0 to 15.
+    pub track_setting: i32 = 8
+    /// The lump of the music.
+    priv track: Option<[u8; 8]> = .None
+    /// The music's own mark of a pause. It can outlast that of the game.
+    priv track_paused: bool = false
+}
+
+/// v1.9 calculates in 32 bits, and the settings can hold larger numbers than 15.
+priv fn Channels.full_volume(c: Channels) -> i32 { c.setting.wrapping_mul(8) }
+
+/// The settings say how many there are.
+pub fn Channels.new(count: u64) -> Channels { Channels { playing: Vec.filled(count, .None) } }
+
+@derive(Copy)
+priv struct Playing {
+    priv sound: play.Sound
+    priv source: play.SoundSource
+    priv volume: i32
+    priv separation: i32
+    /// The clock when the game asked for it.
+    priv since: u64
+    /// Samples per second, and how many there are.
+    priv rate: u64
+    priv length: u64
+}
+
+/// Volumes are 0 to 120. Separations are 33 to 224, where lower is left.
+@derive(Copy, Eq)
+pub enum Change {
+    Start { channel: u64, sound: play.Sound, source: play.SoundSource, volume: i32, separation: i32 }
+    Update { channel: u64, volume: i32, separation: i32 }
+    Stop { channel: u64 }
+    Track(TrackChange)
+}
+
+@derive(Eq, Show)
+pub enum LumpError {
+    MissingLump(play.Sound)
+    BadLump(play.Sound)
+    MissingTrack { name: str }
+    BadTrack { name: str }
+    /// The map or the number is not one that v1.9 has a track for.
+    NoTrack
+}
+
+priv const CENTRE: i32 = 128
+/// Up to here a sound has the full volume.
+priv const NEAR: i32 = 200 << 16
+/// From here on it is silent, or on some maps as loud as `DISTANT`.
+priv const FAR: i32 = 1200 << 16
+priv const DISTANT: i32 = 15
+
+/// Does what the game asked for since the last call. The clock counts the finished tics and the
+/// pictures of screen wipes. Each request that is heard moves the second random position on.
+pub fn Channels.follow(mut c: Channels, w: wad.Wad, g: play.Game, mut random: u8, clock: u64) fails { LumpError } {
+    for event in g.sounds {
+        match event {
+            .Start { sound, source, path } => {
+                let volume = c.full_volume()
+                let separation = CENTRE
+                if path is .Some(way) {
+                    let .Some(heard) = volume_of(way, volume, g.level.name) else { continue }
+                    volume = heard
+                    if way.x != way.listener_x || way.y != way.listener_y { separation = separation_of(way) }
+                }
+                // v1.9 draws a pitch, which nobody hears.
+                if sound != .Itemup && sound != .Tink { random = random.wrapping_add(1) }
+                let .Some(channel) = c.take(sound, source) else { continue }
+                // Only a sound that gets a channel needs its lump.
+                let .Some(index) = w.find(std.bytes.of_str(lump_name(sound))) else { fail .MissingLump(sound) }
+                let effect = effect(w, index) catch { _ => fail .BadLump(sound) }
+                c.playing[channel] = .Some(Playing {
+                    sound
+                    source
+                    volume
+                    separation
+                    since: clock
+                    rate: effect.rate
+                    length: effect.samples.len()
+                })
+                c.changes.push(.Start { channel, sound, source, volume, separation })
+            }
+            .Stop(id) => c.stop_source(.Mobj(id))
+            .Pause { on } => c.pause_track(on)
+            .StopAll => {
+                for channel in 0..c.playing.len() { c.stop(channel) }
+                c.play_level_track(w, g.level.name)?
+            }
+        }
+    }
+}
+
+/// Follows the sources that move and ends what is over, once after each tic.
+pub fn Channels.upkeep(mut c: Channels, g: play.Game, clock: u64) {
+    for channel in 0..c.playing.len() {
+        let .Some(p) = c.playing[channel] else { continue }
+        if (clock - p.since) * p.rate >= p.length * 35 {
+            c.stop(channel)
+            continue
+        }
+        let .Some(path) = play.sound_path(g, p.source) else { continue }
+        let .Some(volume) = volume_of(path, c.full_volume(), g.level.name) else {
+            c.stop(channel)
+            continue
+        }
+        let separation = separation_of(path)
+        if volume == p.volume && separation == p.separation { continue }
+        c.playing[channel] = .Some(Playing { volume, separation, ..p })
+        c.changes.push(.Update { channel, volume, separation })
+    }
+}
+
+priv fn Channels.stop(mut c: Channels, channel: u64) {
+    if c.playing[channel] is .None { return }
+    c.playing[channel] = .None
+    c.changes.push(.Stop { channel })
+}
+
+priv fn Channels.stop_source(mut c: Channels, source: play.SoundSource) {
+    for channel in 0..c.playing.len() {
+        if c.playing[channel] is .Some(p) && p.source == source { c.stop(channel) }
+    }
+}
+
+/// Makes room for a sound: the first free channel, or else the first with a sound that is not more
+/// important.
+priv fn Channels.take(mut c: Channels, sound: play.Sound, source: play.SoundSource) -> Option<u64> {
+    c.stop_source(source)
+    for channel in 0..c.playing.len() {
+        if c.playing[channel] is .None { return .Some(channel) }
+    }
+    for channel in 0..c.playing.len() {
+        if c.playing[channel] is .Some(p) && rank(p.sound) >= rank(sound) {
+            c.stop(channel)
+            return .Some(channel)
+        }
+    }
+    .None
+}
+
+/// None if the sound is too quiet to hear.
+@overflow(wrap)
+priv fn volume_of(path: play.SoundPath, full: i32, map: str) -> Option<i32> {
+    let distance = math.distance(path.x - path.listener_x, path.y - path.listener_y)
+    // On the eighth map of an episode, and on that of DOOM II, distant sounds stay audible.
+    let least = if map.ends_with("M8") || map == "MAP08" { DISTANT } else { 0 }
+    let volume = if distance < NEAR {
+        full
+    } else if distance > FAR {
+        least
+    } else {
+        least + (full - least) * ((FAR - distance) >> 16) / 1000
+    }
+    if volume > 0 { .Some(volume) } else { .None }
+}
+
+@overflow(wrap)
+priv fn separation_of(path: play.SoundPath) -> i32 {
+    let angle = math.angle(path.listener_x, path.listener_y, path.x, path.y)
+    let turn = angle - path.listener_angle
+    // As in v1.9, one less unless the source is at the larger angle.
+    if angle <= path.listener_angle { turn -= 1 }
+    CENTRE - (math.SINE[(turn >> 19).to_u64()] * 96 >> 16)
+}
+
+/// The name of a sound's lump.
+pub fn lump_name(sound: play.Sound) -> str {
+    let name = "$sound"
+    "DS${std.text.ascii_upper_str(name["Sound.".len()..].clone())}"
+}
+
+/// 1 is the most important.
+priv fn rank(sound: play.Sound) -> i32 {
+    match sound {
+        .Telept | .Pldeth | .Pdiehi | .Brsdth | .Cybdth | .Spidth | .Bspdth | .Vildth | .Kntdth | .Pedth
+            | .Skedth | .Flame | .Flamst => 1
+        .Barexp | .Tink | .Getpow | .Radio => 2
+        .Pistol | .Shotgn | .Sgcock | .Dshtgn | .Dbopn | .Dbcls | .Dbload | .Plasma | .Bfg | .Sawup
+            | .Sawful | .Sawhit | .Rlaunc | .Punch => 3
+        .Rxplod | .Firsht | .Firxpl | .Sklatk | .Sgtatk | .Skepch | .Vilatk | .Claw | .Skeswg | .Podth1
+            | .Podth2 | .Podth3 | .Bgdth1 | .Bgdth2 | .Sgtdth | .Cacdth | .Skldth | .Hoof | .Metal
+            | .Bospit | .Boscub | .Bossit | .Bospn | .Bosdth | .Manatk | .Mandth | .Sssit | .Ssdth
+            | .Keenpn | .Keendt | .Skeact | .Skesit | .Skeatk => 4
+        .Swtchn | .Swtchx | .Slop | .Itemup | .Wpnup | .Noway => 5
+        .Spisit | .Bspsit | .Kntsit | .Vilsit | .Mansit | .Pesit => 6
+        .Cybsit => 7
+        .Brssit => 8
+        .Plpain | .Dmpain | .Popain | .Vipain | .Mnpain | .Pepain | .Oof => 9
+        .Posit1 | .Posit2 | .Posit3 | .Bgsit1 | .Bgsit2 | .Sgtsit | .Cacsit => 10
+        .Pstart | .Pstop | .Doropn | .Dorcls | .Bspact | .Bspwlk | .Vilact | .Bdopn | .Bdcls | .Itmbk => 11
+        .Sawidl => 12
+        .Stnmov => 13
+        .Posact | .Bgact | .Dmact => 14
+    }
+}

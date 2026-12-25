@@ -1,0 +1,26 @@
+namespace edits
+
+/// A new thing for `edit-map`.
+@derive(Copy)
+pub struct Thing {
+    pub x: i64
+    pub y: i64
+    pub angle: i64
+    pub number: i64
+}
+
+pub fn thing(x: i64, y: i64, angle: i64, number: i64) -> Thing { Thing { x, y, angle, number } }
+
+/// These things in place of all others.
+pub fn put(things: [Thing]) -> Vec<str> {
+    let result: Vec<str> = ["thing all gone"]
+    for t in things { result.push("thing new x=${t.x} y=${t.y} angle=${t.angle} number=${t.number}") }
+    result
+}
+
+/// One list of all parts.
+pub fn flat<T>(move parts: Vec<Vec<T>>) -> Vec<T> {
+    let result: Vec<T> = []
+    for part in move parts { result.append_move(move part) }
+    result
+}

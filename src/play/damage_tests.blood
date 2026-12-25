@@ -1,0 +1,348 @@
+namespace play
+
+// What build/tools scenarios cannot show before something shoots and before monsters wake. The numbers are
+// those of docs/behaviour/damage.md and monsters.md, and of the reference's runs behind them.
+
+priv const BODY: MobjId = MobjId { index: 0 }
+
+/// A player in the room who takes damage from nobody.
+priv fn hurt(mut g: Game, points: i32) { damage_mobj(mut g, BODY, .None, .None, points) }
+
+test "armour takes a third or half, and the flash counts the rest" {
+    let g = new_game([thing(1)])?
+    g.players[0].armor = 100
+    g.players[0].armor_class = 1
+    hurt(mut g, 20)
+    assert g.players[0].health == 86 && g.mobjs[0].health == 86
+    assert g.players[0].armor == 94 && g.players[0].damage_count == 14
+    // The last points of armour go with its class, even if they are just enough.
+    g.players[0].armor = 10
+    g.players[0].armor_class = 2
+    hurt(mut g, 20)
+    assert g.players[0].health == 76 && g.players[0].armor == 0 && g.players[0].armor_class == 0
+    g.players[0].damage_count = 95
+    hurt(mut g, 9)
+    assert g.players[0].damage_count == 100
+}
+
+test "a protected player is only pushed, without a random draw" {
+    let g = new_game([thing(1), thing(2035)])?
+    g.players[0].invulnerable = 1
+    g.mobjs[0].x += 10 << 16
+    let random = g.random
+    damage_mobj(mut g, BODY, .Some(MobjId { index: 1 }), .None, 999)
+    assert g.random == random && g.players[0].health == 100 && g.players[0].damage_count == 0
+    assert g.mobjs[0].momx > 0
+    // 1000 points get through.
+    hurt(mut g, 1000)
+    assert g.players[0].state is .Dead && g.mobjs[0].health == -900 && g.players[0].health == 0
+}
+
+test "10000 points pull towards what hit" {
+    let g = new_game([thing(1), thing(2035)])?
+    g.mobjs[0].x += 10 << 16
+    damage_mobj(mut g, BODY, .Some(MobjId { index: 1 }), .None, 10000)
+    assert g.mobjs[0].momx == math.multiply(-3979345, math.cosine(0))
+}
+
+test "who is hit from far below can fall forwards" {
+    let g = new_game([thing(1), thing(2035)])?
+    g.mobjs[0].x += 10 << 16
+    g.mobjs[0].z = (64 << 16) + 1
+    g.mobjs[0].health = 5
+    // The next number is odd.
+    g.random = 0
+    while math.RANDOM[g.random.to_u64() + 1] % 2 == 0 { g.random += 1 }
+    damage_mobj(mut g, BODY, .Some(MobjId { index: 1 }), .None, 10)
+    assert g.mobjs[0].momx < 0
+    assert math.magnitude(g.mobjs[0].momx + 4 * 10 * 8192) < 8
+}
+
+test "255 alone spares a player the pain, and the first source of a life is remembered" {
+    let g = new_game([thing(1), thing(2035), thing(2035)])?
+    g.random = 0
+    while math.RANDOM[g.random.to_u64() + 1] != 255 { g.random += 1 }
+    g.mobjs[0].reaction = 18
+    let first: Option<MobjId> = .Some(MobjId { index: 1 })
+    damage_mobj(mut g, BODY, .None, first, 1)
+    assert !g.mobjs[0].flags.just_hit && g.mobjs[0].reaction == 0
+    assert g.mobjs[0].state == .Some(.PlayRun1) && g.mobjs[0].target == first
+    damage_mobj(mut g, BODY, .None, .Some(MobjId { index: 2 }), 1)
+    assert g.mobjs[0].flags.just_hit && g.mobjs[0].state == .Some(.PlayPain)
+    assert g.mobjs[0].target == first && g.mobjs[0].threshold == 100
+    assert g.players[0].attacker == .Some(MobjId { index: 2 })
+    // A floor has nobody to turn to.
+    hurt(mut g, 1)
+    assert g.players[0].attacker is .None
+}
+
+test "a body falls apart below -100, and its cry depends on the game" {
+    for (points, state) in [(200i32, StateId.PlayDie1), (201, .PlayXdie1)] {
+        let g = new_game([thing(1)])?
+        hurt(mut g, points)
+        assert g.mobjs[0].state == .Some(state) && g.mobjs[0].height == 14 << 16
+        assert g.players[0].frags == [1, 0, 0, 0]
+    }
+    for (health, doom2, cry) in [(-50i32, true, Sound.Pldeth), (-51, true, .Pdiehi), (-51, false, .Pldeth)] {
+        let g = new_game([thing(1)])?
+        g.doom2 = doom2
+        g.mobjs[0].health = health
+        g.sounds.clear()
+        set_mobj_state(mut g, BODY, .Some(.PlayDie2))
+        assert g.sounds == [.Start { sound: cry, source: .Mobj(BODY), path: .None }]
+    }
+}
+
+test "two bodies share the player's health, but not their own" {
+    let g = new_game([thing(1), thing(1)])?
+    g.skill = 1
+    hurt(mut g, 41)
+    assert g.mobjs[0].health == 80 && g.mobjs[1].health == 100 && g.players[0].health == 80
+    // Without a player nothing is halved or scored, and the body blocks until it falls.
+    g.mobjs[0].player = .None
+    hurt(mut g, 80)
+    assert g.mobjs[0].health == 0 && g.mobjs[0].flags.solid && g.players[0].health == 80
+    assert g.players[0].state is .Alive && g.players[0].frags == [0, 0, 0, 0]
+}
+
+test "an old body that comes to rest ends the walk of the one under control" {
+    let g = new_game([thing(1), thing(1)])?
+    g.mobjs[0].flags.solid = false
+    g.mobjs[1].flags.solid = false
+    g.mobjs[0].momy = -10
+    g.mobjs[1].momx = 382990
+    g.mobjs[1].state = .Some(.PlayRun3)
+    g.mobjs[1].tics = 3
+    move_sideways(mut g, BODY)
+    assert g.mobjs[0].momy == 0 && g.mobjs[1].momx == 382990
+    assert g.mobjs[1].state == .Some(.Play)
+}
+
+test "the last floor takes the cheat and ends the level at 10 health in any tic" {
+    let g = new_game([thing(1)])?
+    g.level.sectors[0].special = LAST_FLOOR
+    g.players[0].god = true
+    g.players[0].health = 11
+    g.level.time = 1
+    hold(mut g, 0, 1)
+    assert !g.players[0].god && g.level.exit is .None
+    g.players[0].health = 10
+    hold(mut g, 0, 1)
+    assert g.level.exit == .Some(.Normal)
+}
+
+test "the view turns to the killer, and only then the red fades" {
+    let g = new_game([thing(1), thing(2035)])?
+    g.mobjs[0].angle = 0
+    g.mobjs[1].x = g.mobjs[0].x + (10 << 16)
+    g.mobjs[1].y = g.mobjs[0].y - (10 << 16)
+    damage_mobj(mut g, BODY, .None, .Some(MobjId { index: 1 }), 100)
+    g.players[0].damage_count = 11
+    // 45 degrees to the right are 9 turns.
+    for turn in 1u32..=9 {
+        hold(mut g, 0, 1)
+        assert g.mobjs[0].angle == 0u32.wrapping_sub(turn * 59652323) && g.players[0].damage_count == 11
+    }
+    hold(mut g, 0, 1)
+    assert g.mobjs[0].angle == math.angle(0, 0, 1, -1) && g.players[0].damage_count == 10
+}
+
+test "v1.9 knows no other special of a floor either" {
+    let g = new_game([thing(1)])?
+    g.level.sectors[0].special = 6
+    hold(mut g, 0, 1)
+    assert g.refused == "a player stands on the unknown sector special 6"
+}
+
+priv const TARGET: MobjId = MobjId { index: 1 }
+
+/// A player who hits a monster 200 units to the north, before the next random number that is `draw`.
+priv fn hit_monster(number: u16, state: StateId, points: i32, draw: i32) -> Game fails { Error } {
+    let g = new_game([thing(1), thing(number)])?
+    g.mobjs[1].y += 200 << 16
+    g.mobjs[1].state = .Some(state)
+    g.random = 0
+    while math.RANDOM[g.random.to_u64() + 1].to_i32() != draw { g.random += 1 }
+    damage_mobj(mut g, TARGET, .Some(BODY), .Some(BODY), points)
+    g
+}
+
+// 80 points of a shotgun on E1M1 left these two like this, but for the friction of the same tic.
+test "a hit pushes a monster by its mass and can hurt it" {
+    let g = hit_monster(3002, .SargStnd2, 80, 178)?
+    assert g.mobjs[1].health == 70 && g.mobjs[1].state == .Some(.SargPain) && g.mobjs[1].flags.just_hit
+    assert g.mobjs[1].target == .Some(BODY) && g.mobjs[1].threshold == 100 && g.mobjs[1].reaction == 0
+    assert math.magnitude(g.mobjs[1].momy - 163837) < 8
+    let calm = hit_monster(3003, .BossStnd2, 80, 50)?
+    assert calm.mobjs[1].health == 920 && !calm.mobjs[1].flags.just_hit
+    assert calm.mobjs[1].target == .Some(BODY) && math.magnitude(calm.mobjs[1].momy - 65533) < 8
+    // Only the first standing state wakes.
+    assert calm.mobjs[1].state == .Some(.BossStnd2)
+    let awake = hit_monster(3003, .BossStnd, 80, 50)?
+    assert awake.mobjs[1].state == .Some(.BossRun1) && awake.mobjs[1].threshold == 99
+}
+
+test "a dead monster counts, and leaves its weapon or ammunition at once" {
+    for (number, health, item, state, gibs) in [
+        (3004u16, 20i32, Option<Kind>.Some(.Clip), StateId.PossDie1, StateId.PossXdie1)
+        (9, 30, .Some(.Shotgun), .SposDie1, .SposXdie1)
+        (3001, 60, .None, .TrooDie1, .TrooXdie1)
+    ] {
+        let g = hit_monster(number, .TrooStnd2, 2 * health, 0)?
+        assert g.mobjs[1].state == .Some(state) && g.mobjs[1].height == 14 << 16
+        assert g.players[0].kills == 1 && g.mobjs[1].flags.solid && !g.mobjs[1].flags.shootable
+        if item is .Some(kind) {
+            assert g.mobjs.len() == 3 && g.mobjs[2].kind == kind && g.mobjs[2].flags.dropped
+        } else {
+            assert g.mobjs.len() == 2
+        }
+        assert hit_monster(number, .TrooStnd2, 2 * health + 1, 0)?.mobjs[1].state == .Some(gibs)
+    }
+}
+
+test "a kill without a player belongs to a single player, and to nobody among several" {
+    for (several, kills) in [(false, 1i32), (true, 0)] {
+        let g = new_game([thing(1), thing(3001)])?
+        g.multiplayer = several
+        damage_mobj(mut g, TARGET, .None, .None, 60)
+        assert g.players[0].kills == kills
+    }
+}
+
+test "a missile stops at the kind of its shooter without damage or a random draw" {
+    let g = new_game([thing(1), thing(3001), thing(3001), thing(3002)])?
+    let ball = spawn_mobj(mut g, 32 << 16, 32 << 16, .Troopshot)
+    g.mobjs[4].target = .Some(TARGET)
+    let random = g.random
+    assert !stops_missile(mut g, ball, TARGET) && stops_missile(mut g, ball, MobjId { index: 2 })
+    assert g.mobjs[2].health == 60 && g.random == random
+    // It passes above a head and under the feet, but not at the same height.
+    g.mobjs[3].z = g.mobjs[4].height + 1
+    assert !stops_missile(mut g, ball, MobjId { index: 3 })
+    g.mobjs[3].z = g.mobjs[4].height
+    assert stops_missile(mut g, ball, MobjId { index: 3 })
+    g.mobjs[3].z = 0
+    random = g.random
+    g.mobjs[4].z = g.mobjs[3].height + 1
+    assert !stops_missile(mut g, ball, MobjId { index: 3 })
+    g.mobjs[4].z = g.mobjs[3].height
+    assert stops_missile(mut g, ball, MobjId { index: 3 }) && g.random != random
+}
+
+/// The barrels of scenarios/damage-blast.script where they are in tic 65, on the block edges of E1M1.
+priv fn barrels() -> Game fails { Error } {
+    let g = new_game([thing(1)])?
+    let size = 32u64 * 32
+    g.level.blockmap = Blockmap {
+        x: -776 * UNIT, y: -4872 * UNIT, width: 32, height: 32
+        blocks: [[] for _ in 0..size], mobjs: [.None for _ in 0..size]
+    }
+    let places: [(i32, i32); 4] = [(120234698, -234880320), (114032640, -230686720), (121896960, -238551040), (117964800, -243859456)]
+    for (x, y) in places { spawn_mobj(mut g, x, y, .Barrel) }
+    g.mobjs[1].flags.shootable = false
+    g
+}
+
+// Tic 66. The barrel at 1860, -3640 is the first one, because its row lies further south.
+test "a blast goes from south to north and leaves out a barrel in the next block" {
+    let g = barrels()?
+    g.mobjs[1].x = 120267630
+    g.mobjs[1].y = -234880312
+    g.random = 38
+    blast(mut g, MobjId { index: 1 }, .None, 128)
+    assert g.mobjs[2].health == -23 && g.mobjs[3].health == -62 && g.mobjs[4].health == 20
+    assert g.mobjs[2].target is .None && g.random == 40
+    // The next number is 50, which takes 2 off the fuse of the one in the south. The one after it is 28.
+    assert g.mobjs[3].tics == 3 && g.mobjs[2].tics == 5
+}
+
+test "whoever first hurts a barrel without destroying it is to blame" {
+    let g = barrels()?
+    let first: Option<MobjId> = .Some(BODY)
+    let second: Option<MobjId> = .Some(MobjId { index: 1 })
+    damage_mobj(mut g, MobjId { index: 2 }, first, first, 15)
+    assert g.mobjs[2].target == first && g.mobjs[2].threshold == 100
+    damage_mobj(mut g, MobjId { index: 2 }, second, second, 10)
+    assert g.mobjs[2].target == first && g.mobjs[2].state == .Some(.Bexp) && g.mobjs[2].flags.solid
+    damage_mobj(mut g, MobjId { index: 3 }, second, second, 20)
+    assert g.mobjs[3].target is .None
+}
+
+test "a barrel goes off after its cry and disappears" {
+    let g = barrels()?
+    hurt(mut g, 1)
+    g.sounds.clear()
+    damage_mobj(mut g, MobjId { index: 2 }, .None, .None, 20)
+    g.mobjs[2].tics = 5
+    for _ in 0..15 { mobj_turn(mut g, MobjId { index: 2 }) }
+    assert g.mobjs[2].state == .Some(.Bexp4) && g.mobjs[3].health < 20
+    for _ in 0..20 { mobj_turn(mut g, MobjId { index: 2 }) }
+    assert g.mobjs[2].removed
+}
+
+/// Opens the wall in the north of the room, whose heights are 0 and 128, to a sector behind it.
+priv fn open_north(mut g: Game, floor: i32, ceiling: i32) {
+    let flat = g.level.sectors[0].floor_flat
+    g.level.sectors.push(Sector {
+        floor: floor * UNIT, ceiling: ceiling * UNIT, floor_flat: flat, ceiling_flat: flat
+        light: 0, special: 0, tag: 0
+    })
+    g.level.lines[1].back_sector = .Some(SectorId { index: 1 })
+    g.level.lines[1].flags = TWO_SIDED
+}
+
+/// Whether a player, whose eyes are 42 units high, sees a barrel of the same height behind the wall in the
+/// north, which is halfway between them.
+priv fn sees_north(floor: i32, ceiling: i32, x: i32, barrel_z: i32, flags: i32) -> bool fails { Error } {
+    let g = new_game([thing(1), thing(2035)])?
+    open_north(mut g, floor, ceiling)
+    g.level.lines[1].flags = flags
+    g.mobjs[0].x = x * UNIT
+    g.mobjs[1].x = x * UNIT
+    g.mobjs[1].y = 96 * UNIT
+    g.mobjs[1].z = barrel_z * UNIT
+    sees(g.level, g.mobjs[0], g.mobjs[1])
+}
+
+test "sight goes through the opening of a line between two sectors" {
+    assert sees_north(0, 128, 32, 0, TWO_SIDED)?
+    assert !sees_north(0, 128, 32, 0, 0)?
+    // A step halfway hides a barrel that stands 10 units higher from 47 units on, and a low ceiling hides one
+    // on the floor from 21 units down.
+    assert sees_north(46, 128, 32, 10, TWO_SIDED)? && !sees_north(47, 128, 32, 10, TWO_SIDED)?
+    assert sees_north(0, 22, 32, 0, TWO_SIDED)? && !sees_north(0, 21, 32, 0, TWO_SIDED)?
+    // Under this ceiling the barrel would be low enough, but nothing is open.
+    assert !sees_north(0, 0, 32, -100, TWO_SIDED)?
+    // As in v1.9, points whose x is the y of a flat line are on that line, which then hides nothing.
+    assert sees_north(0, 128, 64, 0, 0)?
+}
+
+test "only the dead and players hang over a drop of more than 24 units" {
+    let g = new_game([thing(1), thing(2035)])?
+    g.mobjs[0].flags.solid = false
+    g.mobjs[1].flags.solid = false
+    open_north(mut g, -24, 128)
+    let barrel = MobjId { index: 1 }
+    assert try_move(mut g, barrel, 32 * UNIT, 58 * UNIT).free
+    g.level.sectors[1].floor = -25 * UNIT
+    assert !try_move(mut g, barrel, 32 * UNIT, 59 * UNIT).free
+    assert try_move(mut g, BODY, 32 * UNIT, 59 * UNIT).free
+    damage_mobj(mut g, barrel, .None, .None, 20)
+    assert try_move(mut g, barrel, 32 * UNIT, 59 * UNIT).free
+}
+
+test "a wall and the reject table hide an object from a blast" {
+    let g = new_game([thing(1), thing(2035)])?
+    g.level.reject = [1]
+    blast(mut g, BODY, .None, 128)
+    assert g.players[0].health == 100 && g.mobjs[1].health == 20
+    g.level.reject = [0]
+    g.mobjs[1].x += 100 << 16
+    // Nothing closes the room in the east. In the west there is a wall.
+    assert sees(g.level, g.mobjs[0], g.mobjs[1])
+    g.mobjs[1].x = -100 << 16
+    assert !sees(g.level, g.mobjs[0], g.mobjs[1])
+    g.mobjs[1].x = 40 << 16
+    g.level.reject = [1]
+    assert !sees(g.level, g.mobjs[0], g.mobjs[1])
+}

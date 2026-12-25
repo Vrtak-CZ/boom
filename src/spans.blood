@@ -1,0 +1,64 @@
+namespace trace
+
+/// The walls that `r` has just drawn, seen from `eye`, see `docs/behaviour/drawing-probes.md`.
+pub fn push_spans(mut out: std.bytes.Bytes, art: draw.Art, l: play.Level, r: draw.Renderer) {
+    for i in 0..r.pieces.len() {
+        let p: view draw.Piece = r.pieces[i]
+        push_piece(mut out, art, l, p)
+        let next = if i + 1 < r.pieces.len() { r.pieces[i + 1].first_span } else { r.spans.len() }
+        let at = p.first_span
+        for x in p.first..=p.last {
+            while at < next && r.spans[at].x == x {
+                let s: view draw.Span = r.spans[at]
+                let tier = match s.tier {
+                    .Upper => "upper"
+                    .Middle => "middle"
+                    .Lower => "lower"
+                }
+                out.push_str("$tier $x ${s.top} ${s.bottom} ${s.column} ${s.table} ${s.step}\n")
+                at += 1
+            }
+            if p.through is .Some(through) {
+                let column = r.through_columns[p.first_through + x - p.first]
+                out.push_str("through $x ${art.textures[through.texture.index.to_u64()].wrap(column.to_i32())}\n")
+            }
+        }
+    }
+    push_hash(mut out, "walls", r.window())
+}
+
+priv fn push_piece(mut out: std.bytes.Bytes, art: draw.Art, l: play.Level, p: draw.Piece) {
+    let seg: view play.Seg = l.segs[p.seg.to_u64()]
+    let line: view play.Line = l.lines[seg.line.index.to_u64()]
+    let side = if seg.side == line.front { "front" } else { "back" }
+    let textured = p.upper.is_some() || p.middle.is_some() || p.lower.is_some() || p.through.is_some()
+    let changes = p.last > p.first
+    out.push_str("wall ${p.seg} line=${seg.line.index} side=$side first=${p.first} last=${p.last}")
+    out.push_str(" distance=${p.distance} scale=${p.scale},${or_none(changes, p.step)}")
+    out.push_str(" offset=${or_none(textured, p.offset)} light=${or_none(textured, p.light)}")
+    out.push_str(" ceiling=${digit(p.ceiling)} floor=${digit(p.floor)}")
+    out.push_str(" top=${edge(p.top, changes)} bottom=${edge(p.bottom, changes)} upper=")
+    push_part(mut out, art, p.upper)
+    if p.upper.is_some() { out.push_str(",${edge(p.high, changes)}") }
+    out.push_str(" middle=")
+    push_part(mut out, art, p.middle)
+    out.push_str(" lower=")
+    push_part(mut out, art, p.lower)
+    if p.lower.is_some() { out.push_str(",${edge(p.low, changes)}") }
+    out.push_str(" through=")
+    if p.through is .Some(through) { push_name(mut out, art.names[through.texture.index.to_u64()]) } else { out.push_byte('-') }
+    out.push_byte('\n')
+}
+
+priv fn edge(e: draw.Edge, changes: bool) -> str { "${e.at},${or_none(changes, e.step)}" }
+
+priv fn or_none(exists: bool, number: i32) -> str { if exists { "$number" } else { "-" } }
+
+priv fn push_part(mut out: std.bytes.Bytes, art: draw.Art, part: Option<draw.Part>) {
+    if part is .Some(p) {
+        push_name(mut out, art.names[p.texture.index.to_u64()])
+        out.push_str(",${p.place}")
+    } else {
+        out.push_byte('-')
+    }
+}

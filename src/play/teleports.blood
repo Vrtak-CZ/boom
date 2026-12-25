@@ -1,0 +1,95 @@
+namespace play
+
+// The rules are those of "Teleports" in docs/behaviour/triggers.md.
+
+/// Tics in which a player cannot move after a teleport.
+priv const TELEPORT_TICS: i32 = 18
+/// What a player who arrives does to everything in the way.
+priv const TELEPORT_DAMAGE: i32 = 10000
+
+/// Takes an object to the first destination in the sectors with a tag, unless something blocks it there.
+/// Returns whether there is a destination.
+@overflow(wrap)
+priv fn teleport(mut g: Game, id: MobjId, tag: i32) -> bool {
+    let at = id.index.to_u64()
+    if g.mobjs[at].flags.missile { return false }
+    let .Some(goal) = destination(g, tag) else { return false }
+    let x = g.mobjs[goal.index.to_u64()].x
+    let y = g.mobjs[goal.index.to_u64()].y
+    let angle = g.mobjs[goal.index.to_u64()].angle
+    if !clear_destination(mut g, id, x, y) { return true }
+
+    let old_x = g.mobjs[at].x
+    let old_y = g.mobjs[at].y
+    let old_z = g.mobjs[at].z
+    let sector = g.mobjs[goal.index.to_u64()].sector
+    let floor = g.level.sectors[sector.index.to_u64()].floor
+    unlink(mut g, id)
+    g.mobjs[at].x = x
+    g.mobjs[at].y = y
+    g.mobjs[at].z = floor
+    g.mobjs[at].floor = floor
+    g.mobjs[at].ceiling = g.level.sectors[sector.index.to_u64()].ceiling
+    g.mobjs[at].sector = sector
+    link(mut g, id)
+    if g.mobjs[at].player is .Some(player) {
+        g.players[player.to_u64()].view_z = floor + g.players[player.to_u64()].view_height
+        g.mobjs[at].reaction = TELEPORT_TICS
+    }
+
+    teleport_fog(mut g, old_x, old_y, old_z)
+    let ahead = table_index(angle)
+    teleport_fog(mut g, x + 20 * math.cosine(ahead), y + 20 * math.SINE[ahead], floor)
+    g.mobjs[at].angle = angle
+    g.mobjs[at].momx = 0
+    g.mobjs[at].momy = 0
+    g.mobjs[at].momz = 0
+    true
+}
+
+/// The first destination in the first sector with a tag that has one.
+priv fn destination(g: Game, tag: i32) -> Option<MobjId> {
+    for sector in tagged_sectors(g.level, tag) {
+        for thinker in g.order {
+            let .Mobj(id) = thinker else { continue }
+            let m: view Mobj = g.mobjs[id.index.to_u64()]
+            if m.kind == .Teleportman && !m.removed && m.sector == sector { return .Some(id) }
+        }
+    }
+    .None
+}
+
+/// Kills what is in the way of a player, at any height. Anything else is stopped by the first thing there,
+/// except on the last map of DOOM II. Returns whether the way is free.
+@overflow(wrap)
+priv fn clear_destination(mut g: Game, id: MobjId, x: i32, y: i32) -> bool {
+    let kills = g.mobjs[id.index.to_u64()].player is .Some(_) || g.level.name == "MAP30"
+    let sector = sector_at(g.level, x, y).index.to_u64()
+    // It counts as a test of the place, see `Game.last_tested`.
+    g.last_tested = id
+    g.last_floor = g.level.sectors[sector].floor
+    g.last_ceiling = g.level.sectors[sector].ceiling
+    g.last_specials.clear()
+    g.last_specials_spent = false
+    g.lowest_ceiling = .None
+    let near = blocks_around(box_around(g.mobjs[id.index.to_u64()], x, y), g.level.blockmap, REACH)
+    for column in near.left..=near.right {
+        for row in near.bottom..=near.top {
+            let objects = search_block(mut g, column, row)
+            while next_object(mut g, mut objects) is .Some(other) {
+                let at = other.index.to_u64()
+                if other != id && g.mobjs[at].flags.shootable && overlaps(g, id, other, x, y) {
+                    if !kills { return false }
+                    damage_mobj(mut g, other, .Some(id), .Some(id), TELEPORT_DAMAGE)
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn teleport_fog(mut g: Game, x: i32, y: i32, z: i32) {
+    let fog = spawn_mobj(mut g, x, y, .Tfog)
+    g.mobjs[fog.index.to_u64()].z = z
+    start_sound(mut g, .Telept, .Mobj(fog))
+}

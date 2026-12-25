@@ -1,0 +1,37 @@
+namespace play
+
+// The rules are those of "Options" in docs/behaviour/level-start.md.
+
+/// What fast monsters change when a game starts. In v1.9 it outlives the game.
+@derive(Copy)
+pub struct Pace {
+    /// The lengths of the states in which `3002` and `58` walk or are hurt, and of those in which they attack.
+    pub walk: i32 = 2
+    pub attack: i32 = 8
+    /// Whether the missiles of monsters fly at 20 units.
+    pub missiles: bool = false
+    /// The skill of the last game that started.
+    pub skill: i32 = 0
+}
+
+/// Starts another game, `fast` with the option of that name. Lengths of 0 stay for good.
+pub fn Pace.start(mut p: Pace, skill: i32, fast: bool) {
+    if fast || skill == 5 && p.skill != 5 {
+        p.walk /= 2
+        p.attack /= 2
+        p.missiles = true
+    } else if skill != 5 && p.skill == 5 {
+        p.walk *= 2
+        p.attack *= 2
+        p.missiles = false
+    }
+    p.skill = skill
+}
+
+/// The length of a state.
+pub fn state_tics(g: Game, state: StateId) -> i32 {
+    let at = state.index()
+    if at >= StateId.SargAtk1.index() && at <= StateId.SargAtk3.index() { return g.pace.attack }
+    if at >= StateId.SargRun1.index() && at <= StateId.SargPain2.index() { return g.pace.walk }
+    STATES[at].tics
+}

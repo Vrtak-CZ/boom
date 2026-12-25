@@ -1,0 +1,113 @@
+namespace movers
+
+pub const HELP: str = """
+Writes the edits that make the maps of docs/behaviour/movers.md, "Scenarios", for `edit-map`.
+
+    build/tools movers DIR
+
+DIR gets one file for each map. The special of the line that somebody uses or crosses is
+still 0, but for the door of `opener`.
+"""
+
+// Sectors: the number, floor, ceiling, light, special and tag.
+// Things: the number, x, y, angle and options.
+
+// E1M5. Line 428 is the one that a player uses.
+priv const USE_SECTORS: [[i64; 6]; 11] = [
+    [19, -208, -80, 128, 0, 0]
+    [20, -208, -208, 255, 0, 1]
+    [33, -24, 104, 224, 0, 0]
+    [59, -16, 44, 200, 0, 1]
+    [60, -8, 128, 128, 0, 0]
+    [61, 16, 72, 192, 0, 0]
+    [99, 72, 200, 160, 9, 0]
+    [101, 96, 192, 80, 0, 1]
+    [113, -8, 64, 144, 0, 1]
+    [114, 16, 144, 96, 0, 0]
+    [117, -48, 88, 160, 0, 0]
+]
+priv const USE_THINGS: [[i64; 5]; 11] = [
+    [1, -1392, 776, 270, 7]
+    [2035, -388, 2392, 0, 7]
+    [3001, -348, 2392, 90, 15]
+    [2014, -368, 2408, 0, 7]
+    [14, 1728, 624, 90, 7]
+    [3004, 1696, 624, 0, 15]
+    [2035, -136, -296, 0, 7]
+    [48, -112, -296, 0, 7]
+    [5, -1392, 776, 0, 7]
+    [6, -1392, 776, 0, 7]
+    [13, -1392, 776, 0, 7]
+]
+// E1M3. Line 684 is the one that a player crosses.
+priv const CROSS_SECTORS: [[i64; 6]; 12] = [
+    [7, 72, 200, 96, 0, 0]
+    [22, 48, 120, 144, 0, 1]
+    [46, -32, 96, 255, 0, 0]
+    [47, -32, 96, 255, 0, 1]
+    [98, 64, 124, 200, 0, 1]
+    [99, 56, 184, 224, 0, 0]
+    [102, 72, 208, 128, 0, 0]
+    [103, 96, 152, 192, 0, 0]
+    [128, -32, 64, 80, 0, 1]
+    [129, -56, 72, 160, 9, 0]
+    [130, 8, 144, 224, 0, 0]
+    [135, 32, 88, 128, 0, 0]
+]
+priv const CROSS_THINGS: [[i64; 5]; 8] = [
+    [1, -1472, -640, 270, 7]
+    [2035, 116, -1376, 0, 7]
+    [3001, 156, -1376, 90, 15]
+    [2014, 136, -1360, 0, 7]
+    [14, -2824, -2352, 90, 7]
+    [3004, -2856, -2352, 0, 15]
+    [2035, -2088, -2616, 0, 7]
+    [48, -2064, -2616, 0, 7]
+]
+// E1M7. Line 807 is the one that monsters cross.
+priv const MONSTER_SECTORS: [[i64; 6]; 4] = [
+    [68, 48, 120, 128, 0, 1]
+    [96, -16, -16, 128, 0, 1]
+    [98, 56, 200, 192, 0, 0]
+    [111, 56, 184, 144, 0, 0]
+]
+priv const MONSTER_THINGS: [[i64; 5]; 4] = [
+    [1, 1824, -2170, 90, 7]
+    [3002, 1824, -2290, 0, 7]
+    [3001, 1827, -2335, 180, 7]
+    [14, -1248, -320, 90, 7]
+]
+// E1M3. Line 868 is a door that monsters open.
+priv const OPENER_THINGS: [[i64; 5]; 3] = [
+    [1, 580, -2688, 90, 7]
+    [3001, 430, -2688, 0, 7]
+    [3002, 388, -2688, 0, 7]
+]
+
+priv fn sectors(rows: [[i64; 6]]) -> Vec<str> {
+    ["sector ${s[0]} floor=${s[1]} ceiling=${s[2]} light=${s[3]} special=${s[4]} tag=${s[5]}" for s in rows]
+}
+
+priv fn things(rows: [[i64; 5]]) -> Vec<str> {
+    ["thing new number=${t[0]} x=${t[1]} y=${t[2]} angle=${t[3]} options=${t[4]}" for t in rows]
+}
+
+priv fn map(move sectors: Vec<str>, move things: Vec<str>, move lines: Vec<str>) -> Vec<str> {
+    let empty: Vec<str> = ["line all special=0 tag=0", "sector all special=0 tag=0", "thing all gone"]
+    edits.flat<str>([empty, sectors, things, lines])
+}
+
+pub fn maps() -> Vec<files.File> {
+    let out: Vec<files.File> = []
+    out.push(files.lines("use", map(sectors(USE_SECTORS), things(USE_THINGS), ["line 428 flags=4 tag=1", "side 517 uppertex=SW1BRCOM"])))
+    out.push(files.lines("cross", map(sectors(CROSS_SECTORS), things(CROSS_THINGS), ["line 684 flags=12 tag=1"])))
+    out.push(files.lines("monsters", map(sectors(MONSTER_SECTORS), things(MONSTER_THINGS), ["line 807 flags=28 tag=1"])))
+    let door: Vec<str> = ["sector 93 floor=368 ceiling=408 light=255"]
+    out.push(files.lines("opener", map(door, things(OPENER_THINGS), ["line 868 special=1 flags=4"])))
+    out
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs } fails { tools.Error } {
+    if args.len() == 0 { fail tools.usage(HELP) }
+    files.write_all(args[0], maps())?
+}

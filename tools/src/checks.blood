@@ -1,0 +1,445 @@
+namespace checks
+
+/// What all checks of a run share.
+pub struct Place {
+    pub dir: str
+    pub doom1: str
+    pub freedoom1: str
+    pub freedoom2: str
+    pub setting: compare.Setting
+}
+
+/// How a run of Boom ended.
+priv struct Ran {
+    priv status: u64
+    priv errors: str
+}
+
+/// Whether Boom has ended by itself with an error, and not because its time was over.
+priv fn Ran.refuses(r: Ran) -> bool { r.status != 0 && r.status != 124 }
+
+priv fn good(text: str) -> compare.Verdict { compare.Verdict { good: true, text: "ok   $text" } }
+
+priv fn bad(text: str) -> compare.Verdict { compare.Verdict { good: false, text: "FAIL $text" } }
+
+/// A check that has only one line to say.
+priv fn verdict(right: bool, name: str, ran: Ran) -> compare.Verdict {
+    if right { good(name) } else { bad("$name: status ${ran.status} ${ran.errors.trim()}") }
+}
+
+/// Runs Boom in a folder, or in this one if it is empty, for at most some seconds.
+priv fn boom(p: Place, folder: str, seconds: u64, args: Vec<str>) -> Ran needs { std.sys.Process } fails { tools.Error } {
+    let command = std.sys.command(p.setting.boom.clone())
+    command.args = args.clone()
+    command.cwd = folder.clone()
+    // Never on the screen of whoever runs this.
+    let all = p.setting.environment.clone()
+    all.push("HOME=${p.dir}")
+    all.push("SDL_VIDEODRIVER=dummy")
+    command.env = .Some(all)
+    ended(command, seconds)?
+}
+
+priv fn ended(command: std.sys.Command, seconds: u64) -> Ran needs { std.sys.Process } fails { tools.Error } {
+    let limited = command.clone()
+    limited.timeout_ns = seconds * 1_000_000_000
+    let output = std.sys.Process.run_status(limited) catch {
+        std.sys.IoError { kind, .. } if kind is .TimedOut => return Ran { status: 124, errors: "" }
+        e => fail files.failure(e)
+    }
+    Ran { status: compare.status_of(output.status), errors: output.stderr.clone() }
+}
+
+/// Without a display, where the window cannot open.
+priv fn boom_window(p: Place, folder: str, args: Vec<str>) -> Ran needs { std.sys.Process } fails { tools.Error } {
+    let command = std.sys.command(p.setting.boom.clone())
+    command.args = args.clone()
+    command.cwd = folder.clone()
+    let all: Vec<str> = []
+    for entry in p.setting.environment {
+        if !entry.starts_with("DISPLAY=") && !entry.starts_with("WAYLAND_DISPLAY=") { all.push(entry.clone()) }
+    }
+    tools.add(mut all, ["HOME=${p.dir}", "DISPLAY=", "SDL_VIDEODRIVER=x11"])
+    command.env = .Some(all)
+    ended(command, 10)?
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } fails { tools.Error } {
+    std.sys.Fs.exists(path) catch { e => fail files.failure(e) }
+}
+
+priv fn folder(path: str) needs { std.sys.Fs } fails { tools.Error } {
+    std.sys.Fs.make_dir_all(path) catch { e => fail files.failure(e) }
+}
+
+priv fn remove(path: str) needs { std.sys.Fs } fails { tools.Error } {
+    std.sys.Fs.remove_tree(path) catch { e => fail files.failure(e) }
+}
+
+/// The arguments from one on, as words of their own.
+priv fn rest(args: [str], first: u64) -> Vec<str> { args[std.num.min(first, args.len())..args.len()].to_vec() }
+
+/// Compares the hash of a file.
+priv fn hashed(name: str, path: str, wanted: str, ran: Ran) -> compare.Verdict needs { std.sys.Fs } fails { tools.Error } {
+    if ran.status != 0 { return verdict(false, name, ran) }
+    let hash = compare.digest(files.read(path)?)
+    if hash == wanted { good(name) } else { bad("$name: the hash is $hash") }
+}
+
+/// Runs the check that a line of the list names.
+pub fn run(p: Place, name: str, args: [str]) -> compare.Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    let d = p.dir.clone()
+    match name {
+        // The mixed sounds of a list: LIST SHA256 ARGS...
+        "mix" => {
+            let words = rest(args, 2)
+            tools.add(mut words, ["--mix", args[0].clone(), "--samples", "${args[0]}.samples"])
+            remove("${args[0]}.samples")?
+            let ran = boom(p, "", 50, words)?
+            hashed("mix ${files.split(args[0]).1}", "${args[0]}.samples", args[1], ran)?
+        }
+        // All that a run in a level plays: NAME SHA256 ARGS...
+        "played" => {
+            let words = rest(args, 2)
+            files.write("$d/${args[0]}.eight", "snd_channels 8\n")?
+            tools.add(mut words, [
+                "-config", "$d/${args[0]}.eight", "--trace", "$d/${args[0]}.played", "--samples", "$d/${args[0]}.pairs"
+            ])
+            remove("$d/${args[0]}.pairs")?
+            let ran = boom(p, "", 50, words)?
+            hashed("played ${args[0]}", "$d/${args[0]}.pairs", args[1], ran)?
+        }
+        // What becomes of a list of sound requests: LIST SHA256 ARGS...
+        "heard" => {
+            let command = std.sys.command(p.setting.boom.clone())
+            command.args = rest(args, 2)
+            tools.add(mut command.args, ["--sounds", "$d/heard/${args[0]}"])
+            command.stdout = .File { path: "$d/heard/${args[0]}.lines" }
+            hashed("heard ${args[0]}", "$d/heard/${args[0]}.lines", args[1], ended(command, 50)?)?
+        }
+        "below_the_view" => below_the_view(p)?
+        "short_colours" => short_colours(p)?
+        "too_many_stretches" => {
+            files.write("$d/pillars.settings", "screenblocks 11\n")?
+            let ran = boom(p, "", 50, tools.words("-iwad ${p.freedoom1} -file $d/walls.wad --poses $d/pillars.poses --spans $d/pillars -config $d/pillars.settings"))?
+            stops("33 stretches stop the program", "more than 32 separate stretches", ran)
+        }
+        "many_lifts" => {
+            let ran = boom(p, "", 50, tools.words("-iwad ${p.freedoom1} -file $d/small/stop-lift-31.wad -warp 1 1 -nowipe --script $d/small/stop-lift-31.script --dump 20"))?
+            stops("31 lifts stop the program", "tic 3: more than 30 lifts", ran)
+        }
+        // The reference stops in the first two as well: MAP SIZE ERROR
+        "no_picture" => {
+            files.write("$d/${args[2]}.settings", "screenblocks ${args[1]}\n")?
+            let words = tools.words("-iwad ${p.freedoom1} -file $d/walls.wad -warp 2 ${args[0]} -nowipe --records state,planes --script $d/idle1")
+            tools.add(mut words, ["-config", "$d/${args[2]}.settings", "--trace", "$d/${args[2]}"])
+            stops("${args[2]} stops the program", args[2], boom(p, "", 50, words)?)
+        }
+        "no_demo_map" => {
+            // The window has to give this error too: the first demo starts, but its map is missing.
+            let without = bench_scripts.renamed(files.read(p.doom1)?, std.bytes.of_str("E1M5\0"), std.bytes.of_str("X1M5\0"))
+            files.write("$d/no-map.wad", without)?
+            let ran = boom(p, "", 30, tools.words("-iwad $d/no-map.wad -config $d/no-map.settings"))?
+            let right = ran.status == 1 && ran.errors.contains("tic 172: E1M5: the game has no such map")
+            verdict(right && !exists("$d/no-map.settings")?, "a missing map ends the window", ran)
+        }
+        // A list of commands has no place for another level: IWAD CODE
+        "no_list" => {
+            files.write("$d/list-${args[1]}", bench.code(args[1], "3 end\n"))?
+            let ran = boom(p, "", 50, tools.words("-iwad ${args[0]} --script $d/list-${args[1]} --commands $d/list-${args[1]}.out"))?
+            stops("${args[1]} stops a list of commands", "tic 1: a menu has no place in a list", ran)
+        }
+        // The reference stops before the level starts, crashes, or goes on with other memory: NAME ERROR ARGS...
+        "refused" => {
+            let words = rest(args, 2)
+            tools.add(mut words, ["-nowipe", "--trace", "$d/limits/${args[0]}.trace"])
+            stops("${args[0]} stops the program", args[1], boom(p, "", 50, words)?)
+        }
+        "moved" => moved(p, args)?
+        "fight" => fight(p, args)?
+        "changed" => changed(p, args)?
+        "record_again" => record_again(p, args)?
+        "kept" => kept(p, args)?
+        "no_folder" => {
+            let ran = boom(p, "", 50, tools.words("-iwad ${p.doom1} -record $d/none/made --script $d/record_full --trace $d/none.trace"))?
+            let right = ran.refuses() && ran.errors.trim().ends_with("none/made.lmp: No such file or directory")
+            verdict(right && !exists("$d/none.trace")?, "a demo without a folder", ran)
+        }
+        "old_demo" => old_demo(p)?
+        "saves" => saves(p, args)?
+        "save_moved" => save_moved(p, args)?
+        "other_version" => other_version(p)?
+        "unsaved" => unsaved(p)?
+        "foreign" => foreign(p)?
+        "no_save" => {
+            // The window loads the first save too: one that is missing stops the program before there is a window.
+            folder("$d/no_save")?
+            let ran = boom_window(p, "$d/no_save", tools.words("-iwad ${p.doom1} -loadgame 5 -nosound"))?
+            verdict(ran.refuses() && ran.errors == "boom: boomsav5.dsg: No such file or directory\n", "a missing save", ran)
+        }
+        "cube" => cube(p)?
+        _ => fail tools.Error { message: "there is no check '$name'" }
+    }
+}
+
+priv fn stops(name: str, message: str, ran: Ran) -> compare.Verdict {
+    verdict(ran.refuses() && ran.errors.contains(message), name, ran)
+}
+
+/// Both verdicts, one below the other.
+priv fn both(a: compare.Verdict, b: compare.Verdict) -> compare.Verdict {
+    compare.Verdict { good: a.good && b.good, text: "${a.text}\n${b.text}" }
+}
+
+/// Compares with a folder for the saves, unless it is empty.
+priv fn compared(p: Place, saves: str, words: Vec<str>) -> compare.Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    compare.compare(words, compare.Setting { saves: saves.clone(), ..p.setting.clone() })?
+}
+
+/// A wall that reaches below the view covers the border and the status bar there. The masks leave only
+/// these rows, 156 to 182. The first three pictures draw the border again after the walls.
+priv fn below_the_view(p: Place) -> compare.Verdict needs { std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = p.dir.clone()
+    for made in ["$d/screen", "$d/below.trace"] { remove(made)? }
+    let ran = boom(p, "", 50, tools.words("-iwad ${p.freedoom1} -file $d/walls.wad --poses $d/below.poses --spans $d/below.spans --screen $d/screen"))?
+    if ran.status != 0 { return verdict(false, "a wall below the view", ran) }
+    folder("$d/home")?
+    let command = std.sys.command(p.setting.reference.clone())
+    command.args = tools.words("-iwad ${p.freedoom1} -file $d/walls.wad -gameversion 1.9 -nodeh -warp 1 7 -nothings -nowipe -script $d/four_tics -records full -trace $d/below.trace -mask 0 0 320 156 -mask 0 183 320 17 -mask 0 156 16 27 -mask 304 156 16 27")
+    command.env = .Some(["PATH=${p.setting.path}", "HOME=$d/home", "TMPDIR=$d/home", "SDL_VIDEODRIVER=dummy"])
+    let reference = ended(command, 50)?
+    if reference.status != 0 { return verdict(false, "a wall below the view", reference) }
+    let hash = ""
+    for line in files.read_text("$d/below.trace")?.lines() {
+        if line.starts_with("frame ") { hash = tools.words(line)[4].clone() }
+    }
+    let ours = strip.hash(files.read("$d/screen")?, 16, 156, 288, 27)
+    if ours == hash { good("a wall below the view") } else { bad("a wall below the view: $ours in place of $hash") }
+}
+
+priv fn short_colours(p: Place) -> compare.Verdict needs { std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = p.dir.clone()
+    let name = "a short COLORMAP goes on with zeros"
+    for colours in ["short", "padded"] {
+        remove("$d/$colours.spans")?
+        let ran = boom(p, "", 50, tools.words("-iwad ${p.freedoom1} -file $d/$colours.wad --poses $d/${bench_scripts.poses_of(p.freedoom1)} --spans $d/$colours.spans"))?
+        if ran.status != 0 { return verdict(false, name, ran) }
+    }
+    if files.read("$d/short.spans")? == files.read("$d/padded.spans")? { good(name) } else { bad(name) }
+}
+
+/// The map, its line and the changes for a special of docs/behaviour/movers.md, "Scenarios".
+priv fn mover(p: Place, way: str, special: str) -> (str, Vec<u8>) needs { std.sys.Fs } fails { tools.Error } {
+    let (edits, map, line) = if way == "cross" { ("cross", "3", "684") } else { ("use", "5", "428") }
+    let all = "${files.read_text("${p.dir}/movers/$edits")?}line $line special=$special"
+    (map.clone(), bench.edited(files.read(p.doom1)?, "E1M$map", all)?)
+}
+
+/// use|cross|shoot SPECIAL OUTPUT...
+priv fn moved(p: Place, args: [str]) -> compare.Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    let (map, data) = mover(p, args[0], args[1])?
+    let wad = "${p.dir}/moved-${args[0]}-${args[1]}.wad"
+    files.write(wad, data)?
+    let words = rest(args, 2)
+    tools.add(mut words, tools.words("-iwad $wad -warp 1 $map -skill 3 -nomonsters --script scenarios/movers-${args[0]}.script"))
+    let result = compared(p, "", words)?
+    // Together they would take half a gigabyte.
+    remove(wad)?
+    result
+}
+
+/// Four players who fight near each other, on whole screens: RULES MAP TICS SEED VIEW ARGS...
+priv fn fight(p: Place, args: [str]) -> compare.Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    let name = "fight-${args[0]}-${args[2]}-${args[4]}.wad"
+    let iwad = files.read(p.doom1)?
+    let f = fights.Fight {
+        map: args[1].clone(), rules: args[0].clone(), players: 4, tics: std.num.parse_u64(args[2]) ?? 0
+        seed: args[3].clone(), view: (std.num.parse_u64(args[4]) ?? 1).to_u8()
+    }
+    let (edits, demo) = fights.fight(f, iwad)?
+    files.write("${p.dir}/$name.demo", demo)?
+    edits.push("lump DEMO1 ${p.dir}/$name.demo")
+    let changed = bench.edited(iwad, args[1], std.text.join(edits, "\n"))?
+    files.write("${p.dir}/letters/$name", letters.make(changed, 200)?)?
+    let words = tools.words("screen -iwad ${p.dir}/letters/$name -playdemo demo1")
+    tools.add(mut words, rest(args, 5))
+    compared(p, "", words)?
+}
+
+/// A map with the changes in the file NAME, which exists only during its run: OUTPUT NAME IWAD MAP ARGS...
+priv fn changed(p: Place, args: [str]) -> compare.Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    let wad = "${p.dir}/coverage/${args[1]}.wad"
+    let edits = files.read_text("${p.dir}/coverage/${args[1]}")?
+    files.write(wad, letters.make(bench.edited(files.read(args[2])?, args[3], edits)?, 200)?)?
+    let words: Vec<str> = [args[0].clone(), "-iwad", wad.clone()]
+    tools.add(mut words, rest(args, 4))
+    words.push("-nowipe")
+    let result = compared(p, "", words)?
+    remove(wad)?
+    result
+}
+
+/// The commands of the shareware demos give the same demos again: DEMO MAP
+priv fn record_again(p: Place, args: [str]) -> compare.Verdict needs { std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let to = "${p.dir}/${args[0]}"
+    for made in ["$to.commands", "$to.lmp"] { remove(made)? }
+    let ran = boom(p, "", 50, tools.words("-iwad ${p.doom1} -playdemo ${args[0]} --commands $to.commands"))?
+    if ran.status != 0 { return verdict(false, "${args[0]} recorded again", ran) }
+    let script = ""
+    let count: u64 = 0
+    for line in files.read_text("$to.commands")?.lines() {
+        let words = tools.words(line)
+        script.push("${words[0]} cmd ${words[2]}")
+        let fields = ["forward=", "side=", "turn=", "buttons="]
+        if words.len() != 7 { return bad("${args[0]}: a line of commands is '$line'") }
+        for i in 0..4 {
+            if !words[3 + i].starts_with(fields[i]) { return bad("${args[0]}: a line of commands is '$line'") }
+            script.push(" ${words[3 + i][fields[i].len()..words[3 + i].len()]}")
+        }
+        script.push("\n")
+        count += 1
+    }
+    files.write("$to.script", "$script${count + 1} down q\n${count + 1} end\n")?
+    let _ = boom(p, "", 50, tools.words("-iwad ${p.doom1} -warp 1 ${args[1]} -record $to --script $to.script --trace $to.trace"))?
+    let demo = files.read("$to.lmp")?
+    let iwad = files.read(p.doom1)?
+    let known = wad.directory(iwad).any { entry => entry.is(args[0]) && entry.bytes(iwad) == demo }
+    if known { good("${args[0]} recorded again") } else { bad("${args[0]} is another one when it is recorded") }
+}
+
+/// Where Boom differs: nobody loses a demo at the end of the game, of the program or of a script, and one that cannot be
+/// written stops the program before the game. NAME STATUS COMMANDS SCRIPT_LINE...
+priv fn kept(p: Place, args: [str]) -> compare.Verdict needs { std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let to = "${p.dir}/kept_${args[0]}"
+    remove("$to.lmp")?
+    let script = "3 down up\n"
+    for line in rest(args, 3) { script.push("$line\n") }
+    files.write("$to.script", "${script}30 end\n")?
+    let ran = boom(p, "", 50, tools.words("-iwad ${p.doom1} -warp 1 1 -nowipe -record $to --script $to.script --trace $to.trace"))?
+    let length = files.read("$to.lmp")?.len()
+    let right = "${ran.status}" == args[1] && length == 14 + 4 * (std.num.parse_u64(args[2]) ?? 0)
+    verdict(right, "the demo after ${args[0]}", ran)
+}
+
+/// Other rights for a file or a folder.
+priv fn change_mode(mode: str, path: str) needs { std.sys.Process } fails { tools.Error } {
+    let chmod = std.sys.command("chmod")
+    chmod.args = [mode.clone(), path.clone()]
+    if ended(chmod, 10)?.status != 0 { fail tools.Error { message: "cannot change the rights of $path" } }
+}
+
+/// An older demo stays if the new one does not come to its end or its file is read-only. A link stays too.
+priv fn old_demo(p: Place) -> compare.Verdict needs { std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = "${p.dir}/old_demo"
+    remove(d)?
+    folder(d)?
+    for name in ["kept.lmp", "locked.lmp", "behind"] { files.write("$d/$name", "old")? }
+    change_mode("444", "$d/locked.lmp")?
+    let link = std.sys.command("ln")
+    link.args = ["-s", "behind", "$d/link.lmp"]
+    let _ = ended(link, 10)?
+    let window = boom_window(p, "", tools.words("-iwad ${p.doom1} -nosound -config $d/settings -record $d/kept"))?
+    let script = "--script ${p.dir}/title --trace $d/trace"
+    let locked = boom(p, "", 50, tools.words("-iwad ${p.doom1} -record $d/locked $script"))?
+    let linked = boom(p, "", 50, tools.words("-iwad ${p.doom1} -record $d/link $script"))?
+    let stat = std.sys.Fs.lstat("$d/link.lmp") catch { e => fail files.failure(e) }
+    let old = std.bytes.of_str("old")
+    let right = window.refuses() && locked.refuses() && locked.errors.contains("locked.lmp: Permission denied") &&
+        files.read("$d/kept.lmp")? == old && files.read("$d/locked.lmp")? == old && stat.kind == .Symlink &&
+        files.read("$d/behind")?.len() == 18
+    verdict(right && linked.status == 0, "older demos", linked)
+}
+
+/// Runs a script or a demo that saves, then loads each slot in a new run with other options and another script. With
+/// `menu` as a slot that script has to load: WAD SLOTS LOAD_SCRIPT OPTIONS ARGS...
+priv fn saves(p: Place, args: [str]) -> compare.Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    let room = std.r#test.TempDir.new_in(p.dir, "saves") catch { e => fail files.failure(e) }
+    defer std.r#test.TempDir.close_quiet(move room)
+    let first: Vec<str> = ["state", "-iwad", args[0].clone()]
+    tools.add(mut first, rest(args, 4))
+    let result = compared(p, room.path(), first)?
+    for slot in tools.words(args[1]) {
+        let load = if slot == "menu" { "" } else { "-loadgame $slot" }
+        result = both(result, compared(p, room.path(), tools.words("state -iwad ${args[0]} $load ${args[3]} --script ${args[2]}"))?)
+    }
+    result
+}
+
+/// Doors, donuts, lifts and waiting switches, then floors, stairs, a teleporter and lights, each on its way.
+priv fn save_moved(p: Place, args: [str]) -> compare.Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    let (map, data) = mover(p, args[0], args[1])?
+    let to = "${p.dir}/saved-${args[0]}-${args[1]}"
+    files.write("$to.wad", data)?
+    let script = "${bench.before(files.read_text("scenarios/movers-${args[0]}.script")?, 160)}160 end\n"
+    files.write("$to.script", "${saves.saving(script, [28, 90])?}\n")?
+    let words: Vec<str> = ["$to.wad", "0 1", "${p.dir}/step150", ""]
+    tools.add(mut words, tools.words("-warp 1 $map -skill 3 -nomonsters --script $to.script"))
+    let result = saves(p, words)?
+    remove("$to.wad")?
+    result
+}
+
+/// A file of another version changes nothing, but the exit of the tic before is lost.
+priv fn other_version(p: Place) -> compare.Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    let room = "${p.dir}/other_version"
+    remove(room)?
+    files.write("${p.dir}/load_other", bench.lines("30 cmd 1 0 0 0 2, 31 down f3, 31 down enter, 100 end"))?
+    let run = "state -iwad ${p.dir}/menus-exit.wad -warp 1 5 -nothings --script ${p.dir}"
+    let first = compared(p, room, tools.words("$run/save_once"))?
+    if !first.good { return first }
+    for home in ["reference.home", "boom.home"] { damage_saves("$room/$home")? }
+    both(first, compared(p, room, tools.words("$run/load_other"))?)
+}
+
+/// Changes the version in every save of a folder and the ones in it.
+priv fn damage_saves(path: str) needs { std.sys.Fs } fails { tools.Error } {
+    for entry in std.sys.Fs.list(path) catch { e => fail files.failure(e) } {
+        let inside = "$path/${entry.name}"
+        if entry.kind == .Dir {
+            damage_saves(inside)?
+        } else if entry.name.ends_with(".dsg") {
+            let data = files.read(inside)?
+            data[26] = 'X'
+            files.write(inside, data)?
+        }
+    }
+}
+
+/// Boom alone: a save that cannot be written, after which the old one stays and the game goes on.
+priv fn unsaved(p: Place) -> compare.Verdict needs { std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let room = "${p.dir}/unsaved"
+    remove(room)?
+    folder(room)?
+    files.write("$room/boomsav0.dsg", "old\n")?
+    change_mode("a-w", room)?
+    let args = tools.words("-iwad ${p.doom1} -warp 1 1 --script ${p.dir}/save_once --trace ${p.dir}/unsaved.trace")
+    let result = boom(p, room, 50, args) ?? Ran { status: 255, errors: "it did not run" }
+    change_mode("u+w", room)?
+    let all = std.sys.Fs.list(room) catch { e => fail files.failure(e) }
+    let right = result.status == 0 && files.read_text("$room/boomsav0.dsg")? == "old\n" && all.len() == 1
+    verdict(right && result.errors == "boom: boomsav0.dsg: not saved: Permission denied\n", "unsaved", result)
+}
+
+/// A save of other WAD files.
+priv fn foreign(p: Place) -> compare.Verdict needs { std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let room = "${p.dir}/foreign"
+    remove(room)?
+    folder(room)?
+    let script = "--script ${p.dir}/save_once --trace trace"
+    let first = boom(p, room, 50, tools.words("-iwad ${p.doom1} -warp 1 1 $script"))?
+    if first.status != 0 { return verdict(false, "foreign", first) }
+    let ran = boom(p, room, 50, tools.words("-iwad ${p.freedoom1} -loadgame 0 $script"))?
+    let message = "boom: title: tic 1: boomsav0.dsg: the save belongs to other WAD files\n"
+    verdict(ran.refuses() && ran.errors == message, "foreign", ran)
+}
+
+priv fn cube(p: Place) -> compare.Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    let room = "${p.dir}/cube"
+    remove(room)?
+    let wad = "${p.dir}/monsters-brain.wad"
+    let first = compared(p, room, tools.words("state -iwad $wad -warp 30 -skill 3 --script ${p.dir}/saves_cube"))?
+    if !first.good { return first }
+    let words: Vec<str> = ["error", "tic 136: a cube has no place to fly to"]
+    tools.add(mut words, tools.words("-iwad $wad -loadgame 0 --script ${p.dir}/step300"))
+    both(first, compared(p, room, words)?)
+}

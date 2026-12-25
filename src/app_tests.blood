@@ -1,0 +1,31 @@
+namespace boom
+
+test "a command above 50 counts only in the tic in which it is the player's turn" {
+    let g = play.Game { playing: [true, true, false, false] }
+    let commands: [play.Command; 4] = [play.Command { forward: 51 }; 4]
+    let told: Vec<(u64, u64)> = []
+    for tic in 1u64..=161 {
+        if too_fast(g, tic, commands) is .Some(player) { told.push((tic, player)) }
+    }
+    // Players 3 and 4 are not in the game.
+    assert told == [(1, 0), (33, 1), (129, 0), (161, 1)]
+    commands[0].forward = 50
+    assert too_fast(g, 1, commands) is .None
+}
+
+test "the demo of -playdemo leaves the keys to the game, and is over before a tic without all commands" {
+    let a = App { title: Title { on: true, due: false, single: true } }
+    assert !title_takes(a, play.Game {})
+    take_demo(mut a.title, play.demo([109, 2, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0x80])?)
+    assert !is_over(a.title)
+    a.title.used = 2
+    assert is_over(a.title)
+    // Only there `f12` shows the next player.
+    provide { std.sys.MemFs } {
+        change(mut a, wad.Wad.new(), play.Game { playing: [true, true, false, false] }, .Function(12), true)?
+    }
+    assert a.menu.wishes.len() == 1 && a.menu.wishes[0] is .Watch
+    // A new game from the menu goes on.
+    a.title.on = false
+    assert !is_over(a.title)
+}

@@ -1,0 +1,133 @@
+namespace play
+
+/// The whole state of the simulation.
+@derive(play.Listed)
+pub struct Game {
+    /// 1 to 5.
+    pub skill: i32 = 3
+    pub rules: Rules = .Cooperative
+    /// After how many tics a level of a deathmatch ends, or 0.
+    pub time_limit: i32 = 0
+    /// DOOM II knows more kinds of things in a map.
+    pub doom2: bool = false
+    /// The first episode alone, without the plasma rifle and the BFG.
+    pub shareware: bool = false
+    /// Dead monsters come back.
+    pub respawn: bool = false
+    /// Monsters attack without a pause.
+    pub fast: bool = false
+    pub pace: Pace = Pace {}
+    pub leftovers: Leftovers = Leftovers {}
+    /// How many tics the whole run has finished, whether or not a level ran in them.
+    pub finished_tics: u64 = 0
+    /// A level starts without monsters.
+    pub nomonsters: bool = false
+    /// A level starts with nothing but the players' bodies.
+    pub nothings: bool = false
+    /// The local player, 0 to 3, who has the status bar.
+    pub viewpoint: u64 = 0
+    /// The player who hears the sounds. It is the local one until a demo of the title sequence ends.
+    pub listener: u64 = 0
+    /// The player whose 3D view shows. `f12` changes it in a demo.
+    pub watched: u64 = 0
+    /// Who is in the game.
+    pub playing: [bool; 4] = [true, false, false, false]
+    /// Whether v1.9 takes it for a game of several players: a demo with player 2, but not a save of one that is loaded.
+    pub multiplayer: bool = false
+    pub players: [Player; 4] = [Player {}, Player {}, Player {}, Player {}]
+    /// The position in the random numbers. Each new game starts it at 0.
+    pub random: u8 = 0
+    /// The names of the wall textures, which `TextureId` counts.
+    pub textures: Vec<[u8; 8]> = []
+    /// Their heights in units.
+    pub texture_heights: Vec<i32> = []
+    /// The floor texture that a donut's ring gets if nothing lies around it.
+    pub unknown_flat: FlatId = FlatId { lump: 0 }
+    /// The textures of all switches, each off and then on.
+    pub switches: Vec<TextureId> = []
+    pub level: Level = Level {}
+    /// All objects of the level, in the order of their creation. No slot is used again.
+    pub mobjs: Vec<Mobj> = []
+    /// What runs in each tic, in this order.
+    pub order: Vec<Thinker> = []
+    pub doors: Vec<Door> = []
+    pub floors: Vec<Floor> = []
+    pub lifts: Vec<Lift> = []
+    pub ceilings: Vec<Ceiling> = []
+    pub blinks: Vec<Blink> = []
+    pub strobes: Vec<Strobe> = []
+    pub glows: Vec<Glow> = []
+    pub fires: Vec<Fire> = []
+    /// The slot that a special command has asked to save in, from 0. That happens before the next tic.
+    pub save: Option<u64> = .None
+    pub paused: bool = false
+    /// Whether an open menu makes the level stand still.
+    pub waits: bool = false
+    /// Whether the last player who could move stood on the floor. All players share it, as in v1.9.
+    pub on_ground: bool = false
+    /// The sounds that it asked for, in order. Whoever plays them empties the list.
+    pub sounds: Vec<SoundEvent> = []
+    /// The last opening of a line that anything has looked at.
+    pub last_opening: Opening = Opening {}
+    /// The slope of a player's shot, which v1.9 reads again for each pellet.
+    pub slope: i32 = 0
+    /// Whether the present change of a sector's height hurts what is in the way, and whether something is.
+    pub hurts: bool = false
+    pub blocked: bool = false
+    /// The line that lowered the ceiling most in the last test of a place. Not a part of `Place`, because a
+    /// missile takes that of another object if its hit made that one move.
+    pub lowest_ceiling: Option<LineId> = .None
+    /// The object that the last test of a place was for, for the same reason: a charge ends for this one.
+    pub last_tested: MobjId = MobjId { index: 0 }
+    /// What it has found: whether the opening was high enough, the highest floor, the lowest ceiling and the special
+    /// lines. If a charge ends in a monster's step, or when a mover fits the monster, it takes another step first, and
+    /// what follows goes by the test for that.
+    pub last_fits: bool = false
+    pub last_floor: i32 = 0
+    pub last_ceiling: i32 = 0
+    pub last_specials: Vec<LineId> = []
+    /// Whether something has gone through these lines since. In v1.9 their number is -1 then.
+    pub last_specials_spent: bool = false
+    /// Where the listener was when the last level ended.
+    pub last_listener: Option<Listener> = .None
+    /// The players' starts of earlier levels.
+    pub last_starts: [Option<Thing>; 4] = [.None; 4]
+    /// The player whose view is shown has died. Whoever closes the automap for it takes this back.
+    pub local_death: bool = false
+    /// How many states are being entered because of each other, see `set_mobj_state`.
+    pub nested: u64 = 0
+    /// Why v1.9 stops in this tic too, or nothing.
+    pub refused: str = ""
+}
+
+/// What v1.9 never resets, not even for a new game.
+@derive(Copy)
+pub struct Leftovers {
+    /// Whether the last cube was spat. On the two lowest skills every second one is left out.
+    pub spat_cube: bool = false
+    /// Whether the spitter of the cubes has ever woken, and which of its places is next.
+    pub brain_woke: bool = false
+    pub next_cube: u64 = 0
+    /// How far the last search for a target or the last shot went. Puffs look at it.
+    pub range: i32 = 0
+}
+
+/// An object or a mover, by its place in its own list.
+@derive(Copy, Eq)
+pub enum Thinker {
+    Mobj(MobjId)
+    Door { index: u32 }
+    Floor { index: u32 }
+    Lift { index: u32 }
+    Ceiling { index: u32 }
+    Blink { index: u32 }
+    Strobe { index: u32 }
+    Glow { index: u32 }
+    Fire { index: u32 }
+}
+
+/// Draws the next random number, 0 to 255, for a decision of the simulation.
+pub fn random(mut g: Game) -> i32 {
+    g.random = g.random.wrapping_add(1)
+    math.RANDOM[g.random.to_u64()].to_i32()
+}

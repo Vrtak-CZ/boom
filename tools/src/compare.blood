@@ -1,0 +1,708 @@
+namespace compare
+
+pub const HELP: str = """
+Runs the reference and Boom on one scenario and reports the first line that differs.
+
+    build/tools compare lumps -iwad doom1.wad
+    build/tools compare textures -iwad doom1.wad
+    build/tools compare geometry -iwad doom1.wad -warp 1 9
+    build/tools compare spans -iwad doom1.wad --poses FILE [--size 3] [--detail low]
+    build/tools compare trace -iwad doom1.wad -playdemo demo3
+    build/tools compare trace -iwad doom1.wad --music D_E1M1 [--records music]
+    build/tools compare trace -iwad doom1.wad --script FILE
+    build/tools compare commands -iwad doom1.wad -playdemo demo3
+    build/tools compare commands -iwad doom1.wad --script FILE
+    build/tools compare state -iwad doom1.wad -warp 1 1 -nomonsters --script FILE
+    build/tools compare state -iwad doom1.wad -warp 1 1 -clear --records state,walls,planes --script FILE
+    build/tools compare screen -iwad doom1.wad -warp 1 1 -nomonsters [--size 3] [--detail low] --script FILE
+    build/tools compare title -iwad doom1.wad --script FILE
+    build/tools compare error "tic 172: DEMO1: not in the WAD files" -iwad doom1.wad --script FILE
+    build/tools compare start -iwad doom1.wad -warp 1 1 -skill 5 --script FILE
+    build/tools compare dump -iwad doom1.wad -playdemo demo3
+    build/tools compare probe FILE
+    build/tools compare states
+
+A scenario is the output to compare, then the arguments both programs get. For probe it is the file of
+requests, whose answers are compared. For commands, a script starts on E1M1. For state it is the trace
+of a run in a level, with its state, its sounds and tracks and the second random position, or what
+`--records` says. For screen it is the same with screen wipes and every stage of the pictures. Boom's
+messages have other words, so its IWAD should come from `build/tools letters`. For title it is what a title
+sequence shows when, without wipes: the start of each demo, each track, and each picture that stays
+for more than 100 tics. What happens in the demos does not count. For error it is the trace of these
+records, up to the error with which both programs stop. The first argument is Boom's. For start it is
+the trace for state up to the start of the first level, whatever Boom does after it. For dump it is the
+text of that start, without running the rest.
+Both programs get the settings in the file after -config, or else the reference's defaults with the view of
+--size and --detail.
+REFERENCE and BOOM name other programs to run instead. LIMIT is the seconds each may take. WORDS is a file
+from `build/tools stories`, from which the reference takes the texts between levels. SAVES is a folder that keeps
+the saves of both programs, so that `-loadgame` finds those of an earlier run.
+The reference runs only if its answer is not in REFERENCE_ANSWERS, see "Stored answers" in docs/trace.md.
+"""
+
+@derive(Copy, Eq)
+priv enum Output {
+    Commands
+    Dump
+    Error
+    Geometry
+    Lumps
+    Probe
+    Screen
+    Spans
+    Start
+    State
+    States
+    Textures
+    Title
+    Trace
+}
+
+priv fn output_of(name: str) -> Output fails { tools.Error } {
+    match name {
+        "commands" => .Commands
+        "dump" => .Dump
+        "error" => .Error
+        "geometry" => .Geometry
+        "lumps" => .Lumps
+        "probe" => .Probe
+        "screen" => .Screen
+        "spans" => .Spans
+        "start" => .Start
+        "state" => .State
+        "states" => .States
+        "textures" => .Textures
+        "title" => .Title
+        "trace" => .Trace
+        _ => fail tools.usage(HELP)
+    }
+}
+
+/// What both programs get, and where they run.
+priv struct Plan {
+    priv output: Output
+    /// The first argument, which is also the option for most outputs.
+    priv name: str
+    /// What the line with the result shows.
+    priv label: str
+    /// For error: the message with which Boom has to stop. For probe: the file.
+    priv subject: str = ""
+    priv reference: str
+    priv boom: str
+    priv reference_args: Vec<str> = []
+    priv boom_args: Vec<str> = []
+    /// Boom gets these last.
+    priv boom_extra: Vec<str> = []
+    priv folder: str
+    /// Where each program has its home, with its saves.
+    priv homes: str
+    priv limit: u64
+    priv environment: Vec<str> = []
+    priv path: str
+}
+
+/// A result as it is printed, over one or more lines.
+pub struct Verdict {
+    pub good: bool
+    pub text: str
+}
+
+/// The repository to which this program belongs: it is in `build` there.
+pub fn root() -> str needs { std.sys.Process } fails { tools.Error } {
+    try {
+        std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)?
+    } catch {
+        std.sys.IoError { path, kind } => fail files.failure(std.sys.IoError { path, kind })
+        NotFound { .. } => fail tools.Error { message: "this program is not in build/" }
+    }
+}
+
+/// The reference program, next to the main checkout, also when this one is a worktree.
+pub fn reference_path() -> str needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let given = std.sys.Env.var("REFERENCE") ?? ""
+    if given != "" { return given }
+    let git = std.sys.command("git")
+    git.args = ["-C", root()?, "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    let answer = std.sys.Process.run_status(git) catch { e => fail files.failure(e) }
+    let main = std.path.parent(answer.stdout.trim()) catch {
+        NotFound { .. } => fail tools.Error { message: "this is not a Git repository" }
+    }
+    std.path.normalize("$main/../Boom-reference/build/patched/out/src/chocolate-doom")
+}
+
+/// The whole path of a file, but with the name of a link, because the name of an IWAD can tell which game it is.
+priv fn whole_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (folder, name) = files.split(path)
+    std.path.join(std.sys.Fs.resolve(folder)?, name)
+}
+
+/// Whether a file is there, or a link to one.
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    if path == "" { return false }
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    stat.kind == .File
+}
+
+priv fn is_program(path: str) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    stat.kind == .File && stat.mode & 0o111 != 0
+}
+
+/// The program that PATH finds.
+priv fn from_path(name: str, path: str) -> str needs { std.sys.Fs } fails { tools.Error } {
+    for folder in path.split(":") {
+        let candidate = std.path.join(if folder == "" { "." } else { folder.clone() }, name)
+        if is_program(candidate) { return candidate }
+    }
+    fail tools.Error { message: "there is no program $name" }
+}
+
+/// What `REFERENCE_ANSWERS` and the other variables say, read once so that comparisons can run beside each other.
+pub struct Setting {
+    pub reference: str
+    pub boom: str
+    /// Empty if the reference always has to run.
+    pub answers: str
+    pub root: str
+    pub path: str
+    pub limit: u64 = 50
+    pub words: str = ""
+    pub saves: str = ""
+    pub environment: Vec<str> = []
+    /// Where the folders of the runs go.
+    pub scratch: str
+}
+
+pub fn Setting.read() -> Setting needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    let main = root()?
+    let reference = reference_path()?
+    if !reference.contains("/") { reference = from_path(reference, path)? }
+    let boom = std.sys.Env.var("BOOM") ?? "$main/build/boom"
+    if !boom.contains("/") { boom = from_path(boom, path)? }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let limit = std.sys.Env.var("LIMIT") ?? "50"
+    let words = std.sys.Env.var("WORDS") ?? ""
+    try {
+        Setting {
+            reference: whole_path(reference)?
+            boom: std.sys.Fs.resolve(boom)?
+            answers: std.sys.Env.var("REFERENCE_ANSWERS") ?? "$home/.cache/boom/reference-answers"
+            root: main
+            path
+            limit: std.num.parse_u64(limit) catch { _ => fail tools.Error { message: "LIMIT is not a number: $limit" } }
+            words: if words == "" { "" } else { std.sys.Fs.resolve(words)? }
+            saves: std.sys.Env.var("SAVES") ?? ""
+            environment: environment()
+            scratch: std.sys.temp_dir()
+        }
+    } catch {
+        std.sys.IoError { path, kind } => fail files.failure(std.sys.IoError { path, kind })
+        tools.Error { message } => fail tools.Error { message }
+    }
+}
+
+/// The variables of this program as `KEY=VALUE`, without those that each run sets itself.
+priv fn environment() -> Vec<str> needs { std.sys.Env } {
+    let result: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let key = entry.key.to_str() ?? ""
+        let value = entry.value.to_str() ?? ""
+        if key != "" && !tools.has(["HOME", "TMPDIR", "SDL_VIDEODRIVER", "LC_ALL"], key) { result.push("$key=$value") }
+    }
+    result
+}
+
+priv const LAST_RECORDS: str = "state,misc,walls,planes,sprites,weapon,bar,full,palette,sound,track"
+
+priv fn plan(args: [str], s: Setting, folder: str) -> Plan needs { std.sys.Fs } fails { tools.Error, std.sys.IoError } {
+    if args.len() == 0 { fail tools.usage(HELP) }
+    let output = output_of(args[0])?
+    let p = Plan {
+        output, name: args[0].clone(), label: std.text.join(args.to_vec(), " "), reference: s.reference.clone()
+        boom: s.boom.clone(), folder: folder.clone(), homes: if s.saves == "" { folder.clone() } else { s.saves.clone() }
+        limit: s.limit, environment: s.environment.clone(), path: s.path.clone()
+    }
+    let first: u64 = 1
+    if output is .Probe | .Error {
+        if args.len() < 2 { fail tools.usage(HELP) }
+        p.subject = if output is .Probe { whole_path(args[1])? } else { args[1].clone() }
+        first = 2
+    }
+    if s.words != "" { p.reference_args = ["-deh", s.words.clone()] }
+    let records = match output {
+        .Start => "state"
+        .State => if tools.has(args, "--records") { "" } else { "state,misc,sound,track" }
+        .Title | .Error => "state,full,palette,track"
+        .Screen => LAST_RECORDS
+        _ => ""
+    }
+    if output is .State | .Title | .Error {
+        p.reference_args.push("-nowipe")
+        p.boom_extra.push("-nowipe")
+    }
+    if records != "" {
+        tools.add(mut p.reference_args, ["-records", records.clone()])
+        // Boom has these by itself.
+        if !(output is .Start) { tools.add(mut p.boom_extra, ["--records", records]) }
+    }
+    let size = "9"
+    let low = false
+    let settings = ""
+    let option = ""
+    for given in args[first..args.len()] {
+        let arg = if is_file(given) { whole_path(given)? } else { given.clone() }
+        // The reference has other names for these options.
+        let theirs = match arg {
+            "--music" => "-playmusic"
+            "--records" => "-records"
+            "--mask" => "-mask"
+            "--poses" => "-poses"
+            "--script" => "-script"
+            _ => arg.clone()
+        }
+        let previous = option.clone()
+        option = arg.clone()
+        if previous == "--size" {
+            size = arg.clone()
+        } else if previous == "--detail" {
+            low = arg == "low"
+        } else if previous == "-config" {
+            settings = arg.clone()
+        } else if !tools.has(["--size", "--detail", "-config"], arg) {
+            p.boom_args.push(arg.clone())
+            if arg == "--script" && output is .Commands {
+                tools.add(mut p.reference_args, ["-warp", "1", "1", "-nothings"])
+            }
+            p.reference_args.push(theirs)
+        }
+    }
+    if !(output is .Lumps | .Textures | .Geometry | .States | .Probe | .Commands) {
+        let text = if settings == "" {
+            std.bytes.of_str("screenblocks $size\ndetaillevel ${if low { 1 } else { 0u64 }}\nsnd_channels 8\n")
+        } else {
+            std.sys.Fs.read(settings)?
+        }
+        files.write("$folder/settings", text)?
+        tools.add(mut p.reference_args, ["-config", "$folder/settings"])
+        tools.add(mut p.boom_args, ["-config", "$folder/settings"])
+    }
+    p
+}
+
+// Options of the reference whose values are known: the first read a file, the others do not.
+priv const WITH_FILE: [str; 6] = ["-iwad", "-file", "-script", "-poses", "-config", "-deh"]
+priv const WITHOUT_FILE: [str; 18] = [
+    "-playdemo", "-playmusic", "-records", "-warp", "-skill", "-mask", "-nomonsters", "-nothings", "-nowipe", "-clear"
+    "-fast", "-respawn", "-turbo", "-episode", "-deathmatch", "-altdeath", "-timer", "-avg"
+]
+
+/// A hash of everything that the reference's answer depends on, and of this comparison. `None` if the
+/// program could read something that is not known here, as with an option that is not in these lists.
+priv fn question(p: Plan, s: Setting) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    // A later run needs the saves of this one.
+    if s.saves != "" { return .None }
+    // Without this option the reference searches for an IWAD.
+    if !(p.output is .States | .Probe) && !p.reference_args.contains("-iwad") { return .None }
+    let words: Vec<str> = [p.name.clone()]
+    let read: Vec<str> = [
+        p.reference.clone(), "${s.root}/tools/src/compare.blood", "${s.root}/tools/src/states.blood"
+    ]
+    if p.output is .Probe { read.push(p.subject.clone()) }
+    let option = ""
+    for arg in p.reference_args {
+        if tools.has(WITH_FILE, arg) || tools.has(WITHOUT_FILE, arg) {
+            option = arg.clone()
+        } else if arg.starts_with("-") || arg.starts_with("@") {
+            return .None
+        } else if tools.has(WITH_FILE, option) {
+            if !is_file(arg) { return .None }
+            read.push(arg.clone())
+            let (_, name) = files.split(arg)
+            words.push(name)
+            continue
+        } else if (std.sys.Fs.exists(arg) ?? true) || (std.sys.Fs.exists("$arg.lmp") ?? true) {
+            // It would play a file of this name.
+            return .None
+        }
+        words.push(arg.clone())
+    }
+    // This also fails for a script, which can read anything.
+    let ldd = std.sys.command("ldd")
+    ldd.args = [p.reference.clone()]
+    ldd.env = .Some(["PATH=${p.path}"])
+    let libraries = std.sys.Process.run_status(ldd) catch { std.sys.IoError { .. } => return .None }
+    if !(libraries.status is .Code(0)) || libraries.stdout.contains("not found") { return .None }
+    for line in libraries.stdout.lines() {
+        for word in tools.words(line) { if word.starts_with("/") { read.push(word.clone()) } }
+    }
+    let hash = std.crypto.Sha256.new()
+    for word in words {
+        hash.update(word)
+        hash.update("\0")
+    }
+    // It uses the instructions that processors have for this, which matters for whole IWADs.
+    let sums = std.sys.command("sha256sum")
+    sums.args = read
+    let files = std.sys.Process.run_status(sums) catch { std.sys.IoError { .. } => return .None }
+    if !(files.status is .Code(0)) { return .None }
+    for line in files.stdout.lines() { hash.update(line[0..std.num.min(line.len(), 65)]) }
+    .Some(std.enc.hex_32(hash.finish()))
+}
+
+pub fn digest(bytes: [u8]) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update(bytes)
+    std.enc.hex_32(hash.finish())
+}
+
+/// The first line of a stored answer, which shows that the others belong to this key and are whole.
+priv fn seal(key: str, answer: str) -> str { digest("$key\n$answer\n") }
+
+/// The hash of the output that Boom must have, or nothing.
+priv fn stored(s: Setting, key: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("${s.answers}/$key") catch { std.sys.IoError { .. } | std.Malformed { .. } => return "" }
+    let lines = text.split("\n")
+    if lines.len() == 3 && lines[2] == "" && lines[0] == seal(key, lines[1]) { lines[1].clone() } else { "" }
+}
+
+priv struct Failed {
+    priv message: str
+}
+
+priv fn wrong(p: Plan, message: str) -> Failed { Failed { message: "FAIL ${p.label}: $message" } }
+
+/// With the last messages of a program.
+priv fn wrong_with(p: Plan, message: str, name: str) -> Failed needs { std.sys.Fs } {
+    let text = lossy("${p.folder}/$name.err")
+    let lines = text.lines()
+    let last = std.text.join(lines.slice(lines.len() - std.num.min(lines.len(), 5), lines.len()), "\n")
+    Failed { message: if last == "" { wrong(p, message).message } else { "$last\n${wrong(p, message).message}" } }
+}
+
+priv fn lossy(path: str) -> str needs { std.sys.Fs } {
+    std.text.from_utf8_lossy(std.sys.Fs.read(path) ?? [])
+}
+
+/// The status as a shell counts it, with 124 after the time limit.
+pub fn status_of(e: std.sys.Exit) -> u64 {
+    match e {
+        .Code(code) => code.to_u64()
+        .Signal(number) => 128 + number.to_u64()
+        .Unknown => 255
+    }
+}
+
+priv fn command(p: Plan, name: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Fs } fails { std.sys.IoError } {
+    let home = "${p.homes}/$name.home"
+    let scratch = "${p.folder}/$name.tmp"
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.make_dir_all(scratch)?
+    let result = std.sys.command(if name == "boom" { p.boom.clone() } else { p.reference.clone() })
+    result.args = args.clone()
+    result.cwd = home.clone()
+    // Nothing from outside may change the reference's answer.
+    let all: Vec<str> = if name == "boom" { p.environment.clone() } else { ["PATH=${p.path}"] }
+    tools.add(mut all, ["HOME=$home", "TMPDIR=$scratch", "SDL_VIDEODRIVER=dummy", "LC_ALL=C"])
+    result.env = .Some(all)
+    result.stdout = .File { path: "${p.folder}/$name.out" }
+    result.stderr = .File { path: "${p.folder}/$name.err" }
+    result.timeout_ns = p.limit * 1_000_000_000
+    result
+}
+
+/// Runs one of both programs and returns its status.
+priv fn run_one(p: Plan, name: str, args: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let output = std.sys.Process.run_status(command(p, name, args)?) catch {
+        std.sys.IoError { kind, .. } if kind is .TimedOut => return 124
+        _ => ?
+    }
+    status_of(output.status)
+}
+
+priv fn expect_success(p: Plan, name: str, status: u64) needs { std.sys.Fs } fails { Failed } {
+    if status != 0 { fail wrong_with(p, "the $name program stopped with status $status", name) }
+}
+
+/// Runs both programs, which get an option of the same name. The reference is left out if its answer is known.
+priv fn run_both(p: Plan, option: str, theirs: str, ours: str, known: bool) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
+    let reference_args = p.reference_args.clone()
+    tools.add(mut reference_args, ["-gameversion", "1.9", "-nodeh", "-$option", theirs.clone()])
+    let boom_args = p.boom_args.clone()
+    tools.add(mut boom_args, ["--$option", ours.clone()])
+    tools.add(mut boom_args, p.boom_extra.clone())
+    let (reference, boom) = all {
+        if known { 0 } else { run_one(p, "reference", reference_args)? },
+        run_one(p, "boom", boom_args)?
+    }
+    if p.output is .Error {
+        if !known && reference != 255 { fail wrong(p, "the reference program stopped with status $reference") }
+        if boom != 1 { fail wrong(p, "the boom program stopped with status $boom") }
+        return
+    }
+    expect_success(p, "reference", reference)?
+    if !(p.output is .Start) || option != "trace" { expect_success(p, "boom", boom)? }
+}
+
+/// Only the commands of a dump, because the state of a long demo is too much to store: they end a player's line.
+priv fn commands(p: Plan, last: u64) -> (u64, Vec<u8>) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let args = p.reference_args.clone()
+    tools.add(mut args, ["-gameversion", "1.9", "-nodeh", "-dump", "1-$last"])
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .File { path: "${p.folder}/reference.err" }, own_group: true
+        reset_sigpipe: false
+    }
+    let child = std.sys.spawn_io(command(p, "reference", args)?, options)?
+    let result = std.bytes.Bytes.new()
+    let part = std.bytes.Bytes.new()
+    let tic = ""
+    try {
+        loop {
+            let more = child.read_stdout_some(mut part)? > 0
+            // The last line counts too if it has no end.
+            if !more && part.len() > 0 { part.push_byte('\n') }
+            let bytes = part.view_of()
+            let start: u64 = 0
+            for at in 0..bytes.len() {
+                if bytes[at] != '\n' { continue }
+                let line = std.text.from_utf8_lossy(bytes[start..at])
+                start = at + 1
+                if line.starts_with("state ") { tic = tools.words(line)[1].clone() }
+                if line.starts_with("player ") {
+                    let words = tools.words(line)
+                    let end = words.len()
+                    let four = std.text.join(words.slice(end - std.num.min(end, 4), end), " ")
+                    result.push_str("$tic ${words[0]} ${words[1]} $four\n")
+                }
+            }
+            if !more { break }
+            let rest = bytes[start..bytes.len()].to_vec()
+            part.clear()
+            part.push_bytes(rest)
+        }
+    } catch {
+        e => {
+            std.sys.IoChild.abort(move child)
+            if e.kind is .TimedOut { return (124, []) }
+            fail e
+        }
+    }
+    (status_of(std.sys.IoChild.wait(move child)?), result.into_vec())
+}
+
+/// What a title sequence shows, out of its trace. See `HELP`. All other lines stay as they are.
+priv fn title(trace: str) -> str {
+    let result: Vec<str> = []
+    let full = ""
+    let shown = ""
+    // The first and the last tic of the picture that shows.
+    let first = "0"
+    let tic = "0"
+    let lines = trace.split("\n")
+    // The text ends with a line break.
+    for line in lines[0..lines.len() - 1] {
+        let words = tools.words(line)
+        let what = if words.len() == 0 { "" } else { words[0].clone() }
+        if what == "frame" {
+            if words[3] == "full" {
+                full = words[4].clone()
+                continue
+            }
+            if "$full ${words[4]}" != shown {
+                if number(tic) - number(first) >= 100 { result.push("picture $first $tic $shown") }
+                first = words[2].clone()
+                shown = "$full ${words[4]}"
+            }
+            tic = words[2].clone()
+            continue
+        }
+        let long = number(tic) - number(first) >= 100
+        // A demo starts after a picture. Another start is that of a player who has died in it.
+        if what == "start" && !long { continue }
+        if what == "end" && long { result.push("picture $first $tic $shown") }
+        if what != "state" { result.push(line.clone()) }
+    }
+    result.push("")
+    std.text.join(result, "\n")
+}
+
+priv fn number(text: str) -> i64 { std.num.parse_i64(text) ?? 0 }
+
+priv fn count_lines(bytes: [u8]) -> u64 {
+    let count: u64 = 0
+    for byte in bytes { if byte == '\n' { count += 1 } }
+    count
+}
+
+/// Runs the programs and returns the bytes to compare, those of the reference first.
+priv fn outputs(p: Plan, known: bool) -> (Vec<u8>, Vec<u8>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Failed, tools.Error, std.sys.IoError } {
+    let theirs = "${p.folder}/reference"
+    let ours = "${p.folder}/boom"
+    if p.output is .Commands {
+        let args = p.boom_args.clone()
+        tools.add(mut args, ["--commands", ours.clone()])
+        expect_success(p, "boom", run_one(p, "boom", args)?)?
+        let boom = read_result(p, "boom", known)?
+        if boom.len() == 0 { fail wrong(p, "the boom program wrote nothing") }
+        if known { return ([], boom) }
+        // One tic more, which the reference must not have.
+        let lines = std.text.from_utf8_lossy(boom).lines()
+        let last = std.num.parse_u64(tools.words(lines[lines.len() - 1])[0]) ?? 0
+        let (status, reference) = commands(p, last + 1)?
+        expect_success(p, "reference", status)?
+        return (reference, boom)
+    }
+    let option = match p.output {
+        .State | .Screen | .Title | .Error | .Start => "trace"
+        _ => p.name.clone()
+    }
+    match p.output {
+        .Probe => run_both(p, option, p.subject, p.subject, known)?
+        .Dump => run_both(p, option, "0", "0", known)?
+        _ => run_both(p, option, theirs, ours, known)?
+    }
+    if p.output is .Error {
+        let messages = lossy("$ours.err").lines()
+        if !messages.any({ line => line.ends_with(": ${p.subject}") }) {
+            let last = if messages.len() == 0 { "" } else { messages[messages.len() - 1].clone() }
+            fail wrong(p, "the boom program has another error: $last")
+        }
+    }
+    let boom = read_result(p, "boom", known)?
+    (read_result(p, "reference", known)?, boom)
+}
+
+/// The output of one program, checked and brought into the form that is compared.
+priv fn read_result(p: Plan, name: str, known: bool) -> Vec<u8> needs { std.sys.Fs } fails { Failed, tools.Error, std.sys.IoError } {
+    if known && name == "reference" { return [] }
+    let printed = p.output is .Probe | .Dump
+    let path = if printed { "${p.folder}/$name.out" } else { "${p.folder}/$name" }
+    if !std.sys.Fs.exists(path)? { fail wrong_with(p, "the $name program wrote nothing", name) }
+    let bytes = std.sys.Fs.read(path)?
+    match p.output {
+        .Commands | .Error => {}
+        .Probe => {
+            if count_lines(bytes) != count_lines(std.sys.Fs.read(p.subject)?) {
+                fail wrong(p, "the $name program did not answer every request")
+            }
+        }
+        .Start => {
+            let at: u64 = 0
+            while at < bytes.len() {
+                let end = at
+                while end < bytes.len() && bytes[end] != '\n' { end += 1 }
+                let next = std.num.min(end + 1, bytes.len())
+                if end - at >= 6 && bytes[at..at + 6] == b"start " { return bytes[0..next].to_vec() }
+                at = next
+            }
+            fail wrong_with(p, "the $name program started no level", name)
+        }
+        _ => {
+            if bytes.len() == 0 { fail wrong(p, "the $name program wrote nothing") }
+            if p.output is .Dump { return bytes }
+            let end = bytes.len()
+            if end < 4 || bytes[end - 4..end] != b"end\n" || (end > 4 && bytes[end - 5] != '\n') {
+                fail wrong(p, "the $name program's last line is not 'end'")
+            }
+            if p.output is .Title { return std.bytes.of_str(title(std.text.from_utf8_lossy(bytes))) }
+            if p.output is .States {
+                let sorted = states.sorted(std.text.from_utf8_lossy(bytes)) catch {
+                    tools.Error { message } => fail wrong(p, "cannot read the $name list: $message")
+                }
+                return std.bytes.of_str(sorted)
+            }
+        }
+    }
+    bytes
+}
+
+/// Shows the first line that differs, and what the programs know about that tic.
+priv fn explain(p: Plan, reference: [u8], boom: [u8]) -> Failed needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Failed, std.sys.IoError } {
+    let same: u64 = 0
+    while same < reference.len() && same < boom.len() && reference[same] == boom[same] { same += 1 }
+    let before = count_lines(reference[0..same])
+    let report: Vec<str> = []
+    if p.output is .Probe { report.push("request: ${line_at(std.sys.Fs.read(p.subject)?, before)}") }
+    let lines = [line_at(reference, before), line_at(boom, before)]
+    let names = ["reference", "boom"]
+    for i in 0..2 { report.push("${names[i]} line ${before + 1}: ${if lines[i] == "" { "(none)" } else { lines[i].clone() }}") }
+    if p.output is .Trace | .Start | .State | .Screen {
+        for line in lines {
+            let words = tools.words(line)
+            if words.len() < 2 || (words[0] != "state" && words[0] != "start") { continue }
+            run_both(p, "dump", words[1], words[1], false)?
+            let diff = std.sys.command("diff")
+            diff.args = [
+                "-U", "0", "--label", "reference", "--label", "boom", "${p.folder}/reference.out", "${p.folder}/boom.out"
+            ]
+            let found = std.sys.Process.run_status(diff)?
+            report.push(if found.status is .Code(0) { "the dumps of ${words[1]} are the same" } else { found.stdout.trim() })
+            break
+        }
+    }
+    let last = wrong(p, "line ${before + 1} differs")
+    report.push(move last.message)
+    Failed { message: std.text.join(report, "\n") }
+}
+
+priv fn line_at(bytes: [u8], number: u64) -> str {
+    let lines = std.text.from_utf8_lossy(bytes).split("\n")
+    if number < lines.len() { lines[number].clone() } else { "" }
+}
+
+/// Compares one scenario: the output, then the arguments for both programs.
+pub fn compare(args: [str], s: Setting) -> Verdict needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { tools.Error } {
+    let folder = std.r#test.TempDir.new_in(s.scratch, "compare") catch { e => fail files.failure(e) }
+    defer std.r#test.TempDir.close_quiet(move folder)
+    try {
+        let p = plan(args, s, folder.path())?
+        let key = if s.answers == "" { Option<str>.None } else { question(p, s) }
+        let known = if key is .Some(k) { stored(s, k) } else { "" }
+        if known != "" {
+            // Only the reference can show what is wrong.
+            let reason = check_known(p, known, key ?? "")
+            if reason is .Ok(count) { return Verdict { good: true, text: "ok   ${p.label}: $count lines" } }
+            let again = compare(args, Setting { answers: "", ..s.clone() })?
+            if !again.good { return again }
+            let why = if reason is .Err(e) { e } else { "" }
+            return Verdict { good: false, text: "$why, but not in a second run" }
+        }
+        let (reference, boom) = outputs(p, false)?
+        if reference != boom { fail explain(p, reference, boom)? }
+        if key is .Some(k) {
+            // Unless a file has changed in the meantime.
+            if question(p, s) == key {
+                let answer = digest(boom)
+                std.sys.Fs.make_dir_all(s.answers)?
+                std.sys.Fs.write_atomic("${s.answers}/$k", "${seal(k, answer)}\n$answer\n")?
+            }
+        }
+        Verdict { good: true, text: "ok   ${p.label}: ${count_lines(boom)} lines" }
+    } catch {
+        Failed { message } => Verdict { good: false, text: message }
+        std.sys.IoError { path, kind } => fail files.failure(std.sys.IoError { path, kind })
+        tools.Error { message } => fail tools.Error { message }
+    }
+}
+
+/// Runs Boom alone against a stored answer. Returns the number of lines, or why it does not fit.
+priv fn check_known(p: Plan, known: str, key: str) -> Result<u64, str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    try {
+        let (_, boom) = outputs(p, true)?
+        if digest(boom) == known {
+            .Ok(count_lines(boom))
+        } else {
+            .Err(wrong(p, "the output does not fit the stored answer $key").message)
+        }
+    } catch {
+        Failed { message } => .Err(message)
+        std.sys.IoError { path, kind } => .Err(wrong(p, files.failure(std.sys.IoError { path, kind }).message).message)
+        tools.Error { message } => .Err(wrong(p, message).message)
+    }
+}
+
+pub fn run(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { tools.Error } {
+    let verdict = compare(args, Setting.read()?)?
+    files.print("${verdict.text}\n")?
+    if !verdict.good { fail tools.Error { message: "" } }
+}

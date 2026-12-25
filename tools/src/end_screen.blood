@@ -1,0 +1,108 @@
+namespace end_screen
+
+pub const HELP: str = """
+Runs a command in a pseudo terminal and compares its standard output with the `ENDOOM` of a WAD file.
+
+    build/tools end-screen WAD COMMAND...
+
+The expected bytes come from the lump by a table of code page 437, independently of Boom.
+"""
+
+/// What code page 437 shows for 0 to 31, and from 127 on. The last one is a space that does not break.
+priv const LOW: str = " ☺☻♥♦♣♠•◘○◙♂♀♪♫☼►◄↕‼¶§▬↨↑↓→←∟↔▲▼"
+priv const HIGH: str = "⌂ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}"
+/// Black, blue, green, cyan, red, magenta, brown and light grey, as a terminal counts them.
+priv const COLOURS: [u8; 8] = [0, 4, 2, 6, 1, 5, 3, 7]
+
+/// What a terminal gets for the lump. One of another size shows nothing.
+pub fn expected(lump: [u8]) -> str {
+    let result = ""
+    if lump.len() != 4000 { return result }
+    let signs: Vec<str> = [std.text.from_scalar(c) for c in LOW.chars()]
+    for c in 32u32..127 { signs.push(std.text.from_scalar(c)) }
+    for c in HIGH.chars() { signs.push(std.text.from_scalar(c)) }
+    for row in 0..25 {
+        let before: Option<u8> = .None
+        for column in 0..80 {
+            let character = lump[(row * 80 + column) * 2]
+            let look = lump[(row * 80 + column) * 2 + 1]
+            if before != .Some(look) {
+                let bright = if look & 8 != 0 { "9" } else { "3" }
+                let blink = if look >> 7 != 0 { ";5" } else { "" }
+                let front = COLOURS[(look & 7).to_u64()]
+                let back = COLOURS[(look >> 4 & 7).to_u64()]
+                result.push("\x1b[0;$bright$front;4$back${blink}m")
+            }
+            before = .Some(look)
+            result.push(signs[character.to_u64()])
+        }
+        // The terminal adds the CR.
+        result.push("\x1b[0m\r\n")
+    }
+    result
+}
+
+pub extern service Terminal {
+    fn posix_openpt(flags: i32) -> i32 fails { std.os.Errno } = "posix_openpt"
+    fn grantpt(fd: i32) -> i32 fails { std.os.Errno } = "grantpt"
+    fn unlockpt(fd: i32) -> i32 fails { std.os.Errno } = "unlockpt"
+    fn ptsname_r(fd: i32, mut name: [u8]) -> i32 = "ptsname_r"
+}
+
+/// What a command writes to a terminal as its standard output. Its other streams are not the terminal.
+priv fn shown(command: [str]) -> Vec<u8>
+    needs { Terminal, std.os.Libc, std.sys.Host }
+    fails { tools.Error, std.os.Errno, std.sys.IoError }
+{
+    let raw = Terminal.posix_openpt(std.os.O_RDWR)?
+    let ours = std.os.from_raw(raw)
+    defer std.os.close_quiet(move ours)
+    let name: [u8; 64] = [0; 64]
+    Terminal.grantpt(raw)?
+    Terminal.unlockpt(raw)?
+    if Terminal.ptsname_r(raw, mut name) != 0 { fail tools.Error { message: "the terminal has no name" } }
+    let theirs = std.text.from_utf8_lossy(name[0..std.slice.find_index(name) { byte => byte == 0 } ?? 64])
+    let run = std.sys.command(command[0])
+    for arg in command[1..] { run.args.push(arg.clone()) }
+    let child = std.sys.spawn_io(run, std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .File { path: theirs }
+        stderr: .Inherit
+        own_group: false
+        reset_sigpipe: true
+    })?
+    let result = std.bytes.Bytes.new()
+    let part: [u8; 4096] = [0; 4096]
+    loop {
+        let count = std.os.Fd.read(ours, mut part) catch {
+            std.os.Errno { code } => {
+                // Else the other end is closed.
+                if code != std.os.EIO {
+                    child.abort()
+                    fail std.os.Errno { code }
+                }
+                0
+            }
+        }
+        if count == 0 { break }
+        result.push_bytes(part[0..count])
+    }
+    let status = child.wait()?
+    if status != .Code(0) { fail tools.Error { message: "the command ends with $status" } }
+    result.into_vec()
+}
+
+pub fn run(args: [str]) needs { Terminal, std.os.Libc, std.sys.Host } fails { tools.Error } {
+    if args.len() < 2 { fail tools.usage(HELP) }
+    let data = files.read(args[0])?
+    let wanted = expected(wad.lump(data, "ENDOOM")?)
+    let got = shown(args[1..]) catch {
+        tools.Error { message } => fail tools.Error { message }
+        std.os.Errno { code } => fail tools.Error { message: "no terminal: error $code" }
+        std.sys.IoError { path, kind } => fail files.failure(std.sys.IoError { path, kind })
+    }
+    if got != std.bytes.of_str(wanted) {
+        let start = std.text.from_utf8_lossy(got[0..std.num.min(got.len(), 200)])
+        fail tools.Error { message: "${got.len()} bytes in place of ${wanted.len()}: ${std.json.encode(start)}" }
+    }
+}

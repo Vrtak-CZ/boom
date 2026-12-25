@@ -1,0 +1,104 @@
+namespace draw
+
+// docs/behaviour/drawing-sprites.md, "Sprite pictures", describes all of this.
+
+/// The frames that v1.9 knows, from `A` on.
+priv const MOST_FRAMES: u64 = 29
+
+/// A sprite in one position, seen from the front and then from every eighth of a turn. One without
+/// views of its own looks the same from everywhere.
+pub struct Frame { pub turns: [Turn; 8] }
+
+@derive(Copy)
+pub struct Turn {
+    pub lump: u64
+    /// In whole units. The offsets are those of the origin from the left and the top edge.
+    pub width: i32
+    pub left: i32
+    pub top: i32
+    pub mirrored: bool
+}
+
+/// The frames of all sprites, and which of them each state of `play.STATES` shows.
+priv struct Frames {
+    priv frames: Vec<Frame>
+    priv shown: Vec<Option<u64>>
+}
+
+/// Where the frames of a sprite lie in `Frames.frames`.
+@derive(Copy)
+priv struct Found {
+    priv first: u64
+    priv count: u64
+}
+
+/// Finds the pictures of all sprites that a state can show. As in v1.9 a sprite can be missing until
+/// something shows it, but one that is there has to be complete.
+priv fn find_frames(w: wad.Wad) -> Frames fails { ArtError } {
+    let .Some(start) = w.find(b"S_START") else { fail .MissingSprites }
+    let .Some(end) = w.find(b"S_END") else { fail .MissingSprites }
+    if end < start { fail .MissingSprites }
+    // v1.9 reads the size of every picture here, also of those that are no sprite's.
+    for lump in start + 1..end { picture_bytes(w, lump)? }
+    let result = Frames { frames: [], shown: [] }
+    let known: Map<u32, Found> = Map.new()
+    for state in play.STATES {
+        let name = std.bytes.load_u32_le(state.sprite, 0)
+        if !known.contains(name) {
+            let first = result.frames.len()
+            add_frames(mut result.frames, w, start + 1, end, state.sprite)?
+            known.insert(name, Found { first, count: result.frames.len() - first })
+        }
+        let found = known.get(name) catch { _ => assert false }
+        let frame = state.frame.to_u64()
+        result.shown.push(if frame < found.count { .Some(found.first + frame) } else { .None })
+    }
+    result
+}
+
+/// Adds the frames of a sprite, whose pictures lie from the lump `first` to the one before `end`.
+priv fn add_frames(mut frames: Vec<Frame>, w: wad.Wad, first: u64, end: u64, sprite: [u8; 4]) fails { ArtError } {
+    // For each frame its picture for all views, then those for each.
+    let views: Vec<[Option<Turn>; 9]> = []
+    let last = first
+    for lump in first..end {
+        let name: view [u8; 8] = w.lumps[lump].name
+        if name[0..4] != sprite { continue }
+        last = lump
+        for at in [4u64, 6] {
+            // The second pair is for the mirrored picture.
+            if at == 6 && name[at] == 0 { break }
+            let frame = name[at].to_u64().wrapping_sub('A')
+            let view = name[at + 1].to_u64().wrapping_sub('0')
+            if frame >= MOST_FRAMES || view > 8 { fail .BadSpriteName(lump) }
+            for _ in views.len()..frame + 1 { views.push([.None; 9]) }
+            if views[frame][view].is_some() { fail .BadSprite(lump) }
+            views[frame][view] = .Some(turn(w, lump, end, at == 6)?)
+        }
+    }
+    for view in views {
+        let turns: Vec<Turn> = []
+        for i in 1u64..9 {
+            // A frame has either the picture for all views or the eight others.
+            if view[0].is_some() == view[i].is_some() { fail .BadSprite(last) }
+            if view[0] is .Some(turn) { turns.push(turn) }
+            if view[i] is .Some(turn) { turns.push(turn) }
+        }
+        frames.push(Frame { turns: [turns[0], turns[1], turns[2], turns[3], turns[4], turns[5], turns[6], turns[7]] })
+    }
+}
+
+/// The picture in a lump, or, once a file was added, in the last lump with its name. As in v1.9 the
+/// mirrored view keeps its own lump. v1.9 remembers the sizes only of those before `end` and reads
+/// unrelated memory for the others. Here they are 0, so nothing shows.
+priv fn turn(w: wad.Wad, listed: u64, end: u64, mirrored: bool) -> Turn fails { ArtError } {
+    let lump = if !mirrored && w.files.len() > 1 { w.find(w.lumps[listed].name) ?? listed } else { listed }
+    if lump >= end { return Turn { lump, width: 0, left: 0, top: 0, mirrored } }
+    let data = picture_bytes(w, lump)?
+    Turn { lump, width: header(data, 0), left: header(data, 4), top: header(data, 6), mirrored }
+}
+
+/// A number in a picture's header.
+priv fn header(data: [u8], at: u64) -> i32 {
+    if at + 2 > data.len() { 0 } else { std.bytes.load_i16_le(data, at).to_i32() }
+}

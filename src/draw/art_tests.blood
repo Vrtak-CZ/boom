@@ -1,0 +1,94 @@
+namespace draw
+
+priv const SKY: [u8; 8] = b"SKY1\0\0\0\0"
+priv const SKY_FLOOR: [u8; 8] = b"F_SKY1\0\0"
+
+/// Three columns: one post of three pixels, then none in the other two.
+priv fn thin_picture() -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    for number in [3u16, 8, 0, 0, 20, 0, 27, 0, 27, 0] { data.push_u16_le(number) }
+    data.push_bytes([0, 3, 0, 7, 8, 9, 0, 255])
+    data.into_vec()
+}
+
+/// The error for a small WAD file with this picture, texture list and floors.
+priv fn art_error(move picture: Vec<u8>, move textures: Vec<u8>, move floors: Vec<[u8; 8]>)
+    -> Option<ArtError> {
+    let lumps: Vec<([u8; 8], Vec<u8>)> = [
+        (b"PICTURE\0", picture)
+        (b"E1M1\0\0\0\0", [])
+        (b"PNAMES\0\0", wad.picture_names())
+        (b"TEXTURE1", textures)
+        (b"COLORMAP", [])
+        (b"S_START\0", [])
+        (b"S_END\0\0\0", [])
+        (b"F_START\0", [])
+    ]
+    for name in move floors { lumps.push((name, [])) }
+    lumps.push((b"F_END\0\0\0", []))
+    lumps.push((b"SWATER4\0", []))
+    (try art(wad.wad_of(lumps))).err()
+}
+
+priv fn animation_error(move walls: Vec<[u8; 8]>, move floors: Vec<[u8; 8]>) -> Option<ArtError> {
+    walls.push(SKY)
+    floors.push(SKY_FLOOR)
+    art_error(thin_picture(), wad.texture_list(walls, 1), floors)
+}
+
+test "a cut picture stops nothing, whether a texture has it once or twice" {
+    for size in 0..thin_picture().len() {
+        for count in [1u16, 2] {
+            let cut = thin_picture()
+            cut.truncate(size)
+            assert art_error(cut, wad.texture_list([SKY], count), [SKY_FLOOR]) == .None
+        }
+    }
+}
+
+test "a texture with more assembled bytes than 16 bits can address is a named error" {
+    // The height, after the list's two numbers and the texture's name, 4 unused bytes and width.
+    let tall = wad.texture_list([SKY], 2)
+    tall[23] = 0x55
+    tall[22] = 0x55
+    assert art_error(thin_picture(), tall.clone(), [SKY_FLOOR]) == .None
+    tall[22] = 0x56
+    assert art_error(thin_picture(), tall, [SKY_FLOOR]) == .Some(.TextureTooLarge(0))
+}
+
+test "an animation needs its last picture after its first, and floors in the floor list" {
+    assert animation_error([], []) == .None
+    assert animation_error([b"BFALL1\0\0", b"BFALL4\0\0"], [b"LAVA1\0\0\0", b"LAVA4\0\0\0"]) == .None
+    // Without its first picture it does not count.
+    assert animation_error([b"BFALL4\0\0"], [b"LAVA4\0\0\0"]) == .None
+    assert animation_error([b"BFALL1\0\0"], []) == .Some(.BadAnimation(18))
+    assert animation_error([b"BFALL4\0\0", b"BFALL1\0\0"], []) == .Some(.BadAnimation(18))
+    assert animation_error([], [b"LAVA1\0\0\0"]) == .Some(.BadAnimation(3))
+    assert animation_error([], [b"LAVA4\0\0\0", b"LAVA1\0\0\0"]) == .Some(.BadAnimation(3))
+    assert animation_error([], [b"SWATER1\0"]) == .Some(.BadAnimation(2))
+}
+
+test "a floor animation that starts before the floor list is a named error" {
+    let w = wad.wad_of([
+        (b"PNAMES\0\0", wad.picture_names())
+        (b"PICTURE\0", [])
+        (b"TEXTURE1", wad.texture_list([SKY], 1))
+        (b"NUKAGE1\0", [])
+        (b"F_START\0", [])
+        (b"NUKAGE3\0", [])
+        (b"F_END\0\0\0", [])
+    ])
+    assert (try art(w)).err() == .Some(.BadAnimation(0))
+}
+
+test "a WAD needs the floor that means sky" {
+    assert art_error(thin_picture(), wad.texture_list([SKY], 1), []) == .Some(.MissingSky)
+}
+
+test "an animation moves on every 8 tics, counted from its place in the whole list" {
+    let animations = [Animation { first: 4, last: 6 }]
+    let shown_at: Vec<(i32, u64)> = [(0, 5), (7, 5), (8, 6), (16, 4), (24, 5)]
+    for (time, expected) in shown_at { assert shown(animations, 4, time) == expected }
+    assert shown(animations, 3, 8) == 3
+    assert shown(animations, 7, 8) == 7
+}

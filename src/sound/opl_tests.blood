@@ -1,0 +1,126 @@
+namespace sound
+
+/// Every entry is a plain instrument with one voice.
+priv fn plain_lump() -> Vec<u8> {
+    let lump = std.bytes.of_str("#OPL_II#")
+    while lump.len() < 6308 { lump.push(0) }
+    lump
+}
+
+/// A chip whose track has just started, at half of the music volume.
+priv fn playing() -> Opl {
+    let o = Opl.new(plain_lump(), 8)
+    o.start(Music { division: .None, events: [] })
+    o
+}
+
+/// The writes since the last call.
+priv fn written(mut o: Opl) -> Vec<(u8, u8)> {
+    let writes = [(w.register, w.value) for w in o.writes]
+    o.writes.clear()
+    writes
+}
+
+// The expected writes follow from docs/behaviour/opl.md by hand. Its example gives those of note 60.
+
+test "a new music volume changes sounding notes, and percussion forgets its own volume" {
+    let o = playing()
+    o.event(.On { channel: 0, note: 60, velocity: 100 })
+    o.event(.Control { channel: 15, number: 7, value: 30 })
+    o.event(.On { channel: 15, note: 35, velocity: 100 })
+    written(mut o)
+    set_volume(mut o, 8)
+    assert written(mut o) == []
+    // Both get volume 32. With 30, percussion would stay at level 42.
+    set_volume(mut o, 4)
+    assert written(mut o) == [(67, 41), (68, 41)]
+    set_volume(mut o, 15)
+    assert written(mut o) == [(67, 12), (68, 8)]
+    // The volume at the track's start, 64, still limits what the track asks for.
+    o.event(.Control { channel: 0, number: 7, value: 127 })
+    assert written(mut o) == [(67, 23)]
+    set_volume(mut o, 14)
+    assert written(mut o) == [(67, 10), (68, 10)]
+    // The music volume limits it too, and going back up gives the volume that the track asked for.
+    set_volume(mut o, 4)
+    written(mut o)
+    o.event(.Control { channel: 0, number: 7, value: 127 })
+    assert written(mut o) == []
+    // A new track takes its start volume from now, and leaves sounding notes alone.
+    set_volume(mut o, 15)
+    written(mut o)
+    o.start(Music { division: .None, events: [] })
+    o.event(.Control { channel: 0, number: 7, value: 127 })
+    assert written(mut o) == []
+    o.event(.Control { channel: 0, number: 123, value: 0 })
+    assert written(mut o) == [(176, 18)]
+}
+
+test "a new music volume goes from channel to channel, and in each from the oldest voice to the newest" {
+    let o = playing()
+    o.event(.On { channel: 0, note: 60, velocity: 100 })
+    o.event(.On { channel: 0, note: 62, velocity: 100 })
+    o.event(.Off { channel: 0, note: 60 })
+    // All other voices play once, so the first one is the next again.
+    for note in 60u8..67 {
+        o.event(.On { channel: 3, note, velocity: 100 })
+        o.event(.Off { channel: 3, note })
+    }
+    o.event(.On { channel: 0, note: 67, velocity: 100 })
+    o.event(.On { channel: 1, note: 64, velocity: 100 })
+    written(mut o)
+    set_volume(mut o, 4)
+    // As measured in DOS: voices 1 and 0 of channel 0, then voice 2 of channel 1.
+    assert [register for (register, _) in written(mut o)] == [68, 67, 69]
+}
+
+test "only the fixed note of an instrument stays above 95" {
+    // Measured in DOS: octave 7 or 6, and the frequency number 869, which is 3 * 256 + 101.
+    for (flags, octave) in [(1u8, 7u8), (0, 6)] {
+        let lump = plain_lump()
+        lump[8] = flags
+        lump[8 + 3] = 100
+        let o = Opl.new(lump, 8)
+        o.start(Music { division: .None, events: [] })
+        o.event(.On { channel: 0, note: 100, velocity: 100 })
+        let writes = written(mut o)
+        assert writes[writes.len() - 2..].to_vec() == [(160, 101), (176, 32 + octave * 4 + 3)]
+    }
+}
+
+test "a pause silences all but percussion, and the notes stay in use" {
+    let o = playing()
+    o.event(.On { channel: 0, note: 60, velocity: 100 })
+    o.event(.On { channel: 15, note: 35, velocity: 100 })
+    o.event(.On { channel: 1, note: 60, velocity: 100 })
+    // Voice 0 is now the newest, but a pause goes by the voice's number.
+    o.event(.Bend { channel: 0, low: 0, high: 64 })
+    written(mut o)
+    pause(mut o)
+    assert written(mut o) == [(176, 18), (178, 18)]
+    o.event(.Bend { channel: 0, low: 0, high: 65 })
+    assert written(mut o) == [(160, 178), (176, 50)]
+    o.event(.Off { channel: 0, note: 60 })
+    assert written(mut o) == [(176, 18)]
+}
+
+test "stopping ends the notes by channel, and the next track goes on with the free voices" {
+    let o = playing()
+    o.event(.On { channel: 3, note: 60, velocity: 100 })
+    o.event(.On { channel: 1, note: 60, velocity: 100 })
+    o.event(.On { channel: 3, note: 64, velocity: 100 })
+    o.event(.On { channel: 2, note: 60, velocity: 100 })
+    o.event(.Off { channel: 2, note: 60 })
+    written(mut o)
+    o.stop()
+    assert written(mut o) == [(177, 18), (176, 18), (178, 19)]
+    o.start(Music { division: .None, events: [] })
+    assert written(mut o) == []
+    o.event(.On { channel: 0, note: 60, velocity: 100 })
+    assert written(mut o)[12..] == [(164, 177), (180, 50)]
+    // Voice 3 still has this instrument from the track before.
+    for _ in 0..4 { o.event(.On { channel: 0, note: 60, velocity: 100 }) }
+    written(mut o)
+    o.event(.On { channel: 0, note: 60, velocity: 100 })
+    assert written(mut o) == [(163, 177), (179, 50)]
+}

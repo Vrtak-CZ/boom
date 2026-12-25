@@ -1,0 +1,102 @@
+namespace play
+
+// The rules are those of "Sight" in docs/behaviour/monsters.md.
+
+/// What is left of a view after the lines that it has met.
+priv struct Sight {
+    /// From the eyes to the place of the other object.
+    priv way: Vector
+    /// The height of the eyes.
+    priv eyes: i32
+    /// The highest and the lowest slope that still meet the other object.
+    priv top: i32
+    priv bottom: i32
+}
+
+/// Where a point is, seen from a line.
+@derive(Copy, Eq)
+priv enum Beside { Front, Back, On }
+
+/// Whether an object sees any part of another one. Only sectors and lines are in the way.
+@overflow(wrap)
+priv fn sees(l: Level, from: Mobj, to: Mobj) -> bool {
+    let pair = from.sector.index.to_u64() * l.sectors.len() + to.sector.index.to_u64()
+    if l.reject[pair / 8] & (1u8 << (pair % 8).to_u8()) != 0 { return false }
+    let eyes = from.z + from.height - (from.height >> 2)
+    let sight = Sight {
+        way: Vector { x: from.x, y: from.y, dx: to.x - from.x, dy: to.y - from.y }
+        eyes
+        top: to.z + to.height - eyes
+        bottom: to.z - eyes
+    }
+    let root: Child = if l.nodes.is_empty() { .Subsector { index: 0 } } else {
+        .Node { index: l.nodes.len().to_u32() - 1 }
+    }
+    passes(l, mut sight, root)
+}
+
+/// Whether a view gets through a part of the map.
+@overflow(wrap)
+priv fn passes(l: Level, mut sight: Sight, part: Child) -> bool {
+    match part {
+        .Subsector(index) => {
+            let subsector: view Subsector = l.subsectors[index.to_u64()]
+            for i in subsector.first..subsector.first + subsector.count {
+                if !passes_line(l, mut sight, l.segs[i.to_u64()].line) { return false }
+            }
+            true
+        }
+        .Node(index) => {
+            let node: view Node = l.nodes[index.to_u64()]
+            let line = Vector { x: node.x, y: node.y, dx: node.dx, dy: node.dy }
+            let way: view Vector = sight.way
+            let start: u64 = if side_of(line, way.x, way.y) == .Back { 1 } else { 0 }
+            let end = side_of(line, way.x + way.dx, way.y + way.dy)
+            if !passes(l, mut sight, node.children[start]) { return false }
+            if end == (if start == 1 { Beside.Back } else { Beside.Front }) { return true }
+            passes(l, mut sight, node.children[1 - start])
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn passes_line(l: Level, mut sight: Sight, id: LineId) -> bool {
+    let line: view Line = l.lines[id.index.to_u64()]
+    let wall = line_vector(l, line)
+    let way: view Vector = sight.way
+    if side_of(way, wall.x, wall.y) == side_of(way, wall.x + wall.dx, wall.y + wall.dy)
+        || side_of(wall, way.x, way.y) == side_of(wall, way.x + way.dx, way.y + way.dy) {
+        return true
+    }
+    let .Some(behind) = line.back_sector else { return false }
+    if line.flags & TWO_SIDED == 0 { return false }
+
+    let front: view Sector = l.sectors[line.front_sector.index.to_u64()]
+    let back: view Sector = l.sectors[behind.index.to_u64()]
+    // Even if both are closed.
+    if front.floor == back.floor && front.ceiling == back.ceiling { return true }
+    let top = std.num.min(front.ceiling, back.ceiling)
+    let bottom = std.num.max(front.floor, back.floor)
+    if bottom >= top { return false }
+    let fraction = fraction_before(way, wall)
+    if front.floor != back.floor {
+        sight.bottom = std.num.max(sight.bottom, math.divide(bottom - sight.eyes, fraction))
+    }
+    if front.ceiling != back.ceiling {
+        sight.top = std.num.min(sight.top, math.divide(top - sight.eyes, fraction))
+    }
+    sight.top > sight.bottom
+}
+
+/// Unlike `is_behind`, it knows points on a line, and it works in whole units.
+@overflow(wrap)
+priv fn side_of(line: Vector, x: i32, y: i32) -> Beside {
+    if line.dx == 0 || line.dy == 0 {
+        // v1.9 compares x with the height of a flat line too.
+        if x == (if line.dx == 0 { line.x } else { line.y }) { return .On }
+        return if is_behind_straight(line, x, y) { .Back } else { .Front }
+    }
+    let a = (line.dy >> 16) * ((x - line.x) >> 16)
+    let b = ((y - line.y) >> 16) * (line.dx >> 16)
+    if b < a { .Front } else if b == a { .On } else { .Back }
+}

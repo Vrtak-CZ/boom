@@ -1,0 +1,54 @@
+namespace stories
+
+pub const HELP: str = """
+Gives the reference Boom's texts between levels, so that whole texts can be compared.
+
+    build/tools stories >FILE
+
+FILE is a DeHackEd patch for the reference's option `-deh`. `build/tools compare` takes it as WORDS.
+"""
+
+/// The map or the episode before each text, and the reference's name for it.
+priv const NAMES: [(str, str); 9] = [
+    ("1 if !doom2", "E1TEXT"), ("2 if !doom2", "E2TEXT"), ("3 if !doom2", "E3TEXT")
+    ("6", "C1TEXT"), ("11", "C2TEXT"), ("20", "C3TEXT"), ("30", "C4TEXT"), ("15", "C5TEXT"), ("31", "C6TEXT")
+]
+/// The names in the cast, in their order.
+priv const FIGURES: [str; 17] = [
+    "CC_ZOMBIE", "CC_SHOTGUN", "CC_HEAVY", "CC_IMP", "CC_DEMON", "CC_LOST", "CC_CACO", "CC_HELL", "CC_BARON"
+    "CC_ARACH", "CC_PAIN", "CC_REVEN", "CC_MANCU", "CC_ARCH", "CC_SPIDER", "CC_CYBER", "CC_HERO"
+]
+
+/// Takes away the space that all lines begin with. Each line but the last ends with the two letters `\n`.
+priv fn unindented(text: str) -> str {
+    let lines = text.lines()
+    let indent = text.len()
+    for line in lines {
+        if line.trim() != "" { indent = std.num.min(indent, line.len() - std.text.trim_start(line).len()) }
+    }
+    std.text.join([if line.trim() == "" { "" } else { line[indent..].clone() } for line in lines], r"\n")
+}
+
+/// The patch, from the sources of the texts and of the cast.
+pub fn patch(stories: str, cast: str) -> str fails { tools.Error } {
+    let texts: Map<str, str> = Map.new()
+    for found in patterns.groups(r#"(?ms)^        (\S[^\n]*) => Story \{.*?text: """\n(.*?)\n *""""#, stories)? {
+        texts.insert(found[1].clone(), unindented(found[2]))
+    }
+    let result = "Patch File for DeHackEd v3.0\n# *allow-long-strings*\n# *allow-extended-strings*\n\n"
+    result.push("Doom version = 19\nPatch format = 6\n\n[STRINGS]\n")
+    for (place, name) in NAMES {
+        let .Some(text) = texts.remove(place) else { fail tools.Error { message: "there is no text for $place" } }
+        result.push("$name = $text\n")
+    }
+    if !texts.is_empty() { fail tools.Error { message: "there are more texts than the reference has" } }
+    let figures = patterns.groups(r#"\(\.\w+, "([^"]+)"\)"#, cast)?
+    if figures.len() != FIGURES.len() { fail tools.Error { message: "the cast has ${figures.len()} figures" } }
+    for i in 0..figures.len() { result.push("${FIGURES[i]} = ${figures[i][1]}\n") }
+    result
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 0 { fail tools.usage(HELP) }
+    files.print(patch(files.read_text("src/ui/stories.blood")?, files.read_text("src/ui/cast.blood")?)?)?
+}

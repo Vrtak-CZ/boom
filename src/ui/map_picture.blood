@@ -1,0 +1,277 @@
+namespace ui
+
+// docs/behaviour/automap.md, "Drawing", describes all of this.
+
+priv const BACKGROUND: u8 = 0
+priv const GRID: u8 = 104
+priv const CROSSHAIR: u8 = 96
+/// Lines by what they separate. Secret ones look solid.
+priv const SOLID: u8 = 176
+priv const TELEPORTER: u8 = 184
+priv const FLOOR_STEP: u8 = 64
+priv const CEILING_STEP: u8 = 231
+/// A line that only the computer map shows.
+priv const UNSEEN: u8 = 99
+/// The only player, each of several players, and one of these who is invisible.
+priv const ALONE: u8 = 209
+priv const PLAYERS: [u8; 4] = [112, 96, 64, 176]
+priv const INVISIBLE: u8 = 246
+/// With the cheat, lines between equal sectors, and all things.
+priv const PLAIN: u8 = 96
+priv const THING: u8 = 112
+
+/// Flags of a line.
+priv const SECRET: i32 = 32
+priv const NEVER_ON_MAP: i32 = 128
+/// The special of a teleporter that works once.
+priv const TELEPORT_ONCE: i32 = 39
+
+/// The size of a block of the map, 128 units.
+priv const BLOCK: i32 = 128 << 16
+
+/// A line between two points, in the level or on the screen.
+@derive(Copy)
+priv struct Stroke {
+    priv from: Point
+    priv to: Point
+}
+
+/// The arrow of a player who looks to the east, from the player's place.
+priv const ARROW: [Stroke; 7] = [
+    Stroke { from: Point { x: -1048576, y: 0 }, to: Point { x: 1198372, y: 0 } }
+    Stroke { from: Point { x: 1198372, y: 0 }, to: Point { x: 599186, y: 299593 } }
+    Stroke { from: Point { x: 1198372, y: 0 }, to: Point { x: 599186, y: -299593 } }
+    Stroke { from: Point { x: -1048576, y: 0 }, to: Point { x: -1348168, y: 299593 } }
+    Stroke { from: Point { x: -1048576, y: 0 }, to: Point { x: -1348168, y: -299593 } }
+    Stroke { from: Point { x: -748983, y: 0 }, to: Point { x: -1048576, y: 299593 } }
+    Stroke { from: Point { x: -748983, y: 0 }, to: Point { x: -1048576, y: -299593 } }
+]
+/// The arrow with the cheat, which has letters on it.
+priv const CHEAT_ARROW: [Stroke; 16] = [
+    Stroke { from: Point { x: -1048576, y: 0 }, to: Point { x: 1198372, y: 0 } }
+    Stroke { from: Point { x: 1198372, y: 0 }, to: Point { x: 599186, y: 199728 } }
+    Stroke { from: Point { x: 1198372, y: 0 }, to: Point { x: 599186, y: -199728 } }
+    Stroke { from: Point { x: -1048576, y: 0 }, to: Point { x: -1348168, y: 199728 } }
+    Stroke { from: Point { x: -1048576, y: 0 }, to: Point { x: -1348168, y: -199728 } }
+    Stroke { from: Point { x: -748983, y: 0 }, to: Point { x: -1048576, y: 199728 } }
+    Stroke { from: Point { x: -748983, y: 0 }, to: Point { x: -1048576, y: -199728 } }
+    Stroke { from: Point { x: -599186, y: 0 }, to: Point { x: -599186, y: -199728 } }
+    Stroke { from: Point { x: -599186, y: -199728 }, to: Point { x: -399458, y: -199728 } }
+    Stroke { from: Point { x: -399458, y: -199728 }, to: Point { x: -399458, y: 299593 } }
+    Stroke { from: Point { x: -199728, y: 0 }, to: Point { x: -199728, y: -199728 } }
+    Stroke { from: Point { x: -199728, y: -199728 }, to: Point { x: 0, y: -199728 } }
+    Stroke { from: Point { x: 0, y: -199728 }, to: Point { x: 0, y: 299593 } }
+    Stroke { from: Point { x: 199728, y: 299593 }, to: Point { x: 199728, y: -171196 } }
+    Stroke { from: Point { x: 199728, y: -171196 }, to: Point { x: 237177, y: -208645 } }
+    Stroke { from: Point { x: 237177, y: -208645 }, to: Point { x: 319565, y: -171196 } }
+]
+priv const TRIANGLE: [Stroke; 3] = [
+    Stroke { from: Point { x: -524288, y: -734000 }, to: Point { x: 1048576, y: 0 } }
+    Stroke { from: Point { x: 1048576, y: 0 }, to: Point { x: -524288, y: 734000 } }
+    Stroke { from: Point { x: -524288, y: 734000 }, to: Point { x: -524288, y: -734000 } }
+]
+
+@derive(Copy, Eq, Show)
+pub enum MapError {
+    /// v1.9 stops too.
+    BadMark { number: u64 }
+    /// The window reaches the last block of the largest world, where v1.9 draws the grid forever.
+    EndlessGrid
+}
+
+/// Draws the map over the last picture. `seen` tells for each line whether the 3D view has shown it.
+pub fn draw_map(mut screen: Vec<u8>, a: Automap, g: play.Game, seen: Vec<bool>, w: wad.Wad) fails { MapError } {
+    for i in 0..(WIDTH * HEIGHT).to_u64() { screen[i] = BACKGROUND }
+    if a.grid { draw_grid(mut screen, a, g.level.blockmap)? }
+    draw_walls(mut screen, a, g, seen)
+    if g.multiplayer {
+        for i in 0u64..4 {
+            if !a.shows_all && g.rules != .Cooperative && i != g.viewpoint { continue }
+            if g.playing[i] && g.players[i].mobj is .Some(id) {
+                draw_shape(mut screen, a, g, id, ARROW, if g.players[i].invisible != 0 { INVISIBLE } else { PLAYERS[i] })
+            }
+        }
+    } else if g.players[g.viewpoint].mobj is .Some(id) {
+        if a.step > 0 { draw_shape(mut screen, a, g, id, CHEAT_ARROW, ALONE) } else { draw_shape(mut screen, a, g, id, ARROW, ALONE) }
+    }
+    if a.step == 2 {
+        for at in 0..g.mobjs.len() {
+            let m: view play.Mobj = g.mobjs[at]
+            if !m.removed && !m.flags.no_sector { draw_shape(mut screen, a, g, play.MobjId { index: at.to_u32() }, TRIANGLE, THING) }
+        }
+    }
+    screen[(HEIGHT / 2 * WIDTH + WIDTH / 2).to_u64()] = CROSSHAIR
+    draw_marks(mut screen, a, w)?
+}
+
+/// Lines between the blocks of the map. If the window starts left of or below the first block, the first
+/// line is missing.
+@overflow(wrap)
+priv fn draw_grid(mut screen: Vec<u8>, a: Automap, map: play.Blockmap) fails { MapError } {
+    let left = a.window.x
+    let bottom = a.window.y
+    let right = left + a.window.width
+    let top = bottom + a.window.height
+    for x in grid_lines(left, right, map.x)? {
+        draw_stroke(mut screen, a, Stroke { from: Point { x, y: bottom }, to: Point { x, y: top } }, GRID)
+    }
+    for y in grid_lines(bottom, top, map.y)? {
+        draw_stroke(mut screen, a, Stroke { from: Point { x: left, y }, to: Point { x: right, y } }, GRID)
+    }
+}
+
+/// The places of the lines from one edge of the window to the other.
+@overflow(wrap)
+priv fn grid_lines(from: i32, to: i32, origin: i32) -> Vec<i32> fails { MapError } {
+    let past = (from - origin) % BLOCK
+    let at = if past == 0 { from } else { from + BLOCK - past }
+    let places: Vec<i32> = []
+    while at < to {
+        places.push(at)
+        if at > std.i32.MAX - BLOCK { fail .EndlessGrid }
+        at += BLOCK
+    }
+    places
+}
+
+priv fn draw_walls(mut screen: Vec<u8>, a: Automap, g: play.Game, seen: Vec<bool>) {
+    let l: view play.Level = g.level
+    let has_map = g.players[g.viewpoint].map != 0
+    for i in 0..l.lines.len() {
+        let line: view play.Line = l.lines[i]
+        let .Some(colour) = wall_colour(l, line, seen[i], has_map, a.step > 0) else { continue }
+        let from: view play.Vertex = l.vertices[line.from.index.to_u64()]
+        let to: view play.Vertex = l.vertices[line.to.index.to_u64()]
+        let stroke = Stroke { from: Point { x: from.x, y: from.y }, to: Point { x: to.x, y: to.y } }
+        draw_stroke(mut screen, a, stroke, colour)
+    }
+}
+
+priv fn wall_colour(l: play.Level, line: play.Line, seen: bool, has_map: bool, cheats: bool) -> Option<u8> {
+    if !cheats && line.flags & NEVER_ON_MAP != 0 { return .None }
+    if !cheats && !seen { return if has_map { .Some(UNSEEN) } else { .None } }
+    let .Some(id) = line.back_sector else { return .Some(SOLID) }
+    let front: view play.Sector = l.sectors[line.front_sector.index.to_u64()]
+    let back: view play.Sector = l.sectors[id.index.to_u64()]
+    if line.special == TELEPORT_ONCE { .Some(TELEPORTER) }
+    else if line.flags & SECRET != 0 { .Some(SOLID) }
+    else if front.floor != back.floor { .Some(FLOOR_STEP) }
+    else if front.ceiling != back.ceiling { .Some(CEILING_STEP) }
+    else if cheats { .Some(PLAIN) }
+    else { .None }
+}
+
+/// Draws lines around an object, turned with it.
+@overflow(wrap)
+priv fn draw_shape(mut screen: Vec<u8>, a: Automap, g: play.Game, id: play.MobjId, shape: [Stroke], colour: u8) {
+    let body: view play.Mobj = g.mobjs[id.index.to_u64()]
+    for part in shape {
+        let from = turned(part.from, body.angle)
+        let to = turned(part.to, body.angle)
+        let stroke = Stroke {
+            from: Point { x: from.x + body.x, y: from.y + body.y }
+            to: Point { x: to.x + body.x, y: to.y + body.y }
+        }
+        draw_stroke(mut screen, a, stroke, colour)
+    }
+}
+
+@overflow(wrap)
+priv fn turned(p: Point, angle: u32) -> Point {
+    // The table's cosine of 0 is a little below 1.
+    if angle == 0 { return p }
+    let cosine = math.cosine((angle >> 19).to_u64())
+    let sine = math.SINE[(angle >> 19).to_u64()]
+    Point {
+        x: math.multiply(p.x, cosine) - math.multiply(p.y, sine)
+        y: math.multiply(p.x, sine) + math.multiply(p.y, cosine)
+    }
+}
+
+@overflow(wrap)
+priv fn draw_marks(mut screen: Vec<u8>, a: Automap, w: wad.Wad) fails { MapError } {
+    for number in 0..a.marks.len() {
+        let .Some(mark) = a.marks[number] else { continue }
+        let at = pixel(a, mark)
+        // Room for a picture of 5 x 6 pixels, whatever its real size.
+        if at.x < 0 || at.x > WIDTH - 5 || at.y < 0 || at.y > HEIGHT - 6 { continue }
+        let .Some(lump) = w.find(std.bytes.of_str("AMMNUM$number")) else { fail .BadMark(number) }
+        let data = w.bytes(lump) catch { _ => fail .BadMark(number) }
+        let failure = (try draw.picture(mut screen, data, at.x.to_i64(), at.y.to_i64())).err()
+        // A picture without columns shows nothing.
+        if failure is .Some(e) && e != .BadSize { fail .BadMark(number) }
+    }
+}
+
+/// Draws a line of the level as far as it lies in the window.
+priv fn draw_stroke(mut screen: Vec<u8>, a: Automap, s: Stroke, colour: u8) {
+    if outside(a.window, s.from) & outside(a.window, s.to) != 0 { return }
+    let pixels = Stroke { from: pixel(a, s.from), to: pixel(a, s.to) }
+    if clipped(pixels) is .Some(part) { plot(mut screen, part, colour) }
+}
+
+/// The sides on which a point lies outside the window. A window wider than half of the world has its
+/// edges the wrong way round. A point beyond both of them then counts as above or left only.
+@overflow(wrap)
+priv fn outside(w: Window, p: Point) -> u8 {
+    let vertical: u8 = if p.y > w.y + w.height { ABOVE } else if p.y < w.y { BELOW } else { 0 }
+    let horizontal: u8 = if p.x < w.x { LEFT } else if p.x > w.x + w.width { RIGHT } else { 0 }
+    vertical | horizontal
+}
+
+/// The edges that a pixel lies beyond, in the order in which a line is cut at them.
+priv const ABOVE: u8 = 1
+priv const BELOW: u8 = 2
+priv const RIGHT: u8 = 4
+priv const LEFT: u8 = 8
+
+priv fn beyond(p: Point) -> u8 {
+    let vertical: u8 = if p.y < 0 { ABOVE } else if p.y >= HEIGHT { BELOW } else { 0 }
+    let horizontal: u8 = if p.x < 0 { LEFT } else if p.x >= WIDTH { RIGHT } else { 0 }
+    vertical | horizontal
+}
+
+/// The part of a line on the map. An end that moves to an edge changes the slope a little for the next
+/// cut. At the lower edge it moves to the last row, but by the slope up to the row below it.
+@overflow(wrap)
+priv fn clipped(s: Stroke) -> Option<Stroke> {
+    let part = s
+    loop {
+        let first = beyond(part.from)
+        let second = beyond(part.to)
+        if first & second != 0 { return .None }
+        if first | second == 0 { return .Some(part) }
+        let edges = if first != 0 { first } else { second }
+        let from: view Point = part.from
+        let dx = part.to.x - from.x
+        let dy = part.to.y - from.y
+        let cut = if edges & ABOVE != 0 { Point { x: from.x + dx * from.y / -dy, y: 0 } }
+            else if edges & BELOW != 0 { Point { x: from.x + dx * (from.y - HEIGHT) / -dy, y: HEIGHT - 1 } }
+            else if edges & RIGHT != 0 { Point { x: WIDTH - 1, y: from.y + dy * (WIDTH - 1 - from.x) / dx } }
+            else { Point { x: 0, y: from.y + dy * -from.x / dx } }
+        if first != 0 { part.from = cut } else { part.to = cut }
+    }
+}
+
+/// Sets one pixel for each step along the longer direction, both ends included.
+priv fn plot(mut screen: Vec<u8>, s: Stroke, colour: u8) {
+    let dx = s.to.x - s.from.x
+    let dy = s.to.y - s.from.y
+    let column: i32 = if dx < 0 { -1 } else { 1 }
+    let row = if dy < 0 { -WIDTH } else { WIDTH }
+    let long = std.num.max(dx.abs(), dy.abs())
+    let short = std.num.min(dx.abs(), dy.abs())
+    let (ahead, aside) = if dx.abs() > dy.abs() { (column, row) } else { (row, column) }
+    let at = s.from.y * WIDTH + s.from.x
+    let late = 2 * short - long
+    screen[at.to_u64()] = colour
+    for _ in 0..long {
+        if late >= 0 {
+            at += aside
+            late -= 2 * long
+        }
+        at += ahead
+        late += 2 * short
+        screen[at.to_u64()] = colour
+    }
+}

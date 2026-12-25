@@ -1,0 +1,191 @@
+namespace play
+
+/// Writes a value of the game to a save and reads it back. `@derive(play.Kept)` takes every field and variant, in the
+/// order of their declaration, so a new one cannot be forgotten.
+@deriver(play.derive_kept, uses: [std.Malformed])
+pub trait Kept {
+    fn pack(x: Self, mut out: buf<u8>);
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Self from {} fails { std.Malformed };
+}
+
+pub fn derive_kept(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let malformed = std.meta.declared_use(s, "std.Malformed")?
+        let b = std.meta.builder(s)
+        let x = std.meta.param(mut b, 0)
+        let (pack, unpack) = match std.meta.def_info(s, s.target).shape {
+            std.meta.DefShape.Struct { fields, .. } => {
+                let writes: Vec<std.meta.Expr> = []
+                for field in fields {
+                    let value = std.meta.field_expr(mut b, x, field.name)
+                    writes.push(pack_call(mut b, s, value))
+                }
+                let inits = unpack_fields(mut b, s, fields)
+                (std.meta.block_stmts(mut b, writes), quote { $(s.target) { ..$inits } })
+            }
+            std.meta.DefShape.Enum { variants, .. } => {
+                let writes: Vec<std.meta.MatchArm> = []
+                let reads: Vec<std.meta.MatchArm> = []
+                for i in 0..variants.len() {
+                    let v: view std.meta.Variant = variants[i]
+                    let number = std.meta.u64_lit(mut b, i)
+                    let steps: Vec<std.meta.Expr> = [pack_call(mut b, s, number)]
+                    for field in v.fields {
+                        let value = std.meta.local(mut b, "f_${field.name}")
+                        steps.push(pack_call(mut b, s, value))
+                    }
+                    let pattern = std.meta.variant_bind_pat(mut b, s.target, v.name, "f_", v.fields)
+                    let body = std.meta.block_stmts(mut b, steps)
+                    writes.push(std.meta.arm(mut b, pattern, body))
+                    let read = if v.fields.is_empty() { std.meta.enum_unit(mut b, s.target, v.name) } else {
+                        let target = s.target
+                        let name = v.name.clone()
+                        let inits = unpack_fields(mut b, s, v.fields)
+                        quote { $target.$name { ..$inits } }
+                    }
+                    let tag = std.meta.push_pat(mut b, std.meta.PatNode.U64 { value: i })
+                    reads.push(std.meta.arm(mut b, tag, read))
+                }
+                let number = unpack_call(mut b, s)
+                let r = std.meta.param(mut b, 1)
+                let tag = std.meta.local(mut b, "tag")
+                let read = quote { match $tag { ..$reads, _ => fail $malformed { at: $r.at } } }
+                let ty = std.meta.u64_ty(mut b)
+                (quote { match $x { ..$writes } }, std.meta.let_expr(mut b, "tag", ty, number, read))
+            }
+            _ => fail std.meta.Refused { field: "", reason: "Kept expects a struct or an enum" }
+        }
+        std.meta.emit(b, [
+            std.meta.ImplFn { name: "pack", overflow: .Default, body: pack }
+            std.meta.ImplFn { name: "unpack", overflow: .Default, body: unpack }
+        ])
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason }
+    }
+}
+
+priv fn pack_call(mut b: std.meta.Builder, s: std.meta.Schema, value: std.meta.Expr) -> std.meta.Expr {
+    let out = std.meta.param(mut b, 1)
+    std.meta.trait_call(mut b, s.trait_def, "pack", [
+        std.meta.CallArg { convention: .Read, value }
+        std.meta.CallArg { convention: .Inout, value: out }
+    ])
+}
+
+priv fn unpack_call(mut b: std.meta.Builder, s: std.meta.Schema) -> std.meta.Expr {
+    let bytes = std.meta.param(mut b, 0)
+    let r = std.meta.param(mut b, 1)
+    let call = std.meta.trait_call(mut b, s.trait_def, "unpack", [
+        std.meta.CallArg { convention: .Read, value: bytes }
+        std.meta.CallArg { convention: .Inout, value: r }
+    ])
+    quote { $call? }
+}
+
+priv fn unpack_fields(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>) -> Vec<std.meta.FieldInit> {
+    let inits: Vec<std.meta.FieldInit> = []
+    for field in fields {
+        let value = unpack_call(mut b, s)
+        inits.push(std.meta.FieldInit { name: field.name.clone(), value })
+    }
+    inits
+}
+
+/// Names the fields of a struct, for a test that notices new ones.
+@deriver(play.derive_listed)
+pub trait Listed { fn fields(x: Self) -> str; }
+
+pub fn derive_listed(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let b = std.meta.builder(s)
+    let names = std.text.join([field.name.clone() for field in s.fields()], " ")
+    let body = std.meta.str_lit(mut b, names)
+    std.meta.emit_one(b, "fields", .Default, body)
+}
+
+impl Kept for i8 {
+    fn pack(x: i8, mut out: buf<u8>) { bind.Pack.pack(x, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> i8 fails { std.Malformed } { bind.Pack.unpack(bytes, mut r)? }
+}
+impl Kept for i16 {
+    fn pack(x: i16, mut out: buf<u8>) { bind.Pack.pack(x, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> i16 fails { std.Malformed } { bind.Pack.unpack(bytes, mut r)? }
+}
+impl Kept for i32 {
+    fn pack(x: i32, mut out: buf<u8>) { bind.Pack.pack(x, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> i32 fails { std.Malformed } { bind.Pack.unpack(bytes, mut r)? }
+}
+impl Kept for u8 {
+    fn pack(x: u8, mut out: buf<u8>) { bind.Pack.pack(x, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> u8 fails { std.Malformed } { bind.Pack.unpack(bytes, mut r)? }
+}
+impl Kept for u32 {
+    fn pack(x: u32, mut out: buf<u8>) { bind.Pack.pack(x, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> u32 fails { std.Malformed } { bind.Pack.unpack(bytes, mut r)? }
+}
+impl Kept for u64 {
+    fn pack(x: u64, mut out: buf<u8>) { bind.Pack.pack(x, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> u64 fails { std.Malformed } { bind.Pack.unpack(bytes, mut r)? }
+}
+impl Kept for bool {
+    fn pack(x: bool, mut out: buf<u8>) { bind.Pack.pack(x, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> bool fails { std.Malformed } { bind.Pack.unpack(bytes, mut r)? }
+}
+impl Kept for str {
+    fn pack(x: str, mut out: buf<u8>) { bind.Pack.pack(x, mut out) }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> str fails { std.Malformed } { bind.Pack.unpack(bytes, mut r)? }
+}
+impl<T: Kept> Kept for Option<T> {
+    fn pack(x: Option<T>, mut out: buf<u8>) {
+        Kept.pack(x.is_some(), mut out)
+        if x is .Some(value) { value.pack(mut out) }
+    }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Option<T> fails { std.Malformed } {
+        let some: bool = Kept.unpack(bytes, mut r)?
+        if some { .Some(T.unpack(bytes, mut r)?) } else { .None }
+    }
+}
+impl<T: Kept> Kept for Vec<T> {
+    fn pack(x: Vec<T>, mut out: buf<u8>) {
+        Kept.pack(x.len(), mut out)
+        for item in x { item.pack(mut out) }
+    }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Vec<T> fails { std.Malformed } {
+        let count: u64 = Kept.unpack(bytes, mut r)?
+        let all: Vec<T> = []
+        for _ in 0..count { all.push(T.unpack(bytes, mut r)?) }
+        all
+    }
+}
+impl<T: Kept> Kept for [T; 2] {
+    fn pack(x: [T; 2], mut out: buf<u8>) { for item in x { item.pack(mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> [T; 2] fails { std.Malformed } {
+        [T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?]
+    }
+}
+impl<T: Kept> Kept for [T; 4] {
+    fn pack(x: [T; 4], mut out: buf<u8>) { for item in x { item.pack(mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> [T; 4] fails { std.Malformed } {
+        [
+            T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?,
+        ]
+    }
+}
+impl<T: Kept> Kept for [T; 6] {
+    fn pack(x: [T; 6], mut out: buf<u8>) { for item in x { item.pack(mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> [T; 6] fails { std.Malformed } {
+        [
+            T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?,
+            T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?,
+        ]
+    }
+}
+impl<T: Kept> Kept for [T; 9] {
+    fn pack(x: [T; 9], mut out: buf<u8>) { for item in x { item.pack(mut out) } }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> [T; 9] fails { std.Malformed } {
+        [
+            T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?,
+            T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?, T.unpack(bytes, mut r)?,
+            T.unpack(bytes, mut r)?,
+        ]
+    }
+}

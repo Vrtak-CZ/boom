@@ -1,0 +1,427 @@
+namespace levels
+
+pub const HELP: str = """
+Writes runs over several levels for `build/tools scenarios`: the changes of their maps, and their input.
+
+    build/tools levels DIR
+
+For each map of a run, DIR gets the edits for `edit-map` as RUN-MAP. The input is RUN.script, or RUN.demo1
+for several players or the title sequence. Every level but the last ends at an exit next to its start. Then come
+presses of use that end the intermission, and the text of DOOM II after some maps.
+"""
+
+priv const FORWARD: commands.Command = commands.Command { forward: 25 }
+priv const RUN: commands.Command = commands.Command { forward: 50 }
+priv const TURN: commands.Command = commands.Command { forward: 25, side: 10, turn: 700 }
+priv const FIRE: commands.Command = commands.Command { buttons: 1 }
+/// Far enough to take the items at the start.
+priv const TAKE: [(u64, u64, commands.Command); 1] = [(3, 6, commands.Command { forward: 10 })]
+
+priv fn weapon(number: i64) -> commands.Command {
+    commands.Command { buttons: 4 + 8 * number }
+}
+
+/// What follows a level. It ends in its last tic: with `exit`, by this command. The presses begin `wait` tics later.
+@derive(Copy)
+priv struct After {
+    priv exit: Option<commands.Command> = .None
+    priv presses: u64
+    priv wait: u64 = 0
+    /// The text of DOOM II comes too.
+    priv text: bool = false
+}
+
+/// The commands of one level and of what follows it.
+priv fn level(tics: u64, held: [(u64, u64, commands.Command)], after: After) -> Vec<commands.Command> {
+    let made = commands.play(tics, held)
+    if after.exit is .Some(exit) { made[tics - 1] = exit }
+    made.append_move(Vec.filled(after.wait, commands.WAIT))
+    for _ in 0..after.presses { made.append_move([commands.WAIT, commands.USE]) }
+    // A button that is down at the end of the intermission still counts as held in the next level.
+    made.append_move(Vec.filled(10, after.exit ?? commands.WAIT))
+    if after.text { made.append_move(commands.play(60, [(60, 60, commands.USE)])) }
+    made
+}
+
+priv fn joined(parts: [Vec<commands.Command>]) -> Vec<commands.Command> {
+    let all: Vec<commands.Command> = []
+    for part in parts { all.append_cloned(part) }
+    all
+}
+
+/// The lines of a script, from this tic on.
+priv fn lines(given: [commands.Command], first: u64 = 1) -> str {
+    let text: str = ""
+    for i in 0..given.len() {
+        if !given[i].waits() { text.push(given[i].line(first + i)) }
+    }
+    text
+}
+
+/// Things at the start of a player.
+priv fn items(x: i64, y: i64, numbers: [i64]) -> str {
+    std.text.join(["thing new x=$x y=$y number=$number" for number in numbers], "\n")
+}
+
+/// Uses an exit in this tic, then ends the intermission.
+priv fn leave(exit: u64) -> str {
+    let presses: Vec<u64> = [exit, exit + 2, exit + 4]
+    for tic in exit + 6..=exit + 16 { presses.push(tic) }
+    std.text.join(["$tic cmd 1 0 0 0 2" for tic in presses], "\n")
+}
+
+priv struct Runs {
+    /// The folder of the files, for edits that name one.
+    priv folder: str
+    priv made: Vec<files.File> = []
+}
+
+priv fn Runs.file(mut r: Runs, name: str, text: str) {
+    r.made.push(files.File { name: name.clone(), bytes: std.bytes.of_str(text) })
+}
+
+/// The player's place and angle, then more edits.
+priv fn Runs.edits(mut r: Runs, run: str, map: str, start: (i64, i64, i64), more: [str]) {
+    let (x, y, angle) = start
+    let text = "thing number=1 x=$x y=$y angle=$angle\n"
+    for edit in more { text.push("$edit\n") }
+    r.file("$run-$map", text)
+}
+
+priv fn Runs.script(mut r: Runs, run: str, parts: [Vec<commands.Command>]) {
+    let all = joined(parts)
+    r.file("$run.script", "${lines(all)}${all.len()} end\n")
+}
+
+/// Each player has the commands of all levels, or none if one is missing. `number` is that of the lump. The result
+/// is the edit that puts the demo there.
+priv fn Runs.demo(
+    mut r: Runs, run: str, game: commands.Demo, players: [Vec<commands.Command>], number: u64 = 1
+) -> str {
+    let present = [i for i in 0..players.len() if !players[i].is_empty()]
+    let given: Vec<commands.Command> = []
+    for tic in 0..players[present[0]].len() {
+        for i in present { given.push(players[i][tic]) }
+    }
+    let played = commands.Demo { players: [i.to_u8() + 1 for i in present], ..game }
+    r.made.push(files.File { name: "$run.demo$number", bytes: played.bytes(given) })
+    "lump DEMO$number ${std.path.join(r.folder, "$run.demo$number")}"
+}
+
+/// With keys, powers, armour, a backpack, 101 health and the chainsaw.
+priv fn kit() -> str {
+    items(2946, -4768, [2014, 5, 39, 13, 8, 2001, 2003, 2005, 2018, 2022, 2023, 2024, 2025, 2026, 2045])
+}
+
+priv fn single(mut r: Runs) {
+    // With the kit to E1M2, through the secret exit of E1M3 to E1M9 and back to E1M4. The player changes weapons on
+    // the way, once in the tic before the exit.
+    r.edits("shareware", "E1M1", (2946, -4768, 180), [kit()])
+    r.edits("shareware", "E1M2", (-290, 2336, 0), [])
+    r.edits("shareware", "E1M3", (-1088, -1502, 270), [])
+    r.edits("shareware", "E1M9", (456, 1335, 135), [])
+    let back = commands.Command { forward: -25, side: -10, turn: -700 }
+    r.script("shareware", [
+        level(75, [TAKE[0], (12, 12, weapon(0))], exit: .Some(commands.USE), presses: 3)
+        level(60, [(10, 14, TURN), (15, 19, back), (40, 40, weapon(2))], exit: .Some(commands.USE), presses: 3)
+        level(40, [(39, 39, weapon(0))], exit: .Some(commands.USE), presses: 3)
+        level(35, [(5, 5, weapon(4))], exit: .Some(commands.USE), presses: 3)
+        commands.play(50, [(5, 20, FORWARD)])
+    ])
+    // MAP15 has a secret exit, and so has MAP31. MAP32 leads back to MAP16. The first two show a text.
+    // The sky of MAP15 stays, although a game that starts in MAP31 has another.
+    r.edits("secret", "MAP15", (360, 992, 0), ["line special=52 special=124", items(360, 992, [2004, 2019, 2025, 40])])
+    r.edits("secret", "MAP31", (-296, -1312, 0), ["sector all ceiltex=F_SKY1"])
+    r.edits("secret", "MAP32", (32, -1752, 270), [])
+    let step = commands.Command { forward: 1 }
+    r.script("secret", [
+        level(60, [(2, 2, step), (20, 20, weapon(5)), (55, 60, RUN)], presses: 2, text: true)
+        level(39, [(31, 39, RUN)], presses: 2, text: true)
+        level(29, [(21, 29, RUN)], presses: 2)
+        commands.play(40, [(3, 9, FORWARD)])
+    ])
+    // Dead in the second level, the player starts it again with what a new player has, not with what came along, and
+    // leaves it for the third one.
+    r.edits("restart", "E1M1", (2946, -4768, 180), [kit()])
+    r.edits("restart", "E1M2", (-290, 2336, 0), ["sector all special=16"])
+    let taken = level(75, TAKE, exit: .Some(commands.USE), presses: 3)
+    r.script("restart", [
+        taken.clone()
+        level(310, [(270, 270, commands.USE)], exit: .Some(commands.USE), presses: 3)
+        commands.play(40, [])
+    ])
+    // In the second level the player walks below a crusher with a barrel, dies there, starts again and does the same.
+    r.edits("crushed", "E1M1", (2946, -4768, 180), [kit()])
+    r.edits("crushed", "E1M2", (-530, -64, 180), ["line 309 special=73", items(-660, -100, [2035])])
+    r.script("crushed", [
+        taken.clone()
+        commands.play(400, [(3, 20, FORWARD), (170, 170, commands.USE), (175, 192, FORWARD)])
+    ])
+    // In the second level the player arrives on a barrel, and survives its blast with the armour of the first one.
+    r.edits("telefrag", "E1M1", (2946, -4768, 180), [kit()])
+    r.edits("telefrag", "E1M2", (-620, -30, 0), ["line 309 special=97", items(-670, -90, [14, 2035])])
+    r.script("telefrag", [taken, commands.play(80, [(3, 20, FORWARD)])])
+}
+
+/// Runs whose scripts press keys.
+priv fn keys(mut r: Runs) {
+    // Keys for the view in the tic of the exit and in the first one of the next level, where the game also stands still.
+    // The ceilings go on to show the time of the level before.
+    r.edits("view", "E1M1", (2946, -4768, 180), ["sector all ceiltex=NUKAGE1"])
+    r.edits("view", "E1M2", (-32, -240, 90), ["sector all ceiltex=NUKAGE1"])
+    timed(mut r, "view", """
+        40 down f5|${leave(40)}|57 down f5|57 down pause|57 up pause|68 down f5|75 down pause|110 end
+        """)
+    // Keys and mouse buttons are down at an exit, and the map is open. The next level forgets them but for its first tic,
+    // until the mouse moves again.
+    r.edits("keys", "E1M1", (2946, -4768, 180), [])
+    r.edits("keys", "E1M2", (-32, -240, 90), [])
+    timed(mut r, "keys", """
+        24 down tab|33 down left|36 down up|37 down mouse3|${leave(40)}|75 mouse 0 0|85 up up|86 down mouse2
+        90 mouse 60 5|95 up mouse3|100 end
+        """)
+    // At the first exit a message shows, and another one comes in its tic. At the second one the line is locked and one
+    // waits. The keys in the first tic of the levels have an effect but no message, `f8` too, so the later `f11` shows
+    // nothing until messages are on again.
+    r.edits("messages", "E1M1", (2946, -4768, 180), [])
+    r.edits("messages", "E1M2", (-290, 2336, 0), [])
+    timed(mut r, "messages", """
+        20 down f11|40 down f11|${leave(40)}|57 down f11|62 down f11|90 down f8|92 down f8|98 down f11|${leave(100)}
+        117 down f8|125 down f11|140 down f8|145 down f11|300 end
+        """)
+    // Keys between two levels: the one held since the exit, those of the map, sizes, a pause that also presses, messages.
+    // An arrow for the map is let go there, and a pause goes on until the next level starts.
+    r.edits("between", "E1M1", (2946, -4768, 180), [])
+    r.edits("between", "E1M2", (-290, 2336, 0), [])
+    timed(mut r, "between", """
+        40 down space|45 down tab|46 up tab|50 down ctrl|51 down f|55 up ctrl|60 up space|62 down minus|62 down equals
+        64 down minus|65 down minus|66 down pause|68 down f5|70 down f8|72 down enter|75 down f11|90 down pause|110 down tab
+        112 down f|115 down left|116 down space|117 down tab|118 up space|120 down mouse1|122 down space|124 up left|126 down equals
+        127 down pause|130 up mouse1|160 down tab|200 end
+        """)
+    // The floor of E1M8 ends the episode. A pause begins in the first tic of the text and another one while the picture
+    // shows. Nothing ends the text, but the keys for the view work.
+    r.edits("floor", "E1M8", (-128, -224, 0), ["sector all special=11"])
+    timed(mut r, "floor", """
+        130 down pause|140 down minus|150 down minus|160 down f5|170 down space|180 up space|190 down ctrl|200 down f11
+        210 down pause|220 down f8|230 down tab|231 up tab|1720 down pause|1730 down equals|1740 down space|1760 end
+        """)
+}
+
+/// A script whose lines are divided by `|` too.
+priv fn timed(mut r: Runs, run: str, events: str) {
+    r.file("$run.script", "${events.replace("|", "\n")}\n")
+}
+
+priv fn endings(mut r: Runs) {
+    // The texts after MAP11 and MAP20, where every line is an exit. A pause ends the first one, but not before its time.
+    // The second one ends by a button that is held since before it began. The normal exits of MAP15 and MAP31 have none.
+    let pauses = commands.at(72, [(31, commands.PAUSE), (72, commands.PAUSE)])
+    text_after(mut r, "text11", "MAP11", pauses)
+    text_after(mut r, "text20", "MAP20", Vec.filled(60, weapon(0)))
+    text_after(mut r, "text15", "MAP15", [])
+    text_after(mut r, "text31", "MAP31", [])
+    // A secret exit of MAP02, which has none, leads to where the last exit led, so to MAP02 again.
+    r.edits("doom2", "MAP01", (216, -690, 90), [])
+    r.edits("doom2", "MAP02", (98, -320, 180), ["line special=11 special=51"])
+    r.script("doom2", [
+        level(40, [(2, 14, FORWARD)], exit: .Some(commands.USE), presses: 2)
+        level(40, [], exit: .Some(commands.USE), presses: 2)
+        commands.play(50, [(5, 30, TURN)])
+    ])
+    // Secret exits of the secret levels: E1M9 leads to itself, MAP32 to where the last exit led, or to MAP01.
+    let on = commands.play(20, [(5, 20, FORWARD)])
+    r.edits("again", "E1M9", (456, 1335, 135), ["line special=11 special=51"])
+    r.script("again", [level(35, [], exit: .Some(commands.USE), presses: 3), on.clone()])
+    r.edits("last", "MAP32", (32, -1752, 270), ["line special=52 special=124"])
+    r.script("last", [level(29, [(21, 29, RUN)], presses: 2), on])
+    // The game would end after MAP30, but its results still remember a next map, which the heading names after a secret
+    // exit. A new game from the menu then leaves MAP01 by a secret exit, which leads there.
+    for (run, special) in [("ending", 52i64), ("endsecret", 124)] {
+        r.edits(run, "MAP30", (544, 1540, 90), ["line 275 special=$special"])
+        r.edits(run, "MAP01", (216, -690, 90), ["line special=11 special=51"])
+        let before = level(20, [(1, 20, RUN)], presses: 2)
+        before.truncate(28)
+        let after = commands.play(40, [(2, 14, FORWARD), (40, 40, commands.USE)])
+        // The first command of the new game is that of tic 29.
+        let menu = "29 down escape\n29 down n\n29 down enter\n29 down enter\n"
+        r.file("$run.script", "${lines(before)}$menu${lines(after, 29)}72 end\n")
+    }
+}
+
+priv fn text_after(mut r: Runs, run: str, map: str, text: Vec<commands.Command>) {
+    let start = if map == "MAP31" { "thing number=1 x=-296 y=-1312 angle=0\n" } else { "" }
+    r.file("$run-$map", "line all special=52\n$start")
+    let left = level(20, [(3, 20, RUN)], exit: .Some(weapon(0)), presses: 2)
+    r.script(run, [left, text.clone(), commands.play(60, [])])
+}
+
+priv fn several(mut r: Runs) {
+    // Player 2 takes a chainsaw along. The next level creates this body first, so the chainsaw is heard from where
+    // player 1 was in the level before.
+    let coop = r.demo("coop", commands.Demo {}, [
+        joined([level(60, [], exit: .Some(commands.USE), presses: 3), commands.play(40, [])])
+        joined([level(60, [(3, 8, FORWARD)], presses: 3), commands.play(40, [(5, 20, TURN)])])
+    ])
+    r.edits("coop", "E1M1", (2946, -4768, 180), [
+        "thing number=2 x=2976 y=-4700 angle=180", items(2966, -4700, [2005]), coop
+    ])
+    r.edits("coop", "E1M2", (-290, 2336, 0), [
+        "thing number=2 number=0", "thing number=1 x=2800 y=-4700 angle=90 number=2", "thing new x=-290 y=2336 number=1"
+    ])
+    // Both die in the second level, where barrels stand on their starts and those of players 3 and 4 are missing. So
+    // they come back where players 3 and 4 started in the first level.
+    let starts = r.demo("starts", commands.Demo {}, [
+        joined([level(40, [], exit: .Some(commands.USE), presses: 3), commands.at(230, [(180, commands.USE)])])
+        joined([level(40, [], presses: 3), commands.at(230, [(200, commands.USE)])])
+    ])
+    r.edits("starts", "E1M1", (2946, -4768, 180), [starts])
+    r.edits("starts", "E1M2", (-290, 2336, 0), [
+        "sector all special=16", "thing number=3 gone", "thing number=4 gone", items(-290, 2336, [2035])
+        "thing number=2 x=-32 y=-240", items(-32, -240, [2035])
+    ])
+    // Player 2 dies on the floor and wants to go on in the tic in which player 1, who has armour, uses the exit. So
+    // player 2 comes back first, which draws random numbers. A new player starts with both buttons down.
+    let dead = level(150, [], exit: .Some(commands.USE), presses: 3)
+    dead.truncate(dead.len() - 10)
+    let reborn = r.demo("reborn", commands.Demo {}, [
+        joined([level(150, TAKE, exit: .Some(commands.USE), presses: 3), commands.play(40, [])])
+        joined([dead, Vec.filled(10, commands.Command { buttons: 3 }), commands.play(40, [])])
+    ])
+    r.edits("reborn", "E1M1", (2946, -4768, 180), [
+        "sector all special=16", "thing number=2 x=2976 y=-4700 angle=0", items(2946, -4768, [2019]), reborn
+    ])
+    // In a deathmatch all starts of the second level are the same place, which player 1 takes. The map lacks the own
+    // start of player 2, who gets that of the first level.
+    let arena = r.demo("arena", commands.Demo { rules: 1 }, [
+        joined([level(60, [], exit: .Some(commands.USE), presses: 3), commands.play(40, [])])
+        joined([level(60, [], presses: 3), commands.play(40, [])])
+    ])
+    r.edits("arena", "E1M1", (2946, -4768, 180), ["thing number=11 x=2946 y=-4768 angle=180", arena])
+    r.edits("arena", "E1M2", (-290, 2336, 0), ["thing number=2 gone", "thing number=11 x=-32 y=-240"])
+    // Three players wait for their results twice, seen by the last one. Player 2 dies in both levels. After the second
+    // one the sum of all frags hides them: one less than nothing, and one more because they showed before.
+    let results = r.demo("results", commands.Demo { view: 4 }, [
+        guest(TAKE, .Some(commands.USE)), guest([], .None), [], guest(TAKE, .None)
+    ])
+    r.edits("results", "E1M1", (2946, -4768, 180), [
+        "sector all special=16", items(2946, -4768, [2019, 2014, 2014, 2015]), "thing number=2 x=2976 y=-4700"
+        "thing number=4 x=2976 y=-4830", items(2976, -4830, [2019, 2014]), results
+    ])
+    r.edits("results", "E1M2", (-290, 2336, 0), [
+        "sector all special=16", items(-290, 2336, [2013]), "thing number=2 x=-32 y=-240", "thing number=4 x=-32 y=-140"
+        items(-32, -140, [2013])
+    ])
+    // In a deathmatch player 1 lands on player 2, then dies on the floor like player 4. Player 3 has armour and exits.
+    let frags = r.demo("frags", commands.Demo { rules: 1, map: 2 }, [
+        fighter([(3, 20, FORWARD)], .None), fighter([], .None), fighter(TAKE, .Some(commands.USE)), fighter([], .None)
+    ])
+    r.edits("frags", "E1M2", (-620, -30, 0), [
+        "sector all special=16", "thing number=11 x=-620 y=-30 angle=0", "thing number=2 x=-670 y=-90"
+        "thing number=3 x=-290 y=2336 angle=0", items(-290, 2336, [2019]), items(-670, -90, [14])
+        "line 309 special=97", frags
+    ])
+    // Without player 2 a game counts as one of a single player, here player 3, whose key does not stay. Player 1 pauses.
+    let third = r.demo("third", commands.Demo { view: 3 }, [
+        joined([
+            level(
+                40, [(20, 20, commands.PAUSE), (25, 25, commands.PAUSE)]
+                exit: .Some(commands.USE), presses: 3, wait: 250
+            )
+            commands.play(20, [])
+        ])
+        []
+        joined([level(40, TAKE, presses: 3, wait: 250), commands.play(20, [])])
+    ])
+    r.edits("third", "E1M1", (2946, -4768, 180), [
+        "thing number=3 x=2976 y=-4700", items(2976, -4700, [2014, 2018, 5]), third
+    ])
+    // Only player 2 ends the results and the text after MAP11.
+    let pair = r.demo("textpair", commands.Demo { map: 11 }, [
+        commands.play(140, [(3, 20, RUN)])
+        commands.at(140, [(24, commands.USE), (26, commands.USE), (110, FIRE)])
+    ])
+    r.file("textpair-MAP11", "line all special=52\n$pair\n")
+}
+
+priv fn guest(held: [(u64, u64, commands.Command)], exit: Option<commands.Command>) -> Vec<commands.Command> {
+    joined([
+        level(140, held, exit: exit, presses: 3, wait: 290)
+        level(140, held, exit: exit, presses: 3)
+        commands.play(20, [])
+    ])
+}
+
+priv fn fighter(held: [(u64, u64, commands.Command)], exit: Option<commands.Command>) -> Vec<commands.Command> {
+    joined([level(140, held, exit: exit, presses: 3, wait: 80), commands.play(20, [])])
+}
+
+/// Player 1 stands on all starts of the deathmatch, so the others always come back at their own. Each rocket of player 1
+/// kills players 3 and 4 side by side, more than 99 times in all. Player 2 finds a secret, dies of the own rockets again and
+/// again, then takes the exit. In co-op the same happens. A press ends the count of the `loser` and of the `fallen`, who dies
+/// more than 99 times while the others stand still. The others wait until it is over.
+priv fn counts(mut r: Runs, run: str, game: commands.Demo, tics: u64, wait: u64) {
+    let life: u64 = 60
+    let lives: Vec<(u64, u64, commands.Command)> = []
+    let born: u64 = 1
+    while born < tics - life {
+        lives.push((born, born + 1, FORWARD))
+        lives.push((born + 48, born + life - 3, FIRE))
+        lives.push((born + life - 2, born + life - 2, commands.USE))
+        born += life
+    }
+    let loser = level(tics, lives, exit: .Some(commands.USE), presses: 3, wait: wait)
+    let shots: Vec<(u64, u64, commands.Command)> = []
+    let returns: Vec<(u64, u64, commands.Command)> = []
+    if run != "fallen" {
+        shots = [(2, 3, FORWARD), (60, tics, FIRE)]
+        returns = [(60, tics, commands.USE)]
+    }
+    let killer = level(tics, shots, exit: .Some(commands.WAIT), presses: 3, wait: wait)
+    let victim = level(tics, returns, exit: .Some(commands.WAIT), presses: 3, wait: wait)
+    let demo = r.demo(run, game, [killer, loser, victim.clone(), victim])
+    let rockets: Vec<i64> = [2003, 8]
+    for _ in 0..20 { rockets.push(2046) }
+    r.edits(run, "E1M1", (1424, -3584, 0), [
+        "thing number=2 x=2946 y=-4768 angle=180", "thing number=3 x=1674 y=-3584 angle=0"
+        "thing number=4 x=1674 y=-3551 angle=0", "thing number=11 x=1424 y=-3584 angle=0", items(1424, -3584, rockets)
+        items(2946, -4768, [2003]), "sector 82 special=9", demo
+    ])
+}
+
+/// The demos of the title sequence take an exit too: the first one in the middle, the second one in the tic of the end
+/// marker, which forgets it, and the third one with the last command, so that it ends in the intermission. In
+/// `titleend` the first one ends in the finale.
+priv fn titles(mut r: Runs) {
+    let crossed: u64 = 9
+    let first = r.demo("title", commands.Demo { map: 2 }, [
+        joined([level(20 + crossed, [(21, 20 + crossed, RUN)], presses: 3), commands.play(30, [(5, 20, TURN)])])
+    ])
+    let last = r.demo("titleend", commands.Demo { map: 8 }, [commands.play(79, [(1, 10, RUN), (19, 19, commands.USE)])])
+    for (run, demo) in [("title", first), ("titleend", last)] {
+        let second = r.demo(run, commands.Demo { map: 2 }, [Vec.filled(crossed - 1, RUN)], 2)
+        let third = r.demo(run, commands.Demo { map: 2 }, [Vec.filled(crossed, RUN)], 3)
+        r.edits(run, "E1M2", (-530, -64, 180), ["line 309 special=52", demo.clone(), second, third])
+    }
+    r.edits("titleend", "E1M8", (-128, -224, 0), ["line 141 special=11"])
+}
+
+/// The files for this folder.
+pub fn make(folder: str) -> Vec<files.File> {
+    let r = Runs { folder: folder.clone() }
+    single(mut r)
+    keys(mut r)
+    endings(mut r)
+    several(mut r)
+    counts(mut r, "killer", commands.Demo { rules: 1 }, 1100, 130)
+    counts(mut r, "loser", commands.Demo { rules: 1, view: 2 }, 1100, 60)
+    counts(mut r, "friends", commands.Demo {}, 1100, 130)
+    counts(mut r, "fallen", commands.Demo { rules: 1, view: 2 }, 6200, 60)
+    titles(mut r)
+    r.made
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs } fails { tools.Error } {
+    if args.len() != 1 { fail tools.usage(HELP) }
+    files.write_all(args[0], make(args[0]))?
+}

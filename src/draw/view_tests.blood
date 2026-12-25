@@ -1,0 +1,14 @@
+namespace draw
+
+test "the default view at high detail" {
+    let v = View.new(9, false)
+    assert v.left == 16 && v.top == 12 && v.width == 288 && v.height == 144
+    assert v.column_angles[0] == 537395200
+    assert v.wall_light(160, 65536) == 12
+}
+
+test "a point exactly 32,768 units away has no distance" {
+    // The probes stop just short of this. The reference draws such a wall with distance 0.
+    assert wall_distance(-0x40000000, 0, 0x40000000, 0) == 0
+    assert wall_distance(0, 0x40000000, 0, -0x40000000) == 0
+}

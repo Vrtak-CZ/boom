@@ -1,0 +1,51 @@
+namespace maps
+
+/// No second side, or the end of a list in the blockmap.
+pub const NONE: i64 = 0xFFFF
+
+/// Numbers of 16 bits, of which most lumps of a map consist.
+pub fn words(numbers: [i64]) -> Vec<u8> {
+    let data: Vec<u8> = Vec.with_capacity(2 * numbers.len())
+    for number in numbers { data.push_u16_le(number.to_u16()) }
+    data
+}
+
+pub struct Side {
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub upper: str = "-"
+    pub lower: str = "-"
+    pub middle: str = "-"
+    pub sector: i64
+}
+
+pub struct Sector {
+    pub floor: i64 = 0
+    pub ceiling: i64 = 128
+    pub below: str = "FLOOR4_8"
+    pub above: str = "CEIL3_5"
+    pub light: i64 = 160
+    pub special: i64 = 0
+    pub tag: i64 = 0
+}
+
+pub fn sides(all: [Side]) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for side in all {
+        data.push_bytes(words([side.x, side.y]))
+        for name in [side.upper.clone(), side.lower.clone(), side.middle.clone()] { data.push_bytes(wad.name(name)) }
+        data.push_bytes(words([side.sector]))
+    }
+    data
+}
+
+pub fn sectors(all: [Sector]) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for sector in all {
+        data.push_bytes(words([sector.floor, sector.ceiling]))
+        data.push_bytes(wad.name(sector.below))
+        data.push_bytes(wad.name(sector.above))
+        data.push_bytes(words([sector.light, sector.special, sector.tag]))
+    }
+    data
+}

@@ -1,0 +1,184 @@
+namespace programs
+
+/// How another program runs.
+pub struct Call {
+    pub words: Vec<str>
+    /// Where it runs, or here.
+    pub folder: str = ""
+    /// `NAME=value`, or only `NAME` for a variable that it must not have.
+    pub environment: Vec<str> = []
+    pub out: std.sys.Stream = .Capture
+    pub err: std.sys.Stream = .Capture
+    /// In seconds, or 0 for a program that has limits of its own.
+    pub limit: u64 = 50
+}
+
+pub struct Ended {
+    /// As a shell counts it: 124 after the time limit, and 128 more than the signal that ended it.
+    pub status: u64
+    pub out: Vec<u8>
+    pub err: str
+}
+
+/// Nobody may see or hear what a check starts, so a program only gets a display if its call names one.
+priv const QUIET: [str; 5] = ["LC_ALL=C", "SDL_VIDEODRIVER=dummy", "SDL_AUDIODRIVER=dummy", "DISPLAY", "WAYLAND_DISPLAY"]
+
+/// Before a command, this makes the kernel end the program with the one that starts it, even if that is killed or traps.
+pub const TIED: [str; 4] = ["setpriv", "--pdeathsig", "KILL", "--"]
+
+priv fn command(call: Call) -> std.sys.Command needs { std.sys.Env } {
+    let result = std.sys.command(TIED[0])
+    result.args = words(TIED[1..], call.words)
+    result.cwd = call.folder.clone()
+    let variables: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for (name, value) in std.sys.Env.vars() { variables.insert(name.clone(), value.clone()) }
+    for changes in [QUIET[..], call.environment.view_of()] {
+        for change in changes {
+            let equals = change.find("=") ?? change.len()
+            let _ = variables.remove(change[0..equals])
+            if equals < change.len() { variables.insert(change[0..equals].clone(), change[equals + 1..].clone()) }
+        }
+    }
+    let entries: Vec<str> = []
+    variables.for_each { name, value => entries.push("$name=$value") }
+    result.env = .Some(entries)
+    result.stdout = call.out.clone()
+    result.stderr = call.err.clone()
+    result.timeout_ns = call.limit * 1_000_000_000
+    result
+}
+
+priv fn status(exit: std.sys.Exit) -> u64 {
+    match exit {
+        .Code(code) => code.to_u64()
+        .Signal(number) => 128 + number.to_u64()
+        .Unknown => 255
+    }
+}
+
+/// Runs a program to its end.
+pub fn run(call: Call) -> Ended needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let output = std.sys.run_bytes(command(call), 0) catch {
+        e => {
+            if !(e.kind is .TimedOut) { fail files.failure(e) }
+            return Ended { status: 124, out: [], err: "it takes more than ${call.limit} seconds\n" }
+        }
+    }
+    result(output)
+}
+
+/// Runs some programs beside each other, whose output all has to be captured.
+pub fn run_all(calls: [Call]) -> Vec<Ended> needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let commands: Vec<std.sys.Command> = []
+    for call in calls { commands.push(command(call)) }
+    let outputs = std.sys.run_capture_batch(commands, calls.len()) catch { e => fail files.failure(e) }
+    let ended: Vec<Ended> = []
+    for output in outputs { ended.push(result(output)) }
+    ended
+}
+
+priv fn result(output: std.sys.BytesOutput) -> Ended {
+    Ended {
+        status: if output.timed_out { 124 } else { status(output.status) }
+        out: output.stdout.clone()
+        err: std.text.from_utf8_lossy(output.stderr)
+    }
+}
+
+/// The output of a program that has to succeed.
+pub fn output(call: Call) -> Vec<u8> needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let ended = run(call)?
+    if ended.status != 0 {
+        fail tools.Error { message: "${std.text.join(call.words, " ")}: status ${ended.status}\n${ended.err}".trim() }
+    }
+    ended.out
+}
+
+/// Starts a program that runs beside this one: `defer programs.stop(move child)` has to follow.
+pub fn start(call: Call) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let c = command(call)
+    // `wait` has the time limit.
+    c.timeout_ns = 0
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: c.stdout.clone(), stderr: c.stderr.clone(), own_group: true, reset_sigpipe: false }
+    std.sys.spawn_io(c, options) catch { e => fail files.failure(e) }
+}
+
+/// Whether a program has ended.
+pub fn ended(mut child: std.sys.IoChild) -> bool fails { tools.Error } {
+    let exit = child.try_wait() catch { e => fail files.failure(e) }
+    exit is .Some(_)
+}
+
+/// The status with which a program ends, or 124 if that takes too many seconds.
+pub fn wait(mut child: std.sys.IoChild, seconds: u64) -> u64 fails { tools.Error } {
+    let exit = child.wait_within(seconds * 1_000_000_000) catch { e => fail files.failure(e) }
+    if exit is .Some(e) { status(e) } else { 124 }
+}
+
+/// Asks a program to end.
+pub fn ask(child: std.sys.IoChild) needs { std.sys.Process } {
+    // It may have ended by itself.
+    let _ = try std.sys.Process.kill(child.pid().to_u64(), 15)
+}
+
+/// Ends a program, whatever it does.
+pub fn stop(move child: std.sys.IoChild) needs { std.sys.Process } {
+    // Xvfb removes its files if it is asked.
+    if !(ended(mut child) ?? true) {
+        ask(child)
+        let _ = wait(mut child, 1) ?? 0
+    }
+    child.abort()
+}
+
+pub fn stop_all(move children: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    children.drain_with { move child => stop(move child) }
+}
+
+/// One command line from two parts.
+pub fn words(first: [str], more: [str]) -> Vec<str> {
+    let result = first.to_vec()
+    for word in more { result.push(word.clone()) }
+    result
+}
+
+pub fn pause(milliseconds: i64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.Duration { ns: milliseconds * 1_000_000 })
+}
+
+/// The seconds that a run may take, which LIMIT changes.
+pub fn limit() -> u64 needs { std.sys.Env } fails { tools.Error } {
+    let text = std.sys.Env.var_non_empty("LIMIT") ?? "50"
+    std.num.parse_u64(text) catch { _ => fail tools.Error { message: "LIMIT is not a number: $text" } }
+}
+
+pub fn absolute(path: str) -> str needs { std.sys.Fs } fails { tools.Error } {
+    std.sys.Fs.resolve(path) catch { e => fail files.failure(e) }
+}
+
+pub fn boom() -> str needs { std.sys.Env, std.sys.Fs } fails { tools.Error } {
+    absolute(std.sys.Env.var_non_empty("BOOM") ?? "build/boom")?
+}
+
+/// The reference program, next to the main checkout also if this one is a worktree.
+pub fn reference() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    absolute(compare.reference_path()?)?
+}
+
+/// The command line of another tool.
+pub fn tool(name: str, args: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let path = std.sys.Process.self_path() catch { e => fail files.failure(e) }
+    words([path, name.clone()], args)
+}
+
+/// A folder of its own for a check: `defer std.r#test.TempDir.close_quiet(move folder)` has to follow.
+pub fn folder() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { tools.Error } {
+    std.r#test.TempDir.with_prefix("boom-tools") catch { e => fail files.failure(e) }
+}
+
+/// Why a check failed, with some files from its folder, such as `err`, in which Boom's messages are.
+pub fn failure(name: str, e: tools.Error, dir: str, shown: [str]) -> tools.Error needs { std.sys.Fs } {
+    let message = "FAIL $name: ${e.message}\n"
+    for file in shown { message.push(std.text.from_utf8_lossy(std.sys.Fs.read("$dir/$file") ?? [])) }
+    tools.Error { message: message.trim() }
+}

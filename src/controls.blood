@@ -1,0 +1,223 @@
+namespace boom
+
+/// No command moves faster without `-turbo`, also with the mouse.
+priv const FASTEST: i32 = 50
+/// Turning with the keys is slow for this many tics.
+priv const SLOW_TURN_TICS: i32 = 5
+/// The buttons of a command that starts or ends a pause.
+priv const PAUSE: u8 = 0x81
+/// Those of one that saves the game. The slot comes in between.
+priv const SAVE: u8 = 0x82
+
+@derive(Copy, Eq, Show)
+priv enum Key {
+    Letter(u8)
+    Digit(u8)
+    Function(u8)
+    Mouse(u8)
+    Up
+    Down
+    Left
+    Right
+    Ctrl
+    Shift
+    Alt
+    Space
+    Enter
+    Escape
+    Tab
+    Backspace
+    Pause
+    Minus
+    Equals
+    Comma
+    Period
+    Slash
+    Semicolon
+    Quote
+    LeftBracket
+    RightBracket
+    Backslash
+    Backquote
+    /// One that scripts do not have, by its number on a PC keyboard.
+    Numbered(u8)
+}
+
+/// What a key does on the automap by the default settings.
+priv fn map_key(key: Key) -> Option<ui.MapKey> {
+    match key {
+        .Tab => .Some(.Toggle)
+        .Equals => .Some(.Closer)
+        .Minus => .Some(.Farther)
+        .Left => .Some(.Left)
+        .Right => .Some(.Right)
+        .Up => .Some(.Up)
+        .Down => .Some(.Down)
+        .Digit(0) => .Some(.Overview)
+        .Letter('f') => .Some(.Follow)
+        .Letter('g') => .Some(.Grid)
+        .Letter('m') => .Some(.Mark)
+        .Letter('c') => .Some(.Clear)
+        _ => .None
+    }
+}
+
+/// What a key means to the menus.
+priv fn menu_key(key: Key) -> ui.MenuKey {
+    match key {
+        .Up => .Up
+        .Down => .Down
+        .Left => .Left
+        .Right => .Right
+        .Enter => .Enter
+        .Escape => .Escape
+        .Backspace => .Backspace
+        .Function(number) => .Function(number)
+        .Letter(c) => .Character(c - 32)
+        .Digit(number) => .Character('0' + number)
+        .Space => .Character(' ')
+        .Minus => .Character('-')
+        .Equals => .Character('=')
+        .Comma => .Character(',')
+        .Period => .Character('.')
+        .Slash => .Character('/')
+        .Semicolon => .Character(';')
+        .Quote => .Character('\'')
+        .LeftBracket => .Character('[')
+        .RightBracket => .Character(']')
+        .Backslash => .Character('\\')
+        // Names have no letter for it.
+        .Backquote | .Ctrl | .Shift | .Alt | .Tab | .Pause | .Mouse(_) | .Numbered(_) => .Other
+    }
+}
+
+/// What the mouse does in a tic. The buttons stay as they are for the next one.
+priv struct Mouse {
+    /// Whether it has done anything, even a movement of 0, 0.
+    priv used: bool = false
+    /// To the right and to the front.
+    priv x: i32 = 0
+    priv y: i32 = 0
+    priv pressed: [bool; 3] = [false; 3]
+}
+
+/// Turns held keys and the mouse into commands, see `docs/behaviour/commands.md`.
+priv struct Controls {
+    priv held: Vec<Key> = []
+    /// The keys and mouse buttons of the settings that have some.
+    priv keys: Vec<(Setting, Key)> = []
+    /// Whether the pause key was pressed in this tic, once or more.
+    priv pauses: bool = false
+    /// How many tics in a row a turn key has been held.
+    priv turning: i32 = 0
+    priv strafe_clicks: Clicks = Clicks {}
+    priv forward_clicks: Clicks = Clicks {}
+    /// The speed of the keys in percent, 10 to 400.
+    priv turbo: i32 = 100
+}
+
+/// Watches a button for double clicks.
+priv struct Clicks {
+    priv held: bool = false
+    priv count: i32 = 0
+    /// Since the last change that was noticed.
+    priv tics: i32 = 0
+}
+
+priv fn press(mut c: Controls, key: Key) {
+    if key == .Pause { c.pauses = true }
+    if !c.holds(key) { c.held.push(key) }
+}
+
+priv fn release(mut c: Controls, key: Key) {
+    c.held.retain { held => held != key }
+}
+
+/// What a level start does. The next event of the mouse brings its buttons back. The counts of the double clicks go
+/// on.
+priv fn forget(mut c: Controls) { c.held.clear() }
+
+priv fn Controls.holds(c: Controls, key: Key) -> bool { c.held.contains(key) }
+
+/// Whether the key of a setting is held.
+priv fn Controls.does(c: Controls, setting: Setting) -> bool { c.keys.any({ pair => pair.0 == setting && c.holds(pair.1) }) }
+
+/// 1, -1, or 0 if both or neither is held.
+priv fn Controls.axis(c: Controls, plus: Setting, minus: Setting) -> i32 {
+    let value = 0
+    if c.does(plus) { value += 1 }
+    if c.does(minus) { value -= 1 }
+    value
+}
+
+/// The command for the next tic. The mouse has moved by `x` to the right and `y` to the front.
+priv fn command(mut c: Controls, x: i32, y: i32) -> play.Command {
+    let running = c.does(.KeySpeed)
+    let strafing = c.does(.KeyStrafe) || c.does(.MouseStrafe)
+    let turning = c.does(.KeyLeft) || c.does(.KeyRight)
+    c.turning = if turning { c.turning + 1 } else { 0 }
+
+    let ahead = (if running { FASTEST } else { 25 }) * c.turbo / 100
+    let forward = y + c.axis(.KeyUp, .KeyDown) * ahead
+    if c.does(.MouseForward) { forward += ahead }
+    let sideways = c.axis(.KeyStrafeRight, .KeyStrafeLeft)
+    let side = 0
+    let turn = 0
+    if strafing {
+        sideways += c.axis(.KeyRight, .KeyLeft)
+        side = x * 2
+    } else {
+        let speed = if c.turning <= SLOW_TURN_TICS { 320 } else if running { 1280 } else { 640 }
+        turn = c.axis(.KeyLeft, .KeyRight) * speed - x * 8
+    }
+    side += sideways * ((if running { 40 } else { 24 }) * c.turbo / 100)
+    // The limit for the sum, also if the mouse moves the player.
+    let fastest = FASTEST * c.turbo / 100
+
+    let buttons: u8 = 0
+    if c.does(.KeyFire) || c.does(.MouseFire) { buttons |= 1 }
+    if c.does(.KeyUse) {
+        buttons |= 2
+        c.forward_clicks.count = 0
+    }
+    for number in 1u8..=8 {
+        if c.holds(.Digit(number)) {
+            buttons |= 4 | (number - 1) << 3
+            break
+        }
+    }
+    if double_click(mut c.forward_clicks, c.does(.MouseForward)) { buttons |= 2 }
+    if double_click(mut c.strafe_clicks, c.does(.MouseStrafe)) { buttons |= 2 }
+    if std.mem.take(mut c.pauses) { buttons = PAUSE }
+
+    play.Command {
+        // The low 8 bits, so a high `-turbo` turns the way round.
+        forward: std.num.clamp(forward, -fastest, fastest).to_i8()
+        side: std.num.clamp(side, -fastest, fastest).to_i8()
+        // The low 16 bits, so a very fast mouse turns the other way.
+        turn: turn.to_i16()
+        buttons: buttons
+    }
+}
+
+/// Whether the button's second press is noticed in this tic. A change is noticed only two tics
+/// after the last one, and more than 20 tics without one start over.
+priv fn double_click(mut clicks: Clicks, held: bool) -> bool {
+    if held == clicks.held || clicks.tics < 2 {
+        clicks.tics += 1
+        if clicks.tics > 20 {
+            clicks.held = false
+            clicks.count = 0
+        }
+        return false
+    }
+    clicks.held = held
+    if held { clicks.count += 1 }
+    if clicks.count == 2 {
+        // The tics go on from the change before.
+        clicks.count = 0
+        return true
+    }
+    clicks.tics = 0
+    false
+}

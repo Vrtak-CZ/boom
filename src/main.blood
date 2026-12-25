@@ -1,0 +1,530 @@
+namespace boom
+
+priv struct Options {
+    priv iwad: str = ""
+    priv files: Vec<str> = []
+    priv lumps: str = ""
+    priv textures: str = ""
+    priv warp: Vec<str> = []
+    priv geometry: str = ""
+    priv trace: str = ""
+    priv script: str = ""
+    priv music: str = ""
+    /// The words of `--records`, or those of the run if it is not given.
+    priv records: Vec<str> = []
+    /// What `full` leaves out.
+    priv masks: Vec<trace.Mask> = []
+    priv probe: str = ""
+    priv states: str = ""
+    priv opl: str = ""
+    /// Gets the samples of the OPL chip, or the mixed pairs of a list or of a whole run.
+    priv samples: str = ""
+    priv demo: str = ""
+    priv commands: str = ""
+    priv skill: str = ""
+    priv episode: str = ""
+    /// The speed of the keys in percent.
+    priv turbo: i32 = 100
+    /// The slot of a save, from 0.
+    priv loadgame: str = ""
+    /// The rules of a game that the command line starts or loads.
+    priv rules: play.Rules = .Cooperative
+    /// After how many minutes a level with the rules of a deathmatch ends, or 0.
+    priv minutes: i32 = 0
+    priv nomonsters: bool = false
+    priv fast: bool = false
+    priv respawn: bool = false
+    priv nothings: bool = false
+    priv nowipe: bool = false
+    /// A live run opens no sound device.
+    priv nosound: bool = false
+    /// The 3D view is filled with 0 before each picture.
+    priv clear: bool = false
+    priv dump: str = ""
+    priv mix: str = ""
+    priv spans: str = ""
+    priv poses: str = ""
+    /// The settings. Without it a live run has `default.cfg`, and all others have the defaults.
+    priv config: str = ""
+    /// Gets the settings after the last tic of a scripted run, which writes none otherwise.
+    priv write_config: str = ""
+    /// Gets the 64,000 palette indexes of the screen after the last pose or tic.
+    priv screen: str = ""
+    /// Gets what a person did in a live run.
+    priv record_script: str = ""
+    priv sounds: str = ""
+    /// Gets the demo of a run in a level, with `.lmp` at its end, and the most KiB it can have.
+    priv record: str = ""
+    priv maxdemo: str = ""
+    /// All of the command line.
+    priv words: Vec<str> = []
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let args = expand(std.os.args())?
+        if args.contains("-help") {
+            std.sys.Stdio.write_out("$HELP\n")?
+            return 0
+        }
+        let options = parse(args)?
+        if options.probe != "" {
+            let requests = read_text(options.probe)?
+            let answers = probe(requests) catch {
+                Error { message } => fail Error { message: "${options.probe}, $message" }
+            }
+            std.sys.Stdio.write_out(answers)?
+            return 0
+        }
+        if options.states != "" {
+            std.sys.Fs.write(options.states, trace.states().into_vec())?
+            return 0
+        }
+        if options.opl != "" {
+            let writes = read_text(options.opl)?
+            let made = samples(writes) catch {
+                Error { message } => fail Error { message: "${options.opl}, $message" }
+            }
+            std.sys.Fs.write(options.samples, made.into_vec())?
+            return 0
+        }
+        if options.iwad == "" { options.iwad = find_iwad()? }
+        let w = load(options)?
+        if options.lumps != "" {
+            std.sys.Fs.write(options.lumps, trace.lumps(w).into_vec())?
+        } else if options.textures != "" {
+            let art = read_art(move w, options.iwad)?
+            let text = trace.textures(art) catch {
+                e => fail Error { message: "$e" }
+            }
+            std.sys.Fs.write(options.textures, text.into_vec())?
+        } else if options.spans != "" {
+            let poses = read_text(options.poses)?
+            let settings = load_settings(options.config)?
+            let art = read_art(move w, options.iwad)?
+            let r = draw.Renderer.new(drawn_size(number_of(settings, .ScreenBlocks)), number_of(settings, .DetailLevel) != 0)
+            let text = spans(mut r, art, poses, settings) catch {
+                Error { message } => fail Error { message: "${options.poses}, $message" }
+            }
+            std.sys.Fs.write(options.spans, text.into_vec())?
+            if options.screen != "" { std.sys.Fs.write(options.screen, r.screen)? }
+        } else if options.geometry != "" {
+            let map = map_name(w, warp_number(w, options.warp)?)
+            let g = play.Game {}
+            g.textures = play.textures(w) catch {
+                e => fail Error { message: "$e" }
+            }
+            g.level = play.level(w, g.textures, map) catch {
+                e => fail level_error(map, e)
+            }
+            std.sys.Fs.write(options.geometry, trace.geometry(w, g).into_vec())?
+        } else if options.commands != "" && options.demo != "" {
+            let demo = read_demo(options.demo, demo_data(w, options.demo)?)?
+            let text = command_list(demo.commands, demo.players) catch {
+                Error { message } => fail Error { message: "${options.demo}: $message" }
+            }
+            std.sys.Fs.write(options.commands, text.into_vec())?
+        } else if options.commands != "" {
+            let script = read_text(options.script)?
+            let text = try {
+                let commands: Vec<play.Command> = []
+                script_commands(w, read_script(script)?, mut commands)?
+                command_list(commands, [0])?
+            } catch {
+                Error { message } => fail Error { message: "${options.script}: $message" }
+            }
+            std.sys.Fs.write(options.commands, text.into_vec())?
+        } else if options.sounds != "" {
+            let list = read_text(options.sounds)?
+            let made = requested(w, list) catch {
+                Error { message } => fail Error { message: "${options.sounds}, $message" }
+            }
+            std.sys.Stdio.write_out(made)?
+        } else if options.mix != "" {
+            let list = read_text(options.mix)?
+            let made = mixed(w, list) catch {
+                Error { message } => fail Error { message: "${options.mix}, $message" }
+            }
+            std.sys.Fs.write(options.samples, made.into_vec())?
+        } else if options.music != "" {
+            let data = lump(w, options.music)?
+            let music = sound.music(data) catch {
+                e => fail Error { message: "${options.music}: $e" }
+            }
+            let instruments = lump(w, "GENMIDI")?
+            let settings = load_settings(options.config)?
+            let opl = sound.Opl.new(instruments, number_of(settings, .MusicVolume).to_u8())
+            let text = trace.music(w, options.music, music, move opl, config(settings), options.records)
+            std.sys.Fs.write(options.trace, text.into_vec())?
+        } else if options.trace != "" || options.dump != "" {
+            run_scripted(move w, options, load_settings(options.config)?)?
+        } else {
+            let path = if options.config == "" { "default.cfg" } else { options.config.clone() }
+            let settings = load_settings(path)?
+            provide { sdl.Sdl } { play_live(move w, options, settings, path)? }
+        }
+        0
+    } catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln("boom: $message")
+            1
+        }
+        sdl.Error { message } => {
+            std.sys.Stdio.eprintln("boom: $message")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("boom: $path: $kind")
+            1
+        }
+    }
+}
+
+priv struct Error { priv message: str }
+
+/// What a run of the game can take besides its start and its output.
+priv const LEVEL: str = "-file -timer -avg -nomonsters -fast -respawn -nothings -nowipe -clear -config --mask --records"
+priv const TRACED: str = "-file -timer -avg -nomonsters -fast -respawn -nothings -nowipe -clear -config --mask --records --samples --screen --write-config"
+
+/// The same with what only a run with a script can take.
+priv const SCRIPTED: str = "$LEVEL -warp -episode -skill -turbo -deathmatch -altdeath"
+priv const SCRIPTED_TRACED: str = "$TRACED -warp -episode -skill -turbo -deathmatch -altdeath -record -maxdemo"
+/// What a person at the window can add, without a level and with one.
+priv const LIVE: str = "-file -turbo -deathmatch -altdeath -timer -avg -nomonsters -fast -respawn -nothings -nowipe -nosound -config"
+priv const LIVE_LEVEL: str = "$LIVE -warp -episode -skill --record-script -record -maxdemo"
+
+/// The options that each kind of run needs, and those that it also takes.
+priv const RUNS: [(str, str); 25] = [
+    ("--probe", "")
+    ("--states", "")
+    ("--opl --samples", "")
+    ("-iwad", LIVE)
+    ("-iwad -playdemo", "$LIVE --record-script")
+    ("-iwad -warp", LIVE_LEVEL)
+    ("-iwad -episode", LIVE_LEVEL)
+    ("-iwad -skill", LIVE_LEVEL)
+    ("-iwad -record", LIVE_LEVEL)
+    ("-iwad -loadgame", LIVE)
+    ("-iwad --lumps", "-file")
+    ("-iwad --textures", "-file")
+    ("-iwad -warp --geometry", "-file")
+    ("-iwad --script --trace", SCRIPTED_TRACED)
+    ("-iwad --script --dump", SCRIPTED)
+    ("-iwad --music --trace", "-file -config --records")
+    ("-iwad --mix --samples", "-file")
+    ("-iwad --sounds", "-file")
+    ("-iwad --poses --spans", "-file -config --screen")
+    ("-iwad --script --commands", "-file")
+    ("-iwad -playdemo --commands", "-file")
+    ("-iwad -playdemo --trace", TRACED)
+    ("-iwad -playdemo --dump", LEVEL)
+    ("-iwad -loadgame --script --trace", "$TRACED -turbo -deathmatch -altdeath")
+    ("-iwad -loadgame --script --dump", "$LEVEL -turbo -deathmatch -altdeath")
+]
+
+/// The records of a run of the game that are built, in the order of `docs/trace.md`.
+priv const LEVEL_RECORDS: [str; 11] = ["state", "misc", "walls", "planes", "sprites", "weapon", "bar", "full", "palette", "sound", "track"]
+/// Those of a tic. All others need a picture.
+priv const TIC_RECORDS: [str; 4] = ["state", "misc", "sound", "track"]
+priv const MUSIC_RECORDS: [str; 2] = ["music", "opl"]
+
+priv fn parse(args: Vec<str>) -> Options fails { Error } {
+    let options = Options { words: args.clone() }
+    let given: Vec<str> = []
+    let list = ""
+    let at: u64 = 0
+    while at < args.len() {
+        let name = args[at].clone()
+        let values: Vec<str> = []
+        at += 1
+        while at < args.len() && !args[at].starts_with("-") {
+            values.push(args[at].clone())
+            at += 1
+        }
+        // As in v1.9 the first one counts, except for the masks, which are for tests.
+        if given.contains(name) && name != "--mask" { continue }
+        if values.contains("") { fail Error { message: "$name has an empty value" } }
+        if values.is_empty() && (name == "-file" || name == "-warp") { fail Error { message: "$name needs a value" } }
+        match name {
+            "-iwad" => options.iwad = one(name, values)?
+            "-file" => for value in values { options.files.push(value.clone()) }
+            "--lumps" => options.lumps = one(name, values)?
+            "--textures" => options.textures = one(name, values)?
+            "-warp" => for value in values { options.warp.push(value.clone()) }
+            "--geometry" => options.geometry = one(name, values)?
+            "--trace" => options.trace = one(name, values)?
+            "--script" => options.script = one(name, values)?
+            "--music" => options.music = one(name, values)?
+            "--records" => list = one(name, values)?
+            "--mask" => options.masks.push(mask(values)?)
+            "--probe" => options.probe = one(name, values)?
+            "--states" => options.states = one(name, values)?
+            "--opl" => options.opl = one(name, values)?
+            "--samples" => options.samples = one(name, values)?
+            "-playdemo" => options.demo = one(name, values)?
+            "--commands" => options.commands = one(name, values)?
+            "-skill" => options.skill = one(name, values)?
+            "-episode" => options.episode = one(name, values)?
+            "-turbo" => {
+                // v1.9 takes any word that follows for the number, also another option.
+                options.turbo = if at == args.len() && values.is_empty() { 200 } else { percent(if values.is_empty() { "" } else { one(name, values)? }) }
+                given.push(name)
+                continue
+            }
+            "-loadgame" => options.loadgame = one(name, values)?
+            // As in v1.9 `-altdeath` and `-avg` win, wherever they stand.
+            "-deathmatch" => if none(name, values)? && options.rules == .Cooperative { options.rules = .Deathmatch }
+            "-altdeath" => if none(name, values)? { options.rules = .AltDeath }
+            "-timer" => {
+                let minutes = if values.is_empty() { 0 } else { leading_number(one(name, values)?) }
+                if !given.contains("-avg") { options.minutes = minutes }
+            }
+            "-avg" => if none(name, values)? { options.minutes = 20 }
+            "-nomonsters" => options.nomonsters = none(name, values)?
+            "-fast" => options.fast = none(name, values)?
+            "-respawn" => options.respawn = none(name, values)?
+            "-nothings" => options.nothings = none(name, values)?
+            "-nowipe" => options.nowipe = none(name, values)?
+            "-nosound" => options.nosound = none(name, values)?
+            "-clear" => options.clear = none(name, values)?
+            "--dump" => options.dump = one(name, values)?
+            "--mix" => options.mix = one(name, values)?
+            "--spans" => options.spans = one(name, values)?
+            "--poses" => options.poses = one(name, values)?
+            "-config" => options.config = one(name, values)?
+            "--write-config" => options.write_config = one(name, values)?
+            "--screen" => options.screen = one(name, values)?
+            "--sounds" => options.sounds = one(name, values)?
+            "--record-script" => options.record_script = one(name, values)?
+            "-record" => options.record = one(name, values)?
+            "-maxdemo" => options.maxdemo = one(name, values)?
+            _ => fail Error { message: "no option '$name', see -help" }
+        }
+        given.push(name)
+    }
+    if !RUNS.any({ run => fits(given, run.0, run.1) }) {
+        fail Error { message: "these options do not go together, or one is missing: ${std.text.join(args, " ")}" }
+    }
+    options.records = if options.music != "" {
+        records(if list == "" { "music,opl" } else { list }, MUSIC_RECORDS)?
+    } else {
+        records(if list == "" { "state" } else { list }, LEVEL_RECORDS)?
+    }
+    options
+}
+
+/// The word after `-turbo` within its limits.
+priv fn percent(word: str) -> i32 { std.num.clamp(leading_number(word), 10, 400) }
+
+/// The number at the start of a word, or 0. More than a million is as good as that.
+priv fn leading_number(word: str) -> i32 {
+    let number: i32 = 0
+    for c in std.bytes.of_str(word) {
+        if c < '0' || c > '9' { break }
+        number = std.num.min(number * 10 + (c - '0').to_i32(), 1000000)
+    }
+    number
+}
+
+/// The value of an option that takes one.
+priv fn one(name: str, values: [str]) -> str fails { Error } {
+    if values.len() != 1 { fail Error { message: "$name needs one value, not ${values.len()}" } }
+    values[0].clone()
+}
+
+/// Whether an option without a value is on.
+priv fn none(name: str, values: [str]) -> bool fails { Error } {
+    if values.len() != 0 { fail Error { message: "$name has no value, but '${values[0]}' follows it" } }
+    true
+}
+
+/// Whether a kind of run goes with the given options. Boom can look for an IWAD itself.
+priv fn fits(given: Vec<str>, needed: str, taken: str) -> bool {
+    let needs = needed.split(" ")
+    let takes = taken.split(" ")
+    needs.all({ name => given.contains(name) || name == "-iwad" }) && given.all({ name => needs.contains(name) || takes.contains(name) })
+}
+
+/// The words of `--records`. Each comes at most once, in the order in which `built` has them.
+priv fn records(list: str, built: [str]) -> Vec<str> fails { Error } {
+    let words = list.split(",")
+    let next: u64 = 0
+    for word in words {
+        if !built.any({ known => known == word }) { fail Error { message: "--records: '$word' is no record of this run" } }
+        while next < built.len() && built[next] != word { next += 1 }
+        if next == built.len() {
+            fail Error { message: "--records: each word once, in the order ${std.text.join(built.to_vec(), ",")}" }
+        }
+        next += 1
+    }
+    words
+}
+
+/// A rectangle on the screen.
+priv fn mask(values: [str]) -> trace.Mask fails { Error } {
+    if values.len() != 4 { fail Error { message: "--mask needs X, Y, WIDTH and HEIGHT" } }
+    let x = index(value(values[0])?, draw.WIDTH + 1)?
+    let y = index(value(values[1])?, draw.HEIGHT + 1)?
+    let width = index(value(values[2])?, draw.WIDTH - x + 1)?
+    let height = index(value(values[3])?, draw.HEIGHT - y + 1)?
+    trace.Mask { x, y, width, height }
+}
+
+/// Whether the run starts in a level.
+priv fn in_level(options: Options) -> bool {
+    options.demo != "" || options.geometry == "" && (options.warp.len() > 0 || options.skill != "" || options.episode != "" || options.record != "")
+}
+
+@derive(Copy)
+priv struct MapNumber {
+    priv episode: u64 = 1
+    priv map: u64 = 1
+}
+
+/// The map that a run in a level starts with. `-warp` counts before `-episode`, of which only the first character does.
+priv fn first_map(w: wad.Wad, options: Options) -> MapNumber fails { Error } {
+    if options.warp.len() > 0 { return warp_number(w, options.warp)? }
+    if options.episode == "" { return MapNumber {} }
+    let first = options.episode.byte(0)
+    if first < '0' || first > '9' { fail Error { message: "-episode: '${options.episode}' is not a number" } }
+    MapNumber { episode: (first - '0').to_u64() }
+}
+
+/// The map that `-warp` names. As in v1.9, only the first number counts if the IWAD is DOOM II's,
+/// and only the first digit of both if it is not.
+priv fn warp_number(w: wad.Wad, warp: Vec<str>) -> MapNumber fails { Error } {
+    if warp.len() > 2 { fail Error { message: "-warp needs an episode and a map, not ${warp.len()} numbers" } }
+    let numbers: Vec<u64> = []
+    for word in warp {
+        if word.starts_with("+") { fail Error { message: "-warp: '$word' is not a number" } }
+        let number = std.num.parse_u64(word) catch { _ => fail Error { message: "-warp: '$word' is not a number" } }
+        numbers.push(number)
+    }
+    if is_doom2(w) { return MapNumber { map: numbers[0] } }
+    if warp.len() < 2 { fail Error { message: "-warp needs an episode and a map, such as 1 9" } }
+    MapNumber { episode: (warp[0].byte(0) - '0').to_u64(), map: (warp[1].byte(0) - '0').to_u64() }
+}
+
+/// The map that v1.9 starts for a number, see "Demos" in `docs/behaviour/commands.md`.
+priv fn limited(w: wad.Wad, m: MapNumber) -> MapNumber {
+    let map = std.num.max(m.map, 1)
+    if is_doom2(w) { return MapNumber { map } }
+    let episodes: u64 = if w.iwad_has(b"E3M1\0\0\0\0") { 3 } else { 1 }
+    MapNumber { episode: std.num.clamp(m.episode, 1, episodes), map: std.num.min(map, 9) }
+}
+
+/// The map behind an exit, see "Exits" in `docs/behaviour/triggers.md`. A secret exit where DOOM II has none
+/// leads to where the `last` one did. None if the game or the episode ends here.
+priv fn next_map(w: wad.Wad, m: MapNumber, exit: play.Exit, last: u64) -> Option<u64> {
+    // Without the first secret level DOOM II has no secret exits.
+    let secret = exit == .Secret && (!is_doom2(w) || w.find(b"MAP31") is .Some(_))
+    if !is_doom2(w) {
+        if m.map == 8 { return .None }
+        if secret { return .Some(9) }
+        if m.map == 9 { return .Some([4u64, 6, 7][m.episode - 1]) }
+        return .Some(m.map + 1)
+    }
+    match m.map {
+        15 if secret => .Some(31)
+        15 => .Some(16)
+        31 if secret => .Some(32)
+        31 => .Some(16)
+        32 if !secret => .Some(16)
+        _ => .Some(if secret { last } else { m.map + 1 })
+    }
+}
+
+/// Whether the game ends after a map of DOOM II. Its intermission still remembers a next one.
+priv fn ends_game(map: u64) -> bool { map == 30 }
+
+/// Whether DOOM II tells a part of its story between two maps.
+priv fn has_story(map: u64, next: u64) -> bool {
+    match map {
+        6 | 11 | 20 | 30 => true
+        15 => next == 31
+        31 => next == 32
+        _ => false
+    }
+}
+
+/// The lump that starts a map.
+priv fn map_name(w: wad.Wad, m: MapNumber) -> str {
+    if !is_doom2(w) { return "E${m.episode}M${m.map}" }
+    if m.map < 10 { "MAP0${m.map}" } else { "MAP${m.map}" }
+}
+
+/// The numbers in the name of a level.
+priv fn map_number(name: str) -> MapNumber {
+    if name.starts_with("MAP") { return MapNumber { map: digit(name, 3) * 10 + digit(name, 4) } }
+    MapNumber { episode: digit(name, 1), map: digit(name, 3) }
+}
+
+priv fn digit(name: str, at: u64) -> u64 { (name.byte(at) - '0').to_u64() }
+
+priv fn is_doom2(w: wad.Wad) -> bool { w.iwad_has(b"MAP01\0\0\0") }
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.Malformed { .. } => fail Error { message: "$path: not a text file" }
+        _ => ?
+    }
+}
+
+priv fn load(options: Options) -> wad.Wad needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let w = wad.Wad.new()
+    add_file(mut w, options.iwad)?
+    for path in options.files {
+        add_file(mut w, path)?
+    }
+    w
+}
+
+priv fn add_file(mut w: wad.Wad, path: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    w.add(move data) catch {
+        wad.Error.BadMagic | wad.Error.TruncatedHeader => fail Error { message: "$path: not a WAD file" }
+        wad.Error.TooManyEntries => fail Error { message: "$path: more than ${wad.MOST_ENTRIES} entries in a PWAD file" }
+        _ => fail Error { message: "$path: a broken WAD file" }
+    }
+}
+
+/// The pictures of the game. Without a list of textures nothing can be played, whatever else the files have.
+priv fn read_art(move w: wad.Wad, iwad: str) -> draw.Art fails { Error } {
+    if w.find(b"TEXTURE1") is .None || w.find(b"PNAMES") is .None {
+        fail Error { message: "$iwad: not the data of a whole game. An added WAD file belongs to -file" }
+    }
+    draw.art(move w) catch { e => fail Error { message: "$e" } }
+}
+
+/// Why a level does not start.
+priv fn level_error(map: str, e: play.Error) -> Error {
+    Error { message: if e == .MissingMap { "$map: the game has no such map" } else { "$map: ${e.text()}" } }
+}
+
+/// The demo in the file `NAME.lmp`, or else in the lump with this name.
+priv fn demo_data(w: wad.Wad, name: str) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let path = "$name.lmp"
+    if std.sys.Fs.exists(path)? { return std.sys.Fs.read(path)? }
+    if w.find(std.bytes.of_str(name)) is .None { fail Error { message: "$name: no file $path, and no demo in the WAD files" } }
+    lump(w, name)?.to_vec()
+}
+
+priv fn read_demo(name: str, data: [u8]) -> play.Demo fails { Error } {
+    play.demo(data) catch {
+        play.DemoError.WrongVersion { version } => fail Error { message: "$name: a demo of version $version, not 109" }
+        play.DemoError.TruncatedHeader => fail Error { message: "$name: too short for a demo" }
+        play.DemoError.NoEnd => fail Error { message: "$name: the demo has no end" }
+        play.DemoError.NoPlayers => fail Error { message: "$name: a demo without players" }
+        play.DemoError.BadViewpoint { player } => fail Error { message: "$name: a demo seen by player ${player.to_u64() + 1}, who is not in it" }
+        play.DemoError.MissingPlayer => fail Error { message: "$name: a deathmatch without a player before the last" }
+    }
+}
+
+priv fn lump(w: wad.Wad, name: str) -> [u8] from { w } fails { Error } {
+    let .Some(index) = w.find(std.bytes.of_str(name)) else {
+        fail Error { message: "$name: not in the WAD files" }
+    }
+    w.bytes(index) catch {
+        e => fail Error { message: "$name: $e" }
+    }
+}

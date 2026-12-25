@@ -1,0 +1,68 @@
+namespace replay
+
+// What the live tools do with a script or a demo that the window has recorded.
+
+/// Runs Boom without a window and returns what it prints.
+pub fn boom(args: [str]) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    programs.output(programs.Call { words: programs.words([programs.boom()?], args), limit: programs.limit()? })?
+}
+
+/// The colours that the window shows with a screen from `--screen`, by a palette of `PLAYPAL`.
+pub fn colours(iwad: str, screen: str, table: u64) -> Vec<u8> needs { std.sys.Fs } fails { tools.Error } {
+    title.colours(files.read(screen)?, wad.lump(files.read(iwad)?, "PLAYPAL")?, table)?
+}
+
+/// Whether a trace ends in the state that the window had at its end.
+pub fn same_end(trace: str, state: str) -> bool needs { std.sys.Fs } fails { tools.Error } {
+    let last = files.read_text(state)?
+    last.lines().len() == 1 && files.read_text(trace)?.ends_with("\n${last}end\n")
+}
+
+/// How many levels a trace starts.
+pub fn starts(trace: str) -> u64 needs { std.sys.Fs } fails { tools.Error } {
+    let count: u64 = 0
+    for line in files.read_text(trace)?.lines() { if line.starts_with("start ") { count += 1 } }
+    count
+}
+
+/// Compares an output of Boom, such as `screen`, with that of the reference. The answer is not kept, because a
+/// recording does not come again.
+pub fn same_reference(output: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { tools.Error } {
+    // The tool has time limits of its own.
+    let words = programs.tool("compare", programs.words([output.clone()], args))?
+    let compared = programs.run(programs.Call { words, environment: ["REFERENCE_ANSWERS="], limit: 0 })?
+    let said = std.text.from_utf8_lossy(compared.out)
+    if compared.status != 0 { fail tools.Error { message: "the reference plays it in another way\n$said${compared.err}".trim() } }
+    files.print(said)?
+}
+
+/// Fails if Boom said something in the window. SDL's disk driver says who it is and where it writes.
+pub fn silent(err: str) needs { std.sys.Fs } fails { tools.Error } {
+    for line in files.read_text(err)?.lines() {
+        if !line.starts_with("CRITICAL: ") { fail tools.Error { message: "it said something" } }
+    }
+}
+
+/// What makes SDL write the sound to a file, so that nothing can be heard. It needs 2 milliseconds for 11.6
+/// milliseconds of sound, so the queue is empty in nearly every tic.
+pub fn to_disk(file: str) -> Vec<str> {
+    ["SDL_AUDIODRIVER=disk", "SDL_DISKAUDIOFILE=$file", "SDL_DISKAUDIODELAY=2"]
+}
+
+/// The tic with which a script ends.
+pub fn tics(script: str) -> u64 needs { std.sys.Fs } fails { tools.Error } {
+    let lines = files.read_text(script)?.lines()
+    if lines.len() == 0 { fail tools.Error { message: "the script is empty" } }
+    std.num.parse_u64(lines[lines.len() - 1].split(" ")[0]) catch { _ => fail tools.Error { message: "the script has no end" } }
+}
+
+/// The number of a field in the first line of a dump that has a mark.
+pub fn field(dump: [u8], mark: str, name: str) -> i64 fails { tools.Error } {
+    for line in std.text.from_utf8_lossy(dump).lines() {
+        if !line.contains(mark) { continue }
+        for word in line.split(" ") {
+            if word.starts_with("$name=") { return std.num.parse_i64(word[name.len() + 1..]) catch { _ => fail tools.Error { message: "a bad dump: $line" } } }
+        }
+    }
+    fail tools.Error { message: "there is no $name in the dump" }
+}

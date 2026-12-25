@@ -1,0 +1,169 @@
+namespace ui
+
+/// A text on a screen of its own, over a floor picture.
+priv struct Story {
+    priv floor: str
+    priv text: str
+}
+
+/// What is told after a map, see "Text" in docs/behaviour/intermission.md. The words are Boom's own. In DOOM
+/// the number of characters says how long a text stays, so all have exactly as many as those of v1.9.
+priv fn story(doom2: bool, episode: u64, map: u64) -> Story {
+    match if doom2 { map } else { episode } {
+        1 if !doom2 => Story {
+            floor: "FLOOR4_8"
+            text: """
+            Day 1. The landing field is quiet. Both of
+            its guards are dead, and nothing else
+            moves out here. I walked around the whole
+            field and found no ship, only tracks of
+            heavy boots that end at a wall.
+
+            My radio still works. Every ten minutes
+            somebody reads out a list of numbers,
+            always the same nine. I wrote them down in
+            case they mean something to anyone.
+
+            I will now sleep for an hour. Then I go on
+            to the labs, where the signal is
+            strongest.
+            """
+        }
+        2 if !doom2 => Story {
+            floor: "SFLR6_1"
+            text: """
+            Day 2. The labs are empty. I looked into
+            every room and switched off the lights
+            behind me. The machine that sent the
+            numbers stood in the last one, next to a
+            cold cup of tea. Its clock is three weeks
+            ahead of mine.
+
+            I pulled the plug and the voice stopped. A
+            minute later it came back, from below the
+            floor this time.
+
+            There are more halls down there, and they
+            are not on the plan. I have fresh oil for
+            the lamp, bread for four days and more
+            shells than I can count.
+            """
+        }
+        3 if !doom2 => Story {
+            floor: "MFLR8_4"
+            text: """
+            Day 3. The voice is gone for good. It
+            belonged to the big one with the metal
+            legs, and that one does not talk to
+            anybody any more. The nine numbers were
+            the rooms where it kept what it had stolen
+            from us.
+
+            I went to all nine and made a list: four
+            pumps, a crane, two hundred chairs and all
+            the mail of a whole year. Your letters are
+            in the green box.
+
+            Please send a very large truck and
+            somebody who can drive it. I will be
+            waiting at the main door. My report ends
+            here, and so does my shift.
+            """
+        }
+        6 => Story {
+            floor: "SLIME16"
+            text: """
+            Week 1. The water works are ours again.
+            The pumps run, and by tonight the lower
+            streets should be dry.
+
+            I met nobody who could tell me what
+            happened. The desks look as if everybody
+            had just left for lunch. On a wall
+            somebody has drawn an arrow with chalk,
+            and below it the word "later".
+
+            I follow the arrow. It points to the old
+            part of the town, where the lamps still
+            burn. If they go out, I will return.
+            """
+        }
+        11 => Story {
+            floor: "RROCK14"
+            text: """
+            Week 2. The arrows go on. I have found
+            eleven so far, each drawn by the same
+            hand. The last one was still wet.
+            The people of this quarter are safe. They
+            had locked themselves in at the bank, two
+            hundred of them, with a piano and a good
+            supply of soup. They told me that the
+            noise at night comes from the centre and
+            that it grows louder each time.
+            A boy gave me his map of the back yards.
+            It is a lot better than mine. He has
+            marked all the places where the ground
+            shakes, and every one of them lies on one
+            straight line.
+            I have promised to bring the map back, so
+            I had better hurry. The line ends below
+            the town hall.
+            """
+        }
+        15 => Story {
+            floor: "RROCK13"
+            text: """
+            This door is on no plan. Behind it the
+            walls are blue and somebody barks orders
+            in the distance. My watch has stopped. I
+            take one quick look and come straight
+            back.
+            """
+        }
+        20 => Story {
+            floor: "RROCK07"
+            text: """
+            Week 3. Below the town hall is a shaft,
+            and the noise comes out of it. I dropped a
+            coin into it and heard no sound.
+
+            The chalk lies on the edge, used up.
+            Whoever drew the arrows went down here
+            before me and wanted to be found.
+
+            I tie my lamp to my belt now. Tell the boy
+            that his map was right in all its points.
+            """
+        }
+        30 => Story {
+            floor: "RROCK17"
+            text: """
+            Week 4. It was a wall with a face, and now
+            it is only a wall. The noise has stopped.
+            For the first time in a month I can hear
+            my own steps.
+
+            I found the one with the chalk as well: an
+            old engineer from the water works, thin,
+            tired and in a bad mood because I took so
+            long. We share the last of the soup.
+
+            She says that the shaft can be filled in
+            ten days if everyone helps with a shovel.
+            The boy gets his map back tomorrow.
+
+            Before we leave we look at them all once
+            more, one by one, and count.
+            """
+        }
+        31 => Story {
+            floor: "RROCK19"
+            text: """
+            One more door, and it is smaller than the
+            last. I hear heavy steps. This is a very
+            bad idea.
+            """
+        }
+        _ => assert false
+    }
+}

@@ -1,0 +1,70 @@
+1 down escape
+1 down mouse1
+2 up mouse1
+3 mouse 0 -31
+20 down escape
+21 mouse 40 0
+22 down escape
+23 down mouse2
+24 down escape
+25 down left
+26 mouse 0 0
+30 up left
+31 mouse 20 10
+33 up mouse2
+40 down f10
+41 mouse 50 20
+45 down mouse3
+46 mouse 10 5
+47 down n
+48 mouse 0 0
+52 up mouse3
+60 down f9
+61 mouse 0 -20
+62 mouse 0 -20
+63 mouse 0 -31
+90 down escape
+91 mouse 0 -16
+92 mouse 0 -16
+93 mouse 0 0
+94 down mouse3
+95 mouse 31 31
+101 mouse -31 31
+120 mouse 0 -30
+121 mouse 0 -1
+126 mouse 0 -31
+127 mouse 0 -31
+140 down o
+141 down enter
+142 down m
+143 down m
+144 down right
+145 down right
+146 down left
+147 down left
+148 down left
+149 down left
+150 down escape
+151 mouse 100 100
+152 mouse -99 -99
+153 mouse -7 9
+170 down shift
+171 down mouse2
+172 up mouse2
+175 down mouse2
+176 up mouse2
+200 down escape
+201 down mouse1
+202 up mouse1
+216 mouse 0 -31
+217 mouse 0 -31
+222 mouse 0 -31
+223 mouse 0 -31
+240 down mouse2
+241 up mouse2
+255 mouse 0 31
+256 mouse 0 30
+257 mouse 0 1
+262 mouse 0 31
+263 mouse 0 31
+280 end

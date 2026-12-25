@@ -1,0 +1,780 @@
+namespace boom
+
+/// What the program remembers outside the simulation.
+priv struct App {
+    /// The second position in the random numbers. Each new game starts it at 0.
+    priv random: u8 = 0
+    /// As they were in the file.
+    priv settings: Settings = Settings {}
+    priv sounds: sound.Channels = sound.Channels.new(0)
+    priv controls: Controls = Controls {}
+    priv map: ui.Automap = ui.Automap.new()
+    priv mixer: sound.Mixer = sound.Mixer.new(0, 0)
+    priv mouse: Mouse = Mouse {}
+    priv menu: ui.Menu = ui.Menu.new()
+    /// Whether the menu has ended the program. That tic does not run.
+    priv quits: bool = false
+    /// The pictures of screen wipes so far. With the finished tics they are the clock, and with those before
+    /// the last tic they count the display steps.
+    priv wiped: u64 = 0
+    priv title: Title = Title {}
+    /// The options for monsters, as the last game or demo left them.
+    priv extras: Extras = Extras {}
+    /// What the next save is called, or empty in a demo.
+    priv save_name: str = ""
+    priv pace: play.Pace = play.Pace {}
+    priv cheats: Cheats = Cheats {}
+    priv intermission: ui.Intermission = ui.Intermission.new()
+    priv finale: ui.Finale = ui.Finale.new()
+    priv recording: Recording = Recording {}
+    /// Where the last exit of a DOOM II map led to.
+    priv last_exit: u64 = 1
+}
+
+/// What the options for monsters say, which a loaded save does not change.
+@derive(Copy)
+priv struct Extras {
+    priv nomonsters: bool = false
+    priv fast: bool = false
+    priv respawn: bool = false
+}
+
+/// Draws the next random number, 0 to 255, for anything outside the simulation.
+priv fn random(mut a: App) -> i32 {
+    a.random = a.random.wrapping_add(1)
+    math.RANDOM[a.random.to_u64()].to_i32()
+}
+
+priv fn extras(options: Options) -> Extras {
+    Extras { nomonsters: options.nomonsters, fast: options.fast, respawn: options.respawn }
+}
+
+/// The game before a level starts, with everything that does not depend on the input.
+priv fn new_game(art: draw.Art, options: Options) -> play.Game fails { Error } {
+    let g = play.Game { doom2: is_doom2(art.wad), nothings: options.nothings }
+    g.shareware = !g.doom2 && !art.wad.iwad_has(b"E3M1\0\0\0\0")
+    if g.shareware && !options.files.is_empty() {
+        fail Error { message: "the shareware game takes no other WAD files. That needs the full game or Freedoom" }
+    }
+    g.nomonsters = options.nomonsters
+    g.fast = options.fast
+    g.respawn = options.respawn
+    g.rules = options.rules
+    g.time_limit = options.minutes * 60 * 35
+    g.textures = art.names.clone()
+    g.texture_heights = [texture.source.height for texture in art.textures]
+    // v1.9 reads other memory for it. The reference takes this one.
+    g.unknown_flat = play.FlatId { lump: (art.first_floor + 22).to_u32() }
+    play.find_switches(mut g) catch { e => fail Error { message: "$e" } }
+    g
+}
+
+/// The game that a demo starts, before its level.
+priv fn demo_game(art: draw.Art, options: Options, demo: play.Demo) -> play.Game fails { Error } {
+    let g = new_game(art, options)?
+    g.skill = demo.skill.to_i32() + 1
+    g.rules = demo.rules
+    // Only a traced run adds the options to what the demo asks for, see `docs/trace.md`.
+    let traced = options.trace != "" || options.dump != ""
+    g.respawn = demo.respawn || traced && options.respawn
+    g.fast = demo.fast || traced && options.fast
+    g.nomonsters = demo.nomonsters || traced && options.nomonsters
+    g.viewpoint = demo.viewpoint.to_u64()
+    g.listener = g.viewpoint
+    g.watched = g.viewpoint
+    g.playing = [false; 4]
+    for player in demo.players { g.playing[player.to_u64()] = true }
+    g.multiplayer = g.playing[1]
+    g
+}
+
+priv fn demo_map(demo: play.Demo) -> MapNumber { MapNumber { episode: demo.episode.to_u64(), map: demo.map.to_u64() } }
+
+/// Starts a new game in a level.
+priv fn start_game(mut a: App, mut s: Screen, mut g: play.Game, art: draw.Art, map: str, clock: u64) fails { Error } {
+    a.random = 0
+    a.map.open = false
+    a.map.covers = false
+    a.extras = Extras { nomonsters: g.nomonsters, fast: g.fast, respawn: g.respawn }
+    a.pace.start(g.skill, g.fast)
+    g.pace = a.pace
+    if g.skill == 5 {
+        g.respawn = true
+        g.fast = true
+    }
+    s.renderer.sky = art.sky(map) catch { e => fail Error { message: "$map: $e" } }
+    load_level(mut a, mut s, mut g, art.wad, map, clock)?
+}
+
+/// Starts the level again if a dead player wants that, once the command of the tic is built. Returns whether
+/// it did, and leaves what the sounds did in `App.sounds.changes`.
+priv fn restart(mut a: App, w: wad.Wad, mut g: play.Game, mut s: Screen, tic: u64) -> bool fails { Error } {
+    // Before the first tic of `-loadgame` there is no level.
+    if a.title.picture != "" || g.level.name == "" || !play.needs_restart(g) { return false }
+    let clock = tic - 1 + a.wiped
+    ask_for_sounds(mut a, w, mut g, clock)?
+    load_level(mut a, mut s, mut g, w, g.level.name.clone(), clock)?
+    true
+}
+
+/// Whether a level runs, and not what shows after one or in the title sequence.
+priv fn shows_level(a: App) -> bool { a.title.picture == "" && !a.intermission.on && !a.finale.on }
+
+/// Whether what follows a level is over.
+priv fn wants_level(a: App) -> bool { a.intermission.is_over() || a.finale.is_over() }
+
+/// Who plays, as far as the menus want to know.
+priv fn playing(a: App) -> ui.Playing { if a.title.on { .Nobody } else if shows_level(a) { .InLevel } else { .Between } }
+
+/// Goes through the exit that somebody has reached in the last tic, to the intermission or the finale, and from there
+/// to the next level. Returns whether that starts, like `restart`, which comes first: whoever starts the level again
+/// loses the exit.
+priv fn change_level(mut a: App, w: wad.Wad, mut g: play.Game, mut s: Screen, tic: u64) -> bool fails { Error } {
+    let clock = tic - 1 + a.wiped
+    if wants_level(a) {
+        ask_for_sounds(mut a, w, mut g, clock)?
+        a.map.covers = false
+        load_level(mut a, mut s, mut g, w, map_name(w, MapNumber { map: a.intermission.next, ..map_number(g.level.name) }), clock)?
+        return true
+    }
+    let .Some(exit) = g.level.exit else { return false }
+    // The end of a demo makes the title sequence forget it.
+    if a.title.picture != "" { return false }
+    let at = map_number(g.level.name)
+    let next = next_map(w, at, exit, a.last_exit)
+    ask_for_sounds(mut a, w, mut g, clock)?
+    // The fog of a player who comes back still sounds in the old level too.
+    play.finish_level(mut g)
+    ask_for_sounds(mut a, w, mut g, clock)?
+    g.level.exit = .None
+    // A restart leaves the map as it is. A dead player can have opened it again.
+    // What this finishes in a typed code still belongs to the level.
+    close_map(mut a, mut s, w, mut g, clock)?
+    a.map.covers = true
+    if next is .Some(map) {
+        a.last_exit = map
+        a.intermission.start(g, at.episode, at.map, map)
+        a.intermission.move_pictures(mut a.random)
+    } else {
+        start_finale(mut a, mut s, w, g) catch { e => fail Error { message: "$e" } }
+    }
+    s.started = true
+    false
+}
+
+/// Starts a level, in a new game or in one that runs. What still sounds is cut off, and the keys that are held
+/// are forgotten.
+priv fn load_level(mut a: App, mut s: Screen, mut g: play.Game, w: wad.Wad, map: str, clock: u64) fails { Error } {
+    a.intermission.on = false
+    a.finale.on = false
+    play.setup_level(mut g, w, map) catch { e => fail level_error(map, e) }
+    enter_level(mut s, g)
+    forget(mut a.controls)
+    play_sounds(mut a, w, mut g, clock) catch { e => fail Error { message: "$map: $e" } }
+}
+
+/// Tells the mixer what the sounds did before the tic runs.
+priv fn follow_changes(mut a: App, w: wad.Wad) fails { Error } {
+    a.mixer.follow(w, a.sounds.changes) catch { e => fail Error { message: "$e" } }
+}
+
+/// Runs one tic, for scripted runs and live play alike. Returns what its sounds did when they were asked
+/// for. What they did in the upkeep stays in `App.sounds.changes`.
+priv fn step(
+    mut a: App, mut s: Screen, w: wad.Wad, mut g: play.Game, tic: u64, commands: [play.Command; 4],
+) -> Vec<sound.Change> needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    a.sounds.changes.clear()
+    let in_picture = a.title.picture != ""
+    let current = commands
+    let body = g.players[g.viewpoint].mobj
+    let in_level = shows_level(a)
+    if std.mem.take(mut g.save) is .Some(slot) {
+        // The dead come back before it.
+        play.revive_players(mut g)
+        save_game(mut a, mut s, w, g, slot)?
+    }
+    if in_picture {
+        a.title.left -= 1
+        a.title.due = a.title.left == 0
+        // The pause key gets here in the few tics in which the title sequence does not take it.
+        play.follow_special(mut g, commands)
+    } else {
+        if a.title.on { current = demo_commands(mut a, mut g) }
+        if in_level {
+            // The tic after the last commands of a demo no longer counts as one.
+            g.waits = a.menu.open && !g.multiplayer && (!a.title.on || a.title.due)
+            g.finished_tics = tic - 1
+            play.tic(mut g, current)
+        } else {
+            tic_between(mut a, mut s, w, mut g, current, tic - 1 + a.wiped)?
+        }
+    }
+    // Reborn in the running level, always with the weapons of a new player.
+    if g.players[g.viewpoint].mobj != body {
+        s.face.start(play.Player {})
+        s.bar.start()
+        s.border.start()
+        s.line.start()
+    }
+    play_sounds(mut a, w, mut g, tic - 1 + a.wiped) catch { e => fail Error { message: "$e" } }
+    if g.local_death {
+        g.local_death = false
+        close_map(mut a, mut s, w, mut g, tic - 1 + a.wiped)?
+    }
+    if in_level {
+        if too_fast(g, tic, current) is .Some(player) { s.line.tell(.TooFast(player)) }
+        if std.mem.take(mut g.players[g.viewpoint].message) is .Some(message) { s.line.tell(.Game(message)) }
+        s.line.update()
+        // Also if it closed again in the same tic.
+        if std.mem.replace(mut a.map.opened, false) { s.bar.stale = true }
+        a.map.update(g)
+        let drawn = random(mut a)
+        s.face.turn(g, drawn)
+    }
+    let asked = std.mem.take(mut a.sounds.changes)
+    a.sounds.upkeep(g, tic + a.wiped)
+    asked
+}
+
+/// The player whose command is faster than keys and mouse allow. In every 32nd tic it is the next one's turn.
+priv fn too_fast(g: play.Game, tic: u64, commands: [play.Command; 4]) -> Option<u64> {
+    let player = (tic - 1) / 32 % 4
+    if (tic - 1) % 32 == 0 && g.playing[player] && commands[player].forward.to_i32() > FASTEST { .Some(player) } else { .None }
+}
+
+/// Begins the finale after the level that has ended.
+priv fn start_finale(mut a: App, mut s: Screen, w: wad.Wad, g: play.Game) fails { sound.LumpError } {
+    let at = map_number(g.level.name)
+    a.finale.start(g.doom2, at.episode, at.map, g.doom2 && ends_game(at.map))
+    a.sounds.play_track(w, if g.doom2 { b"D_READ_M" } else { b"D_VICTOR" }, true)?
+    s.started = true
+}
+
+/// Runs a tic of the intermission or the finale.
+priv fn tic_between(
+    mut a: App, mut s: Screen, w: wad.Wad, mut g: play.Game, commands: [play.Command; 4], clock: u64,
+) fails { Error } {
+    play.tic_between(mut g, commands)
+    try {
+        play_sounds(mut a, w, mut g, clock)?
+        if a.finale.on {
+            let change = a.finale.turn(mut g)
+            if change != .None { s.started = true }
+            if change == .Cast { a.sounds.play_track(w, b"D_EVIL\0\0", true)? }
+            if change == .Picture && a.finale.episode == 3 { a.sounds.play_track(w, b"D_BUNNY\0", false)? }
+            return
+        }
+        if a.intermission.tic == 0 { a.sounds.play_track(w, if g.doom2 { b"D_DM2INT" } else { b"D_INTER\0" }, true)? }
+        a.intermission.turn(mut g, commands)
+        play_sounds(mut a, w, mut g, clock)?
+        a.intermission.move_pictures(mut a.random)
+        if a.intermission.is_over() && g.doom2 && has_story(map_number(g.level.name).map, a.intermission.next) {
+            a.intermission.on = false
+            start_finale(mut a, mut s, w, g)?
+        }
+    } catch { e => fail Error { message: "$e" } }
+}
+
+/// Lets the last words of the finale sound. v1.9 asks for these shots when it draws, so after the upkeep of the tic.
+/// `App.sounds.changes` has what became of them.
+priv fn shoot(mut a: App, w: wad.Wad, mut g: play.Game, clock: u64) fails { Error } {
+    a.sounds.changes.clear()
+    if !a.finale.on || !a.finale.shoots() { return }
+    play.start_sound(mut g, .Pistol, .None)
+    try {
+        play_sounds(mut a, w, mut g, clock)?
+        a.mixer.follow(w, a.sounds.changes)?
+    } catch { e => fail Error { message: "$e" } }
+}
+
+/// Starts a tic after its events: does what the menus and other keys ask for, then goes on in the title sequence or starts a level
+/// if something wants that. Returns whether a level has started. What the sounds and the music did until then is
+/// in `App.sounds.changes`.
+priv fn begin(
+    mut a: App, mut s: Screen, mut g: play.Game, art: draw.Art, options: Options, tic: u64,
+) -> bool needs { std.sys.Fs } fails { Error } {
+    a.sounds.changes.clear()
+    let clock = tic - 1 + a.wiped
+    let chosen: Option<ui.Wish> = .None
+    for wish in std.mem.take(mut a.menu.wishes) {
+        if wish.starts() { chosen = .Some(wish) }
+        carry_out(mut a, mut s, art.wad, mut g, clock, wish)?
+        if a.quits { break }
+    }
+    // As in v1.9 only one of these happens in a tic, and the others are lost. A save is the last of them.
+    let save = std.mem.take(mut g.save)
+    let starts = if a.quits {
+        false
+    } else if a.title.on && a.title.due {
+        next_entry(mut a, mut s, mut g, art, options, tic)?
+    } else if restart(mut a, art.wad, mut g, mut s, tic)? {
+        true
+    } else if chosen is .Some(.NewGame { episode, map, skill }) {
+        start_chosen(mut a, mut s, mut g, art, options, MapNumber { episode, map }, skill, clock)?
+        true
+    } else if chosen is .Some(.Load { slot }) {
+        g.level.exit = .None
+        load_game(mut a, mut s, mut g, art, slot, clock)?
+    } else {
+        // An exit and the end of an intermission come before a save, also if no level starts yet.
+        if g.level.exit is .None && !wants_level(a) { g.save = save }
+        change_level(mut a, art.wad, mut g, mut s, tic)?
+    }
+    follow_changes(mut a, art.wad)?
+    starts
+}
+
+/// Starts the game that a person has chosen in the menu or by a code.
+priv fn start_chosen(
+    mut a: App, mut s: Screen, mut g: play.Game, art: draw.Art, options: Options, number: MapNumber, skill: i32, clock: u64,
+) fails { Error } {
+    ask_for_sounds(mut a, art.wad, mut g, clock)?
+    if g.paused { a.sounds.pause_track(false) }
+    let animated = g.level.animated
+    g = play.Game { leftovers: g.leftovers, ..new_game(art, options)? }
+    // The options for the monsters last only for a game that starts with the program.
+    g.nomonsters = false
+    g.fast = false
+    g.respawn = false
+    g.rules = .Cooperative
+    g.skill = skill
+    g.level.animated = animated
+    a.title.on = false
+    a.title.picture = ""
+    start_game(mut a, mut s, mut g, art, map_name(art.wad, limited(art.wad, number)), clock)?
+}
+
+/// Does what the menus and other keys ask for. The sounds so far come before a change of a volume and the end.
+priv fn carry_out(mut a: App, mut s: Screen, w: wad.Wad, mut g: play.Game, clock: u64, wish: ui.Wish) fails { Error } {
+    match wish {
+        .Sound(sound) => play.start_sound(mut g, sound, .None)
+        .Resize { .. } | .Detail | .Brighten => change_view(mut s, wish, w)?
+        .ToggleMessages => s.line.toggle()
+        .RepeatMessage => s.line.repeat()
+        .Tell { message } => s.line.tell(message)
+        .Watch => watch_next(mut g)
+        .Cheat(cheat) => s.line.tell(.Cheat { cheat, on: play.cheat(mut g, cheat) })
+        .Track { number } => {
+            ask_for_sounds(mut a, w, mut g, clock)?
+            let found = a.sounds.play_numbered_track(w, number) catch { e => fail Error { message: "$e" } }
+            s.line.tell(.Track(found))
+        }
+        .Effects { louder } => {
+            ask_for_sounds(mut a, w, mut g, clock)?
+            a.sounds.setting = math.slide(a.sounds.setting, louder, 15)
+        }
+        .Music { louder } => {
+            ask_for_sounds(mut a, w, mut g, clock)?
+            a.sounds.change_track_volume(louder)
+        }
+        // `begin` starts one after all of them.
+        .NewGame { .. } | .Load { .. } => {}
+        .EndGame => {
+            // The demos of the title sequence would destroy it in v1.9.
+            if a.recording.path != "" { fail end_recording(mut a.recording) }
+            a.title = Title { on: true }
+        }
+        .Quit => {
+            ask_for_sounds(mut a, w, mut g, clock)?
+            a.quits = true
+        }
+    }
+}
+
+/// Closes the map if it is open, at a death or an exit. As in v1.9 the codes take that for a key with the number 0. What
+/// it finishes acts at once, but a new game waits for the next tic.
+priv fn close_map(mut a: App, mut s: Screen, w: wad.Wad, mut g: play.Game, clock: u64) fails { Error } {
+    if !a.map.open { return }
+    a.map.open = false
+    show_codes(mut a, g, 0)
+    for wish in std.mem.take(mut a.menu.wishes) {
+        if wish is .NewGame { .. } { a.menu.wishes.push(wish) } else { carry_out(mut a, mut s, w, mut g, clock, wish)? }
+    }
+}
+
+/// Gives the channels what the program asked for so far, between two tics.
+priv fn ask_for_sounds(mut a: App, w: wad.Wad, mut g: play.Game, clock: u64) fails { Error } {
+    play_sounds(mut a, w, mut g, clock) catch { e => fail Error { message: "$e" } }
+}
+
+/// Gives a key that goes down or up to the menus, then to the automap and the controls, until one takes it. The
+/// typed codes see it before the map does. The menus do not learn of letting go. The mouse gets its turn in
+/// `next_command`.
+priv fn change(mut a: App, w: wad.Wad, g: play.Game, key: Key, down: bool) needs { std.sys.Fs } fails { Error } {
+    if key is .Mouse(number) {
+        a.mouse.used = true
+        a.mouse.pressed[number.to_u64() - 1] = down
+        return
+    }
+    if down {
+        let taken = a.menu.press(w, g, menu_key(key), playing(a), a.map.open) catch { e => fail Error { message: "$e" } }
+        read_slots(mut a.menu)
+        if taken { return }
+    }
+    if title_takes(a, g) {
+        if down { title_key(mut a, g, key) }
+        return
+    }
+    if down && shows_level(a) && key == .Function(12) && a.title.single && a.title.on { a.menu.wishes.push(.Watch) }
+    if down && a.finale.shows_cast() {
+        if a.finale.kill(g) is .Some(sound) { a.menu.wishes.push(.Sound(sound)) }
+        return
+    }
+    // Typed codes and the map take keys only in a level.
+    if down && shows_level(a) { type_key(mut a, g, key) }
+    let action = map_key(key)
+    if action is .Some(wanted) && shows_level(a) {
+        if !down { a.map.release(wanted) } else if a.map.press(g, wanted) {
+            if a.map.message(wanted) is .Some(message) { a.menu.wishes.push(.Tell(message)) }
+            return
+        }
+    }
+    if down { press(mut a.controls, key) } else { release(mut a.controls, key) }
+    if down && key == .Enter { a.menu.wishes.push(.RepeatMessage) }
+}
+
+/// Ends the events of a tic: the mouse has its turn, and what is held then makes the command.
+priv fn next_command(mut a: App, w: wad.Wad, g: play.Game, tic: u64) -> play.Command needs { std.sys.Fs } fails { Error } {
+    let x = 0
+    let y = 0
+    if a.mouse.used {
+        let clock = tic - 1 + a.wiped
+        let taken = a.menu.move_mouse(w, g, a.mouse.x, a.mouse.y, a.mouse.pressed, clock, playing(a)) catch {
+            e => fail Error { message: "$e" }
+        }
+        read_slots(mut a.menu)
+        if !taken && title_takes(a, g) {
+            if a.mouse.pressed.any({ held => held }) { title_key(mut a, g, .Mouse(1)) }
+        } else if !taken {
+            x = counted(a.mouse.x, a.menu.sensitivity)
+            y = counted(a.mouse.y, a.menu.sensitivity)
+            for number in 1u8..=3 {
+                if a.mouse.pressed[number.to_u64() - 1] {
+                    press(mut a.controls, .Mouse(number))
+                } else {
+                    release(mut a.controls, .Mouse(number))
+                }
+            }
+        }
+        a.mouse = Mouse { pressed: a.mouse.pressed }
+    }
+    a.menu.update()
+    let built = command(mut a.controls, x, y)
+    if std.mem.take(mut a.menu.save) is .Some((slot, name)) {
+        a.save_name = name.clone()
+        built.buttons = SAVE | slot.to_u8() << 2
+    }
+    built
+}
+
+/// How much a movement of the mouse counts. The settings can hold any sensitivity.
+@overflow(wrap)
+priv fn counted(moved: i32, sensitivity: i32) -> i32 { moved * (sensitivity + 5) / 10 }
+
+/// Mixes the pairs of the tic that `step` ran. What its upkeep changed counts from the next tic on.
+priv fn mix(mut a: App, w: wad.Wad, asked: [sound.Change]) -> std.bytes.Bytes fails { sound.LumpError } {
+    a.mixer.follow(w, asked)?
+    let pairs = mix_on(mut a)
+    a.mixer.follow(w, a.sounds.changes)?
+    pairs
+}
+
+/// Mixes the pairs of the next tic or picture of a screen wipe, in which nothing about the sounds changes.
+priv fn mix_on(mut a: App) -> std.bytes.Bytes {
+    let sums = Vec.filled(2 * sound.PAIRS_PER_TIC, 0i32)
+    a.mixer.mix(mut sums)
+}
+
+/// Runs the level that a demo, `-warp` or `-skill` starts, or else the title sequence, to the end of the input.
+priv fn run_scripted(move files: wad.Wad, options: Options, settings: Settings) needs { std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let art = read_art(move files, options.iwad)?
+    let w: view wad.Wad = art.wad
+    let g = new_game(art, options)?
+    let a = new_app(settings)
+    a.extras = extras(options)
+    a.controls.turbo = options.turbo
+    a.mixer.muted = options.samples == ""
+    a.title.on = !in_level(options)
+    if options.loadgame != "" { load_first(mut a, options.loadgame)? }
+    let number = MapNumber {}
+    let input: Vec<u8> = []
+    let commands: Vec<play.Command> = []
+    let events = Script {}
+    let failure: Option<str> = .None
+    if options.demo != "" {
+        input = demo_data(w, options.demo)?
+        let demo = read_demo(options.demo, input)?
+        number = demo_map(demo)
+        g = demo_game(art, options, demo)?
+        commands = demo.commands.clone()
+    } else {
+        let script = read_text(options.script)?
+        events = read_script(script) catch {
+            Error { message } => fail Error { message: "${options.script}: $message" }
+        }
+        input = std.bytes.of_str(script)
+        number = first_map(w, options)?
+        if options.skill != "" { g.skill = skill(options.skill)? }
+    }
+    let dump: Option<u64> = .None
+    if options.dump != "" {
+        dump = .Some(std.num.parse_u64(options.dump) catch { _ => fail Error { message: "--dump: '${options.dump}' is not a number" } })
+    }
+    let map = if a.title.on { "title" } else { map_name(w, limited(w, number)) }
+    let s = new_screen(w, settings)?
+    if !a.title.on {
+        start_game(mut a, mut s, mut g, art, map, 0)?
+        follow_changes(mut a, w)?
+        a.recording = start_recording(options, g)?
+    }
+
+    if dump == .Some(0) && !a.title.on { std.sys.Stdio.write_out(trace.state(w, g, "start 0"))? }
+
+    let names: Vec<str> = []
+    if options.nomonsters { names.push("nomonsters") }
+    if options.fast { names.push("fast") }
+    if options.respawn { names.push("respawn") }
+    if options.nothings { names.push("nothings") }
+    if options.nowipe { names.push("nowipe") }
+    if options.clear { names.push("clear") }
+    let listed = if names.is_empty() { "-" } else { std.text.join(names, ",") }
+    let kind = if options.demo != "" { "demo" } else { "script" }
+    let records = options.records.clone()
+    let words = std.text.join(records, ",")
+    let asked_for = if a.title.on { "" } else { map_name(w, number) }
+    let out = trace.game(w, g, asked_for, kind, input, listed, config(settings), options.masks, words)
+    if !a.title.on { push_start(mut out, records, if options.demo != "" { 1 } else { 0 }, a.sounds.changes, trace.state(w, g, "start 0"), a.random) }
+    let pairs = std.bytes.Bytes.new()
+
+    let players: Vec<u64> = [i for i in 0u64..4 if g.playing[i]]
+    let next_event: u64 = 0
+    // An incomplete last tic of a demo does not run.
+    let tics = if options.demo != "" { commands.len() / players.len() } else { events.tics.to_u64() }
+    for tic in 1..=tics {
+        let current: [play.Command; 4] = [play.Command {}; 4]
+        if options.demo != "" {
+            for i in 0..players.len() { current[players[i]] = commands[(tic - 1) * players.len() + i] }
+        } else {
+            current[0] = script_command(mut a, w, g, events, mut next_event, tic.to_i32()) catch {
+                Error { message } => {
+                    failure = .Some("${options.script}: $message")
+                    break
+                }
+            }
+        }
+        let starts = begin(mut a, mut s, mut g, art, options, tic) catch {
+            Error { message } => {
+                failure = .Some("$map: tic $tic: $message")
+                trace.push_sounds(mut out, records, tic, a.sounds.changes)
+                break
+            }
+        }
+        if starts {
+            if !a.title.on { map = g.level.name.clone() }
+            let text = trace.state(w, g, "start ${tic - 1}")
+            if dump == .Some(tic - 1) {
+                std.sys.Stdio.write_out(text)?
+                return
+            }
+            push_start(mut out, records, tic, a.sounds.changes, move text, a.random)
+        } else {
+            trace.push_sounds(mut out, records, tic, a.sounds.changes)
+        }
+        // The start of a level has the same number as the tic before.
+        if dump is .Some(number) && number < tic { return }
+        if a.quits {
+            failure = .Some("${options.script}: tic $tic: the menu ends the program before the script does")
+            break
+        }
+        record(mut a, mut current[0]) catch {
+            Error { message } => {
+                failure = .Some("$map: tic $tic: $message")
+                break
+            }
+        }
+        let played = try step(mut a, mut s, w, mut g, tic, current)
+        if g.refused != "" {
+            failure = .Some("$map: tic $tic: ${g.refused}")
+            break
+        }
+        let asked = played? catch {
+            Error { message } => {
+                failure = .Some("$map: tic $tic: $message")
+                push_tic(mut out, records, "", tic, a.sounds.changes, .None, a.random, [])
+                break
+            }
+        }
+        let text = state_text(a, g, w, tic)
+        if dump == .Some(tic) { std.sys.Stdio.write_out(text)? }
+        push_tic(mut out, records, "state", tic, asked, .Some(text), a.random, a.sounds.changes)
+        if options.samples != "" {
+            pairs.push_bytes(mix(mut a, w, asked) catch { e => fail Error { message: "$map: tic $tic: $e" } })
+        }
+        let wiped = a.wiped
+        shoot(mut a, w, mut g, tic + wiped) catch {
+            Error { message } => {
+                failure = .Some("$map: tic $tic: $message")
+                break
+            }
+        }
+        trace.push_sounds(mut out, records, tic, a.sounds.changes)
+        push_step(mut out, records, tic, mut a, mut s, g, art, options) catch {
+            Error { message } => {
+                failure = .Some("$map: tic $tic: $message")
+                break
+            }
+        }
+        if options.samples != "" { for _ in wiped..a.wiped { pairs.push_bytes(mix_on(mut a)) } }
+    }
+    save_recording(a.recording)?
+    // What came before a failure is still worth a comparison. Only a complete trace has the last line.
+    if failure is .None { out.push_str("end\n") }
+    if options.trace != "" { std.sys.Fs.write(options.trace, out.into_vec())? }
+    if options.samples != "" { std.sys.Fs.write(options.samples, pairs.into_vec())? }
+    if options.screen != "" { std.sys.Fs.write(options.screen, s.renderer.screen)? }
+    if options.write_config != "" { std.sys.Fs.write(options.write_config, settings_file(current_settings(a, s)).into_vec())? }
+    if failure is .Some(message) { fail Error { message: message.clone() } }
+}
+
+/// The state text after a tic.
+priv fn state_text(a: App, g: play.Game, w: wad.Wad, tic: u64) -> std.bytes.Bytes {
+    let line = "state $tic"
+    if a.title.picture != "" { return trace.state_between(g, line, "title") }
+    if a.finale.on { return trace.state_between(g, line, "finale") }
+    if !a.intermission.on { return trace.state(w, g, line) }
+    let at = map_number(g.level.name)
+    let next = if g.doom2 && ends_game(at.map) { "-" } else { map_name(w, MapNumber { map: a.intermission.next, ..at }) }
+    trace.state_between(g, line, "intermission next=$next")
+}
+
+/// Gives the channels what the simulation asked for.
+priv fn play_sounds(mut a: App, w: wad.Wad, mut g: play.Game, clock: u64) fails { sound.LumpError } {
+    a.sounds.follow(w, g, mut a.random, clock)?
+    g.sounds.clear()
+}
+
+/// Writes the lines of a level start in a tic. In a run that begins with a script in a level, that is 0.
+priv fn push_start(
+    mut out: std.bytes.Bytes, records: Vec<str>, tic: u64, asked: [sound.Change], move text: std.bytes.Bytes, random: u8,
+) {
+    push_tic(mut out, records, "", tic, asked, .None, random, [])
+    push_tic(mut out, records, "start", if tic == 0 { 0 } else { tic - 1 }, [], .Some(text), random, [])
+}
+
+/// Writes the lines of a tic: what its sounds did when they were asked for, then its state, if it got
+/// that far, then what they did in the upkeep. `name` is that of the state's line.
+priv fn push_tic(
+    mut out: std.bytes.Bytes, records: Vec<str>, name: str, tic: u64, asked: [sound.Change],
+    state: Option<std.bytes.Bytes>, random: u8, upkeep: [sound.Change],
+) {
+    trace.push_sounds(mut out, records, tic, asked)
+    if state is .Some(text) {
+        if records.contains("state") { trace.push_hash(mut out, "$name $tic", text) }
+        if records.contains("misc") { out.push_str("misc $tic $random\n") }
+    }
+    trace.push_sounds(mut out, records, tic, upkeep)
+}
+
+/// Whether one of these records needs the picture.
+priv fn shows(records: Vec<str>) -> bool {
+    records.any({ word => !TIC_RECORDS.any({ known => known == word }) })
+}
+
+/// Makes the picture after a tic, for scripted runs and live play alike, and calls `finished` for each
+/// stage. Gives the screen wipe that shows it, if one starts. Without `drawn` only the wipe counts, which
+/// takes time and random numbers.
+priv fn draw_step(
+    mut a: App, mut s: Screen, g: play.Game, art: draw.Art, options: Options, drawn: bool,
+    finished: (str, [u8]) -> (),
+) -> Option<ui.Wipe> fails { Error } {
+    let wipes = s.started && !options.nowipe
+    let old = if wipes { s.renderer.screen.clone() } else { [] }
+    if drawn {
+        turn(mut s)
+        follow(mut s, a.menu)
+        if a.title.picture != "" {
+            draw_title(mut s, g, art.wad, a.title.picture, a.map.open)?
+        } else if !shows_level(a) {
+            draw_between(mut s, art, g, a)?
+        } else {
+            draw_screen(mut s, g, art, a.map, options.clear, finished)?
+        }
+        let shown = shown(a, s)
+        draw_menu(mut s.renderer.screen, art.wad, s.letters, a.menu, g, shown)?
+        if wipes { fill_pages(mut s) }
+    }
+    s.started = false
+    if !wipes { return .None }
+    let draws: Vec<i32> = []
+    for _ in 0..ui.WIPE_DRAWS { draws.push(random(mut a)) }
+    .Some(ui.Wipe.new(move old, s.renderer.screen.clone(), draws))
+}
+
+/// Goes on to the next picture of a wipe. Whether it is the last one.
+priv fn wipe_step(mut a: App, mut wipe: ui.Wipe) -> bool {
+    a.wiped += 1
+    wipe.move_on()
+}
+
+/// A picture of a wipe, with the menu over it.
+priv fn wipe_picture(wipe: ui.Wipe, a: App, s: Screen, g: play.Game, w: wad.Wad) -> Vec<u8> fails { Error } {
+    let screen = wipe.screen()
+    draw_menu(mut screen, w, s.letters, a.menu, g, shown(a, s))?
+    screen
+}
+
+/// The settings that the menus show and do not keep themselves.
+priv fn shown(a: App, s: Screen) -> ui.Shown {
+    ui.Shown {
+        size: s.size
+        low_detail: s.low_detail
+        messages: s.line.setting != 0
+        effects: a.sounds.setting
+        music: a.sounds.track_setting
+    }
+}
+
+priv fn draw_menu(
+    mut screen: Vec<u8>, w: wad.Wad, letters: ui.Letters, menu: ui.Menu, g: play.Game, shown: ui.Shown,
+) fails { Error } {
+    ui.draw_menu(mut screen, w, letters, menu, g.doom2, shown) catch { e => fail Error { message: "$e" } }
+}
+
+/// Draws the picture after a tic and writes its lines, a stage after the other. Then come those of the
+/// screen wipe, if one starts.
+priv fn push_step(
+    mut out: std.bytes.Bytes, records: Vec<str>, tic: u64, mut a: App, mut s: Screen, g: play.Game,
+    art: draw.Art, options: Options,
+) fails { Error } {
+    let step = "${tic - 1 + a.wiped} $tic"
+    // Nothing else depends on the picture.
+    let drawn = options.screen != "" || shows(records)
+    let started = draw_step(mut a, mut s, g, art, options, drawn) { stage, pixels =>
+        if records.contains(stage) { trace.push_hash(mut out, "frame $step $stage", pixels) }
+    }?
+    if drawn { push_screen(mut out, records, options.masks, step, s.renderer.screen, s.colours.palette) }
+    let .Some(wipe) = started else { return }
+    let over = false
+    while !over {
+        over = wipe_step(mut a, mut wipe)
+        if !drawn { continue }
+        let step = "${tic - 1 + a.wiped} $tic"
+        let picture = wipe_picture(wipe, a, s, g, art.wad)?
+        push_screen(mut out, records, options.masks, step, picture, s.colours.palette)
+    }
+}
+
+/// Writes the lines that every step has.
+priv fn push_screen(
+    mut out: std.bytes.Bytes, records: Vec<str>, masks: Vec<trace.Mask>, step: str, screen: Vec<u8>, palette: [u8],
+) {
+    if records.contains("full") { trace.push_hash(mut out, "frame $step full", trace.masked(screen, masks)) }
+    if records.contains("palette") { trace.push_hash(mut out, "frame $step palette", palette) }
+}
+
+/// Only the first character counts, as in v1.9.
+priv fn skill(word: str) -> i32 fails { Error } {
+    let number = if word.is_empty() { -1 } else { word.byte(0).to_i32() - '0' }
+    if number < 0 || number > 5 { fail Error { message: "the skill is 0 to 5, not '$word'" } }
+    number
+}

@@ -1,0 +1,353 @@
+namespace play
+
+/// Eye height above the floor, 41 units.
+priv const VIEW_HEIGHT: i32 = 2686976
+/// The bits of a command's buttons.
+priv const ATTACK: u8 = 1
+priv const USE: u8 = 2
+priv const CHANGE: u8 = 4
+priv const SPECIAL: u8 = 128
+
+/// Tables of `COLORMAP`.
+priv const BRIGHTEST: i32 = 1
+priv const INVERTED: i32 = 32
+
+/// The strongest bobbing.
+priv const MOST_BOB: i32 = 16 << 16
+/// How far a player reaches to use something, in map units.
+priv const USE_RANGE: i32 = 64
+/// The special of a sector that counts as a secret until a player stands on its floor.
+priv const SECRET: i32 = 9
+/// The special of a floor that ends the level instead of killing.
+priv const LAST_FLOOR: i32 = 11
+/// Eye height of a dead player, 6 units.
+priv const DEAD_VIEW_HEIGHT: i32 = 393216
+/// How far a dead player's view turns in a tic, 5 degrees.
+priv const DEAD_TURN: u32 = 59652323
+
+priv const QUARTER_TURN: u32 = 0x40000000
+priv const HALF_TURN: u32 = 0x80000000
+
+/// The values are those of a new player.
+@derive(play.Kept)
+pub struct Player {
+    pub state: PlayerState = .Reborn
+    /// The body.
+    pub mobj: Option<MobjId> = .None
+    /// The body has its own.
+    pub health: i32 = 100
+    pub armor: i32 = 0
+    /// 0 none, 1 green, 2 blue.
+    pub armor_class: i32 = 0
+    /// Bullets, shells, rockets and cells.
+    pub ammo: [i32; 4] = [50, 0, 0, 0]
+    pub max_ammo: [i32; 4] = [200, 50, 50, 300]
+    pub backpack: bool = false
+    /// Blue, yellow and red card, then the skulls.
+    pub keys: [bool; 6] = [false; 6]
+    /// By the row in `WEAPONS`.
+    pub weapons: [bool; 9] = [true, true, false, false, false, false, false, false, false]
+    pub weapon: Weapon = .Pistol
+    /// The one to change to.
+    pub next_weapon: Option<Weapon> = .None
+    /// The powers count tics.
+    pub invulnerable: i32 = 0
+    pub berserk: i32 = 0
+    pub invisible: i32 = 0
+    pub suit: i32 = 0
+    pub map: i32 = 0
+    pub goggles: i32 = 0
+    pub kills: i32 = 0
+    pub items: i32 = 0
+    pub secrets: i32 = 0
+    /// How often this player killed each player.
+    pub frags: [i32; 4] = [0; 4]
+    pub refire: i32 = 0
+    /// Whether the buttons still count as held.
+    pub attack_down: bool = true
+    pub use_down: bool = true
+    pub god: bool = false
+    pub no_clip: bool = false
+    /// Whether this player has been through the secret level of the episode.
+    pub secret_level: bool = false
+    /// Eye height in the level, and above the floor before bobbing.
+    pub view_z: i32 = 0
+    pub view_height: i32 = 0
+    pub delta_view_height: i32 = 0
+    pub bob: i32 = 0
+    /// Counters of the red and golden flash.
+    pub damage_count: i32 = 0
+    pub bonus_count: i32 = 0
+    /// From a shot.
+    pub extra_light: i32 = 0
+    pub fixed_colormap: i32 = 0
+    /// Who last hurt this player.
+    pub attacker: Option<MobjId> = .None
+    /// The last thing in this tic that `ui` has a message for.
+    pub message: Option<Message> = .None
+    pub command: Command = Command {}
+    /// A chainsaw has hit something, and moves the player in this tic instead of the command.
+    pub pulled: bool = false
+    /// The weapon and its flash.
+    pub sprites: [WeaponSprite; 2] = [WeaponSprite {}, WeaponSprite {}]
+}
+
+@derive(Copy, Eq, play.Kept)
+pub enum Message {
+    /// An item was picked up. The number is that of its kind in the editor.
+    Item { number: i32 }
+    /// A door, or a switch that works something else, needs a key.
+    Locked { key: Key, door: bool }
+}
+
+@derive(Copy, Eq, play.Kept)
+pub enum PlayerState { Alive, Dead, Reborn }
+
+/// A weapon or its muzzle flash on the screen.
+@derive(play.Kept)
+pub struct WeaponSprite {
+    pub state: Option<StateId> = .None
+    pub tics: i32 = -1
+    pub x: i32 = 0
+    pub y: i32 = 0
+}
+
+/// A new player with the scores of an old one.
+priv fn reset(old: Player) -> Player {
+    Player { kills: old.kills, items: old.items, secrets: old.secrets, frags: old.frags }
+}
+
+/// Creates the body of a player, and resets one who is new or was dead.
+priv fn spawn_player(mut g: Game, player: u64, thing: Thing) {
+    if g.players[player].state is .Reborn { g.players[player] = reset(g.players[player]) }
+    let id = spawn_mobj(mut g, thing.x << 16, thing.y << 16, .Player)
+    let at = id.index.to_u64()
+    g.mobjs[at].angle = thing_angle(thing)
+    g.mobjs[at].color = player.to_u8()
+    g.mobjs[at].player = .Some(player.to_u8())
+    g.mobjs[at].health = g.players[player].health
+
+    g.players[player].mobj = .Some(id)
+    g.players[player].state = .Alive
+    g.players[player].refire = 0
+    g.players[player].damage_count = 0
+    g.players[player].bonus_count = 0
+    g.players[player].extra_light = 0
+    g.players[player].fixed_colormap = 0
+    g.players[player].view_height = VIEW_HEIGHT
+    g.players[player].command = Command {}
+    g.players[player].sprites[WEAPON].state = .None
+    g.players[player].sprites[FLASH].state = .None
+    g.players[player].next_weapon = .None
+    bring_up_weapon(mut g, player)
+    if g.rules != .Cooperative { g.players[player].keys = [true; 6] }
+}
+
+/// The buttons that count in this tic. A special command, such as a pause, has none.
+priv fn buttons(g: Game, player: u64) -> u8 {
+    let pressed = g.players[player].command.buttons
+    if pressed & SPECIAL == 0 { pressed } else { 0 }
+}
+
+priv fn player_turn(mut g: Game, player: u64) {
+    if g.players[player].mobj is .Some(body) {
+        g.players[player].pulled = g.mobjs[body.index.to_u64()].flags.just_attacked
+        g.mobjs[body.index.to_u64()].flags.just_attacked = false
+        g.mobjs[body.index.to_u64()].flags.no_clip = g.players[player].no_clip
+    }
+    if g.players[player].state is .Dead {
+        dead_player_turn(mut g, player)
+        return
+    }
+    let .Some(id) = g.players[player].mobj else { return }
+    let at = id.index.to_u64()
+    if g.mobjs[at].reaction != 0 {
+        g.mobjs[at].reaction -= 1
+    } else {
+        follow_command(mut g, player)
+    }
+    set_view_height(mut g, player, at)
+
+    let id_of_sector = g.mobjs[at].sector
+    let sector: view Sector = g.level.sectors[id_of_sector.index.to_u64()]
+    if sector.special != 0 && g.mobjs[at].z == sector.floor { stand_on_special(mut g, player, id_of_sector) }
+
+    change_weapon(mut g, player)
+    if buttons(g, player) & USE == 0 {
+        g.players[player].use_down = false
+    } else if !g.players[player].use_down {
+        use_lines(mut g, id)
+        g.players[player].use_down = true
+    }
+    move_sprites(mut g, player)
+    count_powers(mut g, player, at)
+}
+
+/// The view falls to the floor and turns to the killer.
+@overflow(wrap)
+priv fn dead_player_turn(mut g: Game, player: u64) {
+    let .Some(id) = g.players[player].mobj else { return }
+    let at = id.index.to_u64()
+    move_sprites(mut g, player)
+    // A body that slid up a step is below that height.
+    g.players[player].view_height = std.num.max(g.players[player].view_height - UNIT, DEAD_VIEW_HEIGHT)
+    g.players[player].delta_view_height = 0
+    g.on_ground = g.mobjs[at].z <= g.mobjs[at].floor
+    set_view_height(mut g, player, at)
+
+    let looks_at_killer = true
+    if g.players[player].attacker is .Some(killer) && killer != id {
+        let k: view Mobj = g.mobjs[killer.index.to_u64()]
+        let angle = math.angle(g.mobjs[at].x, g.mobjs[at].y, k.x, k.y)
+        let turn = angle - g.mobjs[at].angle
+        looks_at_killer = turn < DEAD_TURN || turn > 0 - DEAD_TURN
+        if looks_at_killer {
+            g.mobjs[at].angle = angle
+        } else if turn < HALF_TURN {
+            g.mobjs[at].angle += DEAD_TURN
+        } else {
+            g.mobjs[at].angle -= DEAD_TURN
+        }
+    }
+    if looks_at_killer { count_down(mut g.players[player].damage_count) }
+    // Here the button counts even in a special command.
+    if g.players[player].command.buttons & USE != 0 { g.players[player].state = .Reborn }
+}
+
+/// The part of a command that moves the body.
+priv fn movement(p: Player) -> Command {
+    if p.pulled { Command { forward: 100 } } else { p.command }
+}
+
+/// Turns the body and pushes it.
+@overflow(wrap)
+priv fn follow_command(mut g: Game, player: u64) {
+    let .Some(id) = g.players[player].mobj else { return }
+    let at = id.index.to_u64()
+    let c = movement(g.players[player])
+    g.mobjs[at].angle += c.turn.to_u32() << 16
+    g.on_ground = g.mobjs[at].z <= g.mobjs[at].floor
+    if g.on_ground {
+        thrust(mut g.mobjs[at], g.mobjs[at].angle, c.forward)
+        thrust(mut g.mobjs[at], g.mobjs[at].angle - QUARTER_TURN, c.side)
+    }
+    if (c.forward != 0 || c.side != 0) && g.mobjs[at].state == .Some(.Play) {
+        set_mobj_state(mut g, id, .Some(.PlayRun1))
+    }
+}
+
+@overflow(wrap)
+priv fn thrust(mut m: Mobj, angle: u32, strength: i8) {
+    let force = strength.to_i32() * 2048
+    m.momx += math.multiply(force, math.cosine(table_index(angle)))
+    m.momy += math.multiply(force, math.SINE[table_index(angle)])
+}
+
+/// The entry of the sine table for an angle.
+priv fn table_index(angle: u32) -> u64 { (angle >> 19).to_u64() }
+
+/// Damage and secrets.
+priv fn stand_on_special(mut g: Game, player: u64, sector: SectorId) {
+    let special = g.level.sectors[sector.index.to_u64()].special
+    let unprotected = g.players[player].suit == 0
+    match special {
+        7 => if unprotected { burn(mut g, player, 5) }
+        5 => if unprotected { burn(mut g, player, 10) }
+        // A suit leaks here.
+        4 | 16 => if unprotected || random(mut g) < 5 { burn(mut g, player, 20) }
+        LAST_FLOOR => {
+            g.players[player].god = false
+            burn(mut g, player, 20)
+            if g.players[player].health <= 10 { g.level.exit = .Some(.Normal) }
+        }
+        SECRET => {
+            g.players[player].secrets += 1
+            g.level.sectors[sector.index.to_u64()].special = 0
+        }
+        _ => g.refused = "a player stands on the unknown sector special $special"
+    }
+}
+
+/// The damage of a floor, in every 32nd tic of the level.
+priv fn burn(mut g: Game, player: u64, damage: i32) {
+    if g.level.time % 32 != 0 { return }
+    if g.players[player].mobj is .Some(id) { damage_mobj(mut g, id, .None, .None, damage) }
+}
+
+/// Looks for a line to use in front of the player. The first that is special or closed ends the search.
+@overflow(wrap)
+priv fn use_lines(mut g: Game, id: MobjId) {
+    let m: view Mobj = g.mobjs[id.index.to_u64()]
+    let angle = table_index(m.angle)
+    let x = m.x + USE_RANGE * math.cosine(angle)
+    let y = m.y + USE_RANGE * math.SINE[angle]
+    for hit in trace_hits(mut g, trace_between(g.level, m.x, m.y, x, y), false) {
+        let .Line(line_id) = hit.what else { continue }
+        let line: view Line = g.level.lines[line_id.index.to_u64()]
+        if line.special != 0 {
+            if !is_behind(line_vector(g.level, line), m.x, m.y) { use_line(mut g, id, line_id) }
+            return
+        }
+        if opening(mut g, line_id) is .Some(gap) && gap.top - gap.bottom > 0 { continue }
+        start_sound(mut g, .Noway, .Mobj(id))
+        return
+    }
+}
+
+/// The bobbing and the eyes.
+@overflow(wrap)
+priv fn set_view_height(mut g: Game, player: u64, body: u64) {
+    let m: view Mobj = g.mobjs[body]
+    let speed = math.multiply(m.momx, m.momx) + math.multiply(m.momy, m.momy)
+    g.players[player].bob = std.num.min(speed >> 2, MOST_BOB)
+    if !g.on_ground {
+        g.players[player].view_z = m.z + g.players[player].view_height
+        return
+    }
+
+    if g.players[player].state is .Alive { raise_view(mut g.players[player]) }
+    // 409 entries of the sine table in each tic.
+    let wave = math.multiply(g.players[player].bob >> 1, math.SINE[(g.level.time * 409 & 8191).to_u64()])
+    g.players[player].view_z = std.num.min(m.z + g.players[player].view_height + wave, m.ceiling - (4 << 16))
+}
+
+/// Brings the eyes of a living player back to their height after a step or a fall.
+priv fn raise_view(mut p: Player) {
+    p.view_height += p.delta_view_height
+    if p.view_height > VIEW_HEIGHT {
+        p.view_height = VIEW_HEIGHT
+        p.delta_view_height = 0
+    }
+    if p.view_height < VIEW_HEIGHT / 2 {
+        p.view_height = VIEW_HEIGHT / 2
+        if p.delta_view_height <= 0 { p.delta_view_height = 1 }
+    }
+    if p.delta_view_height != 0 {
+        p.delta_view_height += UNIT / 4
+        if p.delta_view_height == 0 { p.delta_view_height = 1 }
+    }
+}
+
+priv fn count_powers(mut g: Game, player: u64, body: u64) {
+    if g.players[player].berserk != 0 { g.players[player].berserk += 1 }
+    count_down(mut g.players[player].invulnerable)
+    if g.players[player].invisible == 1 { g.mobjs[body].flags.shadow = false }
+    count_down(mut g.players[player].invisible)
+    count_down(mut g.players[player].goggles)
+    count_down(mut g.players[player].suit)
+    count_down(mut g.players[player].damage_count)
+    count_down(mut g.players[player].bonus_count)
+
+    let p: view Player = g.players[player]
+    let table = if p.invulnerable != 0 {
+        if is_lit(p.invulnerable) { INVERTED } else { 0 }
+    } else if is_lit(p.goggles) { BRIGHTEST } else { 0 }
+    g.players[player].fixed_colormap = table
+}
+
+priv fn count_down(mut count: i32) {
+    if count > 0 { count -= 1 }
+}
+
+/// A power's colours blink before it ends.
+pub fn is_lit(left: i32) -> bool { left > 128 || left & 8 != 0 }

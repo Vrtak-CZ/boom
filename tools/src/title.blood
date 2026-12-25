@@ -1,0 +1,55 @@
+namespace title
+
+pub const HELP: str = """
+Writes the colours that the window shows with the title picture, or with a screen from `--screen`,
+independently of Boom.
+
+    build/tools title doom1.wad [SCREEN [TABLE]] >FILE
+
+TABLE is the number of the palette in `PLAYPAL`, 0 without it. The output has 320x200 pixels of red, green and blue,
+one byte each.
+"""
+
+/// The palette index of each pixel of a picture that fills the screen.
+pub fn screen(picture: [u8]) -> Vec<u8> fails { tools.Error } {
+    let bad = tools.Error { message: "the title picture is damaged" }
+    let result: Vec<u8> = [0u8 for _ in 0u64..320 * 200]
+    if picture.len() < 8 + 320 * 4 { fail bad }
+    for column in 0..320 {
+        let at = std.bytes.load_u32_le(picture, 8 + column * 4).to_u64()
+        loop {
+            if at >= picture.len() { fail bad }
+            let first = picture[at].to_u64()
+            if first == 255 { break }
+            if at + 1 >= picture.len() { fail bad }
+            let count = picture[at + 1].to_u64()
+            if at + 3 + count > picture.len() || first + count > 200 { fail bad }
+            for i in 0..count { result[(first + i) * 320 + column] = picture[at + 3 + i] }
+            at += count + 4
+        }
+    }
+    result
+}
+
+/// Red, green and blue of each pixel.
+pub fn colours(screen: [u8], palettes: [u8], table: u64) -> Vec<u8> fails { tools.Error } {
+    if table >= palettes.len() / 768 { fail tools.Error { message: "there is no palette $table" } }
+    let palette = palettes[table * 768..(table + 1) * 768]
+    let result: Vec<u8> = Vec.with_capacity(screen.len() * 3)
+    for index in screen {
+        for value in palette[index.to_u64() * 3..index.to_u64() * 3 + 3] {
+            // Gamma 0 raises the values below 128 by one, see docs/behaviour/reference.md. The window drops
+            // the low 2 bits.
+            result.push((if value < 128 { value + 1 } else { value }) & 0xfc)
+        }
+    }
+    result
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() < 1 || args.len() > 3 { fail tools.usage(HELP) }
+    let data = files.read(args[0])?
+    let shown = if args.len() > 1 { files.read(args[1])? } else { screen(wad.lump(data, "TITLEPIC")?)? }
+    let table = if args.len() > 2 { std.num.parse_u64(args[2]) catch { _ => fail tools.usage(HELP) } } else { 0 }
+    files.print(colours(shown, wad.lump(data, "PLAYPAL")?, table)?)?
+}

@@ -1,0 +1,159 @@
+namespace states
+
+pub const HELP: str = """
+Rewrites a list of states and kinds so that two lists with the same structure become the same text.
+
+    build/tools states FILE
+
+docs/trace.md shuffles states that print alike, so their numbers cannot be compared. This gives each
+such group its numbers again, in the order in which the kinds, then the weapons, lead to them.
+
+It cannot hide a mistake: it only swaps the numbers of states that print alike, everywhere at once.
+If the results are the same text, the swaps turn one list into the other, so every state, link and
+kind has its counterpart. Everything else, including the order, stays as it was.
+"""
+
+/// The fields of a kind or a weapon that name a state.
+priv const LINKS: [str; 13] = [
+    "spawn", "wake", "hurt", "near", "far", "death", "gibbed", "raised", "raise", "lower", "ready", "attack", "flash"
+]
+
+priv struct State {
+    priv name: str
+    priv then: Option<u64>
+    priv twins: str
+}
+
+pub fn sorted(text: str) -> str fails { tools.Error } {
+    let lines = text.lines()
+    let states: Vec<State> = []
+    for line in lines {
+        let words = line.split(" ")
+        if words.len() != 5 || words[0] != "state" || words[1] != "${states.len()}" || !words[3].starts_with("then=") { break }
+        if words[3] != "then=-" && !is_number(words[3][5..words[3].len()]) { break }
+        let then: Option<u64> = if words[3] == "then=-" { .None } else { .Some(index(words[3][5..words[3].len()], lines.len())?) }
+        states.push(State { name: words[2].clone(), then, twins: words[4].clone() })
+    }
+    let count = states.len()
+    for state in states {
+        if state.then is .Some(then) && then >= count { fail tools.Error { message: "there is no state $then" } }
+    }
+
+    // States are alike if they and all that follow print the same: split by name, then by what follows.
+    let alike: Vec<u64> = []
+    let names: Map<str, u64> = Map.new()
+    for state in states { alike.push(number_of(mut names, state.name)) }
+    let groups = names.len()
+    loop {
+        let finer: Map<(u64, u64), u64> = Map.new()
+        let next: Vec<u64> = []
+        for i in 0..count {
+            // No group has the number `count`.
+            let after = if states[i].then is .Some(then) { alike[then] } else { count }
+            next.push(number_of(mut finer, (alike[i], after)))
+        }
+        alike = next
+        if finer.len() == groups { break }
+        groups = finer.len()
+    }
+
+    // Two kinds can have the same name. What they lead to decides their order.
+    let rest: Vec<str> = []
+    let at = count
+    while at < lines.len() {
+        let same: Vec<(str, str)> = []
+        let head = heading(lines[at])
+        while at < lines.len() && heading(lines[at]) == head {
+            let named = relinked(lines[at], count, { state => states[state].name.clone() })?
+            same.push((named, lines[at].clone()))
+            at += 1
+        }
+        same.sort_by { a, b => a.0.cmp(b.0) }
+        for (_, line) in same { rest.push(line.clone()) }
+    }
+
+    // The numbers of each group that are still free, the lowest last.
+    let free: Vec<Vec<u64>> = [[] for _ in 0..groups]
+    for i in 0..count { free[alike[count - 1 - i]].push(count - 1 - i) }
+    let new: Vec<Option<u64>> = [Option<u64>.None for _ in 0..count]
+    let led_to: Vec<bool> = [false for _ in 0..count]
+    for state in states {
+        if state.then is .Some(then) { led_to[then] = true }
+    }
+    let starts: Vec<u64> = []
+    for line in rest {
+        for word in line.split(" ") {
+            if link(word, count)? is .Some(state) { starts.push(state) }
+        }
+    }
+    // No kind leads to these. The ones that nothing leads to come first.
+    for wanted in [false, true] {
+        for i in 0..count { if led_to[i] == wanted { starts.push(i) } }
+    }
+    for start in starts {
+        let state = Option.Some(start)
+        while state is .Some(i) && new[i].is_none() {
+            // Each state takes one number of its group, so there is always one left.
+            new[i] = .Some(free[alike[i]].pop() ?? count)
+            state = states[i].then
+        }
+    }
+
+    let numbers: Vec<u64> = [n ?? 0 for n in new]
+    let rows: Vec<str> = ["" for _ in 0..count]
+    for i in 0..count {
+        let then = if states[i].then is .Some(then) { "${numbers[then]}" } else { "-" }
+        rows[numbers[i]] = "state ${numbers[i]} ${states[i].name} then=$then ${states[i].twins}"
+    }
+    for line in rest { rows.push(relinked(line, count, { state => "${numbers[state]}" })?) }
+    rows.push("")
+    std.text.join(rows, "\n")
+}
+
+priv fn number_of<K: Eq + Hash + Clone>(mut numbers: Map<K, u64>, key: K) -> u64 {
+    if numbers.lookup(key) is .Some(number) { return number }
+    let number = numbers.len()
+    numbers.insert(key.clone(), number)
+    number
+}
+
+priv fn heading(line: str) -> str {
+    let words = line.split(" ")
+    std.text.join(words.slice(0, std.num.min(words.len(), 2)), " ")
+}
+
+/// Only digits, unlike what `parse_u64` takes.
+priv fn is_number(text: str) -> bool {
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    text != ""
+}
+
+priv fn index(text: str, end: u64) -> u64 fails { tools.Error } {
+    let i = std.num.parse_u64(text) catch { _ => fail tools.Error { message: "$text is not a state" } }
+    if i >= end { fail tools.Error { message: "there is no state $i" } }
+    i
+}
+
+/// The state that a word like `spawn=12` names.
+priv fn link(word: str, count: u64) -> Option<u64> fails { tools.Error } {
+    for name in LINKS {
+        if word.starts_with("$name=") && is_number(word[name.len() + 1..word.len()]) { return .Some(index(word[name.len() + 1..word.len()], count)?) }
+    }
+    .None
+}
+
+/// A line with other text in place of the numbers of its states.
+priv fn relinked(line: str, count: u64, name: |u64| -> str) -> str fails { tools.Error } {
+    let words = line.split(" ")
+    for i in 0..words.len() {
+        if link(words[i], count)? is .Some(state) {
+            words[i] = "${words[i][0..words[i].find("=") ?? 0]}=${name(state)}"
+        }
+    }
+    std.text.join(words, " ")
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { tools.Error } {
+    if args.len() != 1 { fail tools.usage(HELP) }
+    files.print(sorted(files.read_text(args[0])?)?)?
+}

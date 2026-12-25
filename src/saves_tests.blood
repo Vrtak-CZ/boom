@@ -1,0 +1,38 @@
+namespace boom
+
+priv fn small_save(name: str) -> Vec<u8> fails { Error } {
+    save_file(name, wad.Wad.new(), play.Game {}, [true, false, true])?.into_vec()
+}
+
+/// What reading a file ends with: the lines the automap shows, `other` for another version, or the error.
+priv fn outcome(data: [u8]) -> str {
+    try {
+        if read_save(data)? is .Some(saved) { "${saved.seen.len()}" } else { "other" }
+    } catch { Error { message } => message }
+}
+
+test "a save that is cut anywhere is a free slot, another version or an error" {
+    let data = small_save("A NAME")?
+    assert outcome(data) == "3" && name_of(data) == "A NAME"
+    for length in 0..data.len() {
+        let expected = if length < 37 { "other" } else { "the save is cut off" }
+        assert outcome(data[..length]) == expected
+    }
+    // More after the end does no harm.
+    data.push(7)
+    assert outcome(data) == "3"
+}
+
+test "a changed byte anywhere is another name, another version or an error" {
+    let data = small_save("A NAME")?
+    for at in 0..data.len() {
+        for change in [1u8, 128, 255] {
+            let changed = data.clone()
+            changed[at] ^= change
+            let result = outcome(changed)
+            if at < 24 { assert result == "3" } else if at < 37 { assert result == "other" } else {
+                assert result == "the save is damaged" || result == "the save is cut off"
+            }
+        }
+    }
+}

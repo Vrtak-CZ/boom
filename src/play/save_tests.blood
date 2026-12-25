@@ -1,0 +1,110 @@
+namespace play
+
+priv fn packed(g: Game) -> Vec<u8> {
+    let out: buf<u8> = std.buf.new()
+    save(g).pack(mut out)
+    out.view_of().to_vec()
+}
+
+/// A level in which every kind of mover runs, and a player's shot and target are under way.
+priv fn busy() -> Game fails { Error } {
+    let g = new_game([thing(1), thing(3004), thing(2035)])?
+    let sector = SectorId { index: 0 }
+    g.players[0].attacker = .Some(MobjId { index: 1 })
+    g.players[0].message = .Some(.Item(2014))
+    g.mobjs[1].target = .Some(BODY)
+    g.mobjs[2].removed = true
+    spawn_mobj(mut g, 20 << 16, 20 << 16, .Rocket)
+    add_door(mut g, Door { sector, kind: .Reopen, motion: .Hold, left: 7 })
+    let surface = Surface { flat: FlatId { lump: 1 }, special: 9 }
+    add_floor(mut g, Floor { sector, up: false, speed: 65536, goal: -5, crush: .Back, surface: .Some(surface) })
+    for stopped in [true, false] {
+        add_lift(mut g, Lift { sector, tag: 3, kind: .Cycle, motion: .Down, stopped, speed: 65536, high: 99 })
+    }
+    add_ceiling(mut g, Ceiling { sector, tag: 4, kind: .Cycle, up: true, stopped: true })
+    spawn_blink(mut g, sector)
+    spawn_strobe(mut g, sector, SLOW_DARK, 5)
+    spawn_glow(mut g, sector)
+    add_fire(mut g, sector)
+    g.level.sectors[0].floor = -65535
+    g.level.sides[0].x = 32768
+    g
+}
+
+/// Loads a save into a program that has not played yet.
+priv fn loaded(s: Save) -> Game fails { Error } {
+    let g = Game { playing: s.playing() }
+    start(mut g, [thing(1), thing(2), thing(3004), thing(2035)], 0)?
+    restore(mut g, s.clone())
+    g
+}
+
+test "a new field of the level is saved, or belongs to what a load starts anew" {
+    // `save` and `restore`, and `load_game` for the game, have to know each of them. All other records are saved whole.
+    let g = new_game([thing(1)])?
+    assert g.fields() == "skill rules time_limit doom2 shareware respawn fast pace leftovers finished_tics nomonsters nothings viewpoint listener watched playing multiplayer players random textures texture_heights unknown_flat switches level mobjs order doors floors lifts ceilings blinks strobes glows fires save paused waits on_ground sounds last_opening slope hurts blocked lowest_ceiling last_tested last_fits last_floor last_ceiling last_specials last_specials_spent last_listener last_starts local_death nested refused"
+    assert g.level.fields() == "name time time_left animated kills items secrets player_starts deathmatch_starts scrollers returning waiting bodies exit cube_targets vertices sides lines first_sides first_specials sectors segs subsectors nodes blockmap sky reject"
+    assert g.level.sectors[0].fields() == "floor ceiling floor_flat ceiling_flat light special tag sound_x sound_y blocks lines mobjs mover noise"
+    assert g.level.lines[0].fields() == "from to dx dy slope bounds flags special tag front back front_sector back_sector"
+}
+
+test "another layout of a save needs another SAVE_VERSION" {
+    // Whoever changes this number changes the version in src/saves.blood too.
+    assert std.hash.fnv1a(packed(busy()?)) == 8904177621381125439
+}
+
+test "a save that is loaded and saved again is the same" {
+    let g = busy()?
+    let again = loaded(save(g))?
+    assert packed(again) == packed(g)
+    // The door, the floor, one lift, the crusher and three lights. The fire and the stopped lift are gone.
+    assert again.order.len() == 3 + 7 && again.lifts.len() == 1 && !again.lifts[0].stopped && again.fires.is_empty()
+    assert again.ceilings[0].stopped && again.level.sectors[0].mover == .Some(.Ceiling(0))
+    assert again.level.sectors[0].floor == -65536 && again.level.sides[0].x == 0
+    // The rocket comes third now, and everybody has forgotten everybody.
+    assert again.mobjs[2].kind == .Rocket && again.mobjs[1].target is .None && again.players[0].attacker is .None
+}
+
+test "a save of skill 0 goes on in nightmare, with fast monsters" {
+    for (skill, loaded, walk) in [(0i32, 5i32, 1i32), (3, 3, 2), (5, 5, 2)] {
+        let g = Game { skill }
+        start(mut g, [thing(1)], 0)?
+        let saved = save(g)
+        assert saved.skill_when_loaded() == loaded
+        let pace = Pace { skill: saved.skill }
+        pace.start(saved.skill_when_loaded(), false)
+        assert pace.walk == walk
+    }
+}
+
+test "the players of a save stay in the game without a person, who has empty commands" {
+    // The reference takes them out in the second tic, by its network code. v1.9 does not.
+    let g = Game { playing: [true, true, false, false], multiplayer: true }
+    start(mut g, [thing(1), thing(2)], 0)?
+    let alone = loaded(save(g))?
+    for _ in 0..3 { tic(mut alone, [Command { forward: 25 }, Command {}, Command {}, Command {}]) }
+    assert alone.playing == [true, true, false, false] && !alone.multiplayer
+    assert alone.players[1].mobj == .Some(MobjId { index: 1 }) && alone.players[1].command == Command {}
+    // So a dead player 1 starts the level again.
+    alone.players[0].state = .Reborn
+    assert needs_restart(alone)
+}
+
+test "after a load the cubes go on to the next place, if the program has seen the spitter wake" {
+    let g = Game { doom2: true }
+    start(mut g, [thing(1), thing(89), thing(87), thing(87)], 0)?
+    g.mobjs[2].y += 20 * UNIT
+    g.mobjs[3].y += 30 * UNIT
+    wake_brain(mut g)
+    spit_cube(mut g, TARGET)
+    assert g.mobjs[4].target == .Some(MobjId { index: 2 })
+    let saved = save(g)
+    restore(mut g, saved.clone())
+    g.level.cube_targets.clear()
+    spit_cube(mut g, TARGET)
+    assert g.refused == "" && g.mobjs[5].target == .Some(MobjId { index: 3 })
+    let fresh = loaded(saved)?
+    fresh.skill = 3
+    spit_cube(mut fresh, TARGET)
+    assert fresh.refused != ""
+}

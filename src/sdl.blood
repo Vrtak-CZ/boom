@@ -1,0 +1,201 @@
+namespace sdl
+
+pub extern service Sdl {
+    fn init(flags: u32) -> i32 = "SDL_Init";
+    fn quit() -> () = "SDL_Quit";
+    fn error() -> std.ffi.CStr = "SDL_GetError";
+    fn driver() -> std.ffi.CStr = "SDL_GetCurrentVideoDriver";
+    fn create_window(title: std.ffi.CStr, x: i32, y: i32, w: i32, h: i32, flags: u32) -> Option<std.ffi.MutPtr<u8>> = "SDL_CreateWindow";
+    fn create_renderer(window: std.ffi.MutPtr<u8>, index: i32, flags: u32) -> Option<std.ffi.MutPtr<u8>> = "SDL_CreateRenderer";
+    fn destroy_renderer(renderer: std.ffi.MutPtr<u8>) -> () = "SDL_DestroyRenderer";
+    fn create_texture(renderer: std.ffi.MutPtr<u8>, format: u32, access: i32, w: i32, h: i32) -> Option<std.ffi.MutPtr<u8>> = "SDL_CreateTexture";
+    fn update_texture(texture: std.ffi.MutPtr<u8>, rect: Option<std.ffi.Ptr<u8>>, @ptr pixels: [u32], pitch: i32) -> i32 = "SDL_UpdateTexture";
+    fn copy(renderer: std.ffi.MutPtr<u8>, texture: std.ffi.MutPtr<u8>, from: Option<std.ffi.Ptr<u8>>, to: Option<std.ffi.Ptr<u8>>) -> i32 = "SDL_RenderCopy";
+    fn present(renderer: std.ffi.MutPtr<u8>) -> () = "SDL_RenderPresent";
+    fn poll_event(@ptr mut event: [u64]) -> i32 = "SDL_PollEvent";
+    fn capture_mouse(on: i32) -> i32 = "SDL_SetRelativeMouseMode";
+    /// Milliseconds since the start.
+    fn ticks() -> u64 = "SDL_GetTicks64";
+    fn delay(milliseconds: u32) -> () = "SDL_Delay";
+    fn open_audio(device: Option<std.ffi.Ptr<u8>>, capture: i32, @ptr wanted: [u64], obtained: Option<std.ffi.MutPtr<u8>>, changes: i32) -> u32 = "SDL_OpenAudioDevice";
+    fn pause_audio(device: u32, on: i32) -> () = "SDL_PauseAudioDevice";
+    fn queue_audio(device: u32, @ptr data: [u8], length: u32) -> i32 = "SDL_QueueAudio";
+    /// Bytes that the device has not taken yet.
+    fn queued_audio(device: u32) -> u32 = "SDL_GetQueuedAudioSize";
+}
+
+priv const INIT_AUDIO: u32 = 0x10
+priv const INIT_VIDEO: u32 = 0x20
+priv const CENTERED: i32 = 0x2fff0000
+priv const ARGB8888: u32 = 0x16362004
+priv const QUIT: u32 = 0x100
+priv const WINDOW: u32 = 0x200
+priv const KEY_DOWN: u32 = 0x300
+priv const KEY_UP: u32 = 0x301
+priv const MOTION: u32 = 0x400
+priv const BUTTON_DOWN: u32 = 0x401
+priv const BUTTON_UP: u32 = 0x402
+/// What can happen to a window.
+priv const FOCUS_GAINED: u64 = 12
+priv const FOCUS_LOST: u64 = 13
+
+pub struct Error { pub message: str }
+
+/// The one window, which is 4:3, so pixels are taller than wide, as on the original's screen.
+@derive(Copy)
+pub struct Window {
+    priv renderer: std.ffi.MutPtr<u8>
+    priv texture: std.ffi.MutPtr<u8>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Quit
+    /// The code is the key's place on the keyboard, whatever the layout. A held key goes down again and again.
+    Key { code: u32, down: bool, repeated: bool }
+    /// 1 left, 2 middle, 3 right.
+    Button { number: u8, down: bool }
+    /// How far the mouse has moved to the right and down.
+    Motion { x: i32, y: i32 }
+    Focus { gained: bool }
+    Other
+}
+
+pub fn open() -> Window needs { Sdl } fails { Error } {
+    // SDL_Quit also frees the window, but not its renderer.
+    errdefer Sdl.quit()
+    if Sdl.init(INIT_VIDEO) != 0 { fail error("no display") }
+    // SDL falls back to this driver, which shows nothing, if there is no display.
+    if (Sdl.driver().to_str() ?? "") == "offscreen" { fail Error { message: "no display" } }
+    let .Some(window) = Sdl.create_window(c"Boom", CENTERED, CENTERED, 960, 720, 0) else {
+        fail error("no window")
+    }
+    let .Some(renderer) = Sdl.create_renderer(window, -1, 0) else { fail error("no renderer") }
+    errdefer Sdl.destroy_renderer(renderer)
+    let .Some(texture) = Sdl.create_texture(renderer, ARGB8888, 0, draw.WIDTH.to_i32(), draw.HEIGHT.to_i32()) else {
+        fail error("no texture")
+    }
+    Window { renderer, texture }
+}
+
+pub fn close(window: Window) needs { Sdl } {
+    Sdl.destroy_renderer(window.renderer)
+    Sdl.quit()
+}
+
+pub fn Window.show(window: Window, screen: [u8], palette: [u8]) needs { Sdl } fails { Error } {
+    if Sdl.update_texture(window.texture, .None, pixels(screen, palette), draw.WIDTH.to_i32() * 4) != 0 {
+        fail error("no picture")
+    }
+    window.present()?
+}
+
+priv fn Window.present(window: Window) needs { Sdl } fails { Error } {
+    if Sdl.copy(window.renderer, window.texture, .None, .None) != 0 { fail error("no picture") }
+    Sdl.present(window.renderer)
+}
+
+/// Where the sound goes. `close` ends it at once, whatever still waits.
+@derive(Copy)
+pub struct Speaker { priv device: u32 }
+
+/// 44,100 pairs per second of signed 16-bit numbers with the low byte first. SDL converts them if the
+/// device wants something else. It takes 512 pairs at a time, which last 11.6 milliseconds.
+pub fn open_speaker() -> Speaker needs { Sdl } fails { Error } {
+    if Sdl.init(INIT_AUDIO) != 0 { fail error("no sound") }
+    // The 32 bytes of an SDL_AudioSpec: rate, format, channels, pairs, and no callback.
+    let device = Sdl.open_audio(.None, 0, [44100 | 0x8010 << 32 | 2 << 48, 512, 0, 0], .None, 0)
+    if device == 0 { fail error("no sound") }
+    Sdl.pause_audio(device, 0)
+    Speaker { device }
+}
+
+/// With so many tics in the queue, the next one is left out.
+priv const TOO_LONG: u64 = 4
+/// The bytes of 60 pairs. A queue that is too long loses one pair of so many, which brings a tic back in 1.7
+/// seconds. One that is too short gets one more.
+priv const GROUP: u64 = 240
+
+/// What of a tic goes into the queue, in which so many bytes wait. From one and a half tics on it is less, and
+/// below half a tic more. In each group the pair that differs least from the one before it goes or comes twice,
+/// because that leaves the smallest step.
+priv fn fitting(waiting: u64, pairs: [u8]) -> Vec<u8> {
+    let size = pairs.len()
+    if waiting >= size * TOO_LONG { return [] }
+    let short = waiting * 2 < size
+    if !short && waiting * 2 < size * 3 { return pairs.to_vec() }
+    let out = std.bytes.Bytes.with_capacity(size)
+    for group in 0..size / GROUP {
+        let start = group * GROUP
+        let flattest = start
+        let smallest = std.i32.MAX
+        for pair in 1..GROUP / 4 {
+            let at = start + 4 * pair
+            let step = 0
+            for side in [at, at + 2] {
+                step += (std.bytes.load_i16_le(pairs, side).to_i32() - std.bytes.load_i16_le(pairs, side - 4).to_i32()).abs()
+            }
+            if step < smallest {
+                smallest = step
+                flattest = at
+            }
+        }
+        let (end, next) = if short { (flattest + 4, flattest) } else { (flattest, flattest + 4) }
+        out.push_bytes(pairs[start..end])
+        out.push_bytes(pairs[next..start + GROUP])
+    }
+    out.into_vec()
+}
+
+/// Queues the sound of the tics that just ran, or of the newest two. One tic more waits in the queue, so
+/// that it lasts until the next call, and a sound starts that much after its tic.
+pub fn Speaker.play(speaker: Speaker, tics: Vec<std.bytes.Bytes>) needs { Sdl } {
+    for pairs in tics[std.num.max(tics.len(), 2) - 2..] {
+        let size = pairs.len()
+        let waiting = Sdl.queued_audio(speaker.device).to_u64()
+        // At the start, or after a delay. Two tics at once are enough by themselves.
+        if waiting == 0 && tics.len() == 1 { Sdl.queue_audio(speaker.device, Vec.filled(size, 0u8), size.to_u32()) }
+        let queued = fitting(waiting, pairs)
+        Sdl.queue_audio(speaker.device, queued, queued.len().to_u32())
+    }
+}
+
+/// The next event that has already come in.
+pub fn poll() -> Option<Event> needs { Sdl } {
+    // SDL_Event has 56 bytes and needs the alignment of a u64.
+    let event: [u64; 7] = [0; 7]
+    if Sdl.poll_event(mut event) == 0 { .None } else { .Some(read(event)) }
+}
+
+/// Takes an SDL_Event apart. The numbers are places in its bytes.
+priv fn read(event: [u64; 7]) -> Event {
+    // Byte 12 is what happened to a window.
+    let detail = event[1] >> 32 & 0xff
+    match event[0].to_u32() {
+        QUIT => .Quit
+        WINDOW if detail == FOCUS_GAINED || detail == FOCUS_LOST => .Focus { gained: detail == FOCUS_GAINED }
+        // Byte 16.
+        KEY_DOWN => .Key { code: event[2].to_u32(), down: true, repeated: event[1] >> 40 & 0xff != 0 }
+        KEY_UP => .Key { code: event[2].to_u32(), down: false, repeated: false }
+        BUTTON_DOWN => .Button { number: event[2].to_u8(), down: true }
+        BUTTON_UP => .Button { number: event[2].to_u8(), down: false }
+        // Bytes 28 and 32.
+        MOTION => .Motion { x: (event[3] >> 32).to_i32(), y: event[4].to_i32() }
+        _ => .Other
+    }
+}
+
+priv fn error(what: str) -> Error needs { Sdl } {
+    let reason = Sdl.error().to_str() catch { std.Malformed { .. } => "unknown" }
+    Error { message: "$what: $reason" }
+}
+
+/// Colours lose their low 2 bits, because the original's screen had 6 per channel.
+priv fn pixels(screen: [u8], palette: [u8]) -> Vec<u32> {
+    let out = Vec.with_capacity(screen.len())
+    for index in screen {
+        let at = index.to_u64() * 3
+        out.push(std.bytes.load_u24_be(palette, at) & 0xfcfcfc)
+    }
+    out
+}

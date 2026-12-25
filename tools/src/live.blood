@@ -1,0 +1,320 @@
+namespace live
+
+pub const HELP: str = """
+Plays a level in the window of build/boom under Xvfb, with keys, the mouse, a lost focus, the automap and a new
+game from the menu.
+The recorded script, played again, must end in the same state and picture, also in the reference, and make
+the same sound. SDL's disk driver takes the sound, so that nothing can be heard.
+
+    build/tools live doom1.wad [SCREENSHOT.png]
+
+In E1M1 of the WAD file nothing may move, blink or be special, and all lines have to count as seen, so
+that the time each step takes does not matter. All letters have to look alike, because the reference has
+messages with other words. The player starts on a berserk pack, which counts from the first step and turns
+the screen red. Needs Xvfb, xdotool and ImageMagick.
+"""
+
+/// The rows between the message and the weapon, which change only if the player moves or turns.
+priv const TOP: u64 = 12
+priv const ABOVE_WEAPON: u64 = 110
+/// The rows above the status bar, on which the face always looks around.
+priv const VIEW: u64 = 168
+
+/// The keys that the script must have.
+priv const KEYS: [str; 22] = [
+    "left", "right", "up", "shift", "mouse1", "mouse2", "1", "tab", "0", "f", "g", "m", "c", "minus", "equals", "f5", "f8", "escape", "n"
+    "enter", "k", "u",
+]
+
+/// The window while somebody plays in it.
+priv struct Play {
+    window: display.Window
+    pid: u64
+    shot: str
+    /// The last picture.
+    shown: Vec<u8> = []
+}
+
+/// Takes a picture. Whether it is another one, except for what changes by itself.
+priv fn shows(mut p: Play, picture: [u8]) -> bool needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    p.shown = p.window.picture(p.shot)?
+    display.same(p.shown, picture, TOP, ABOVE_WEAPON)
+}
+
+/// Waits until the window shows another picture.
+priv fn leaves(mut p: Play, picture: [u8], message: str) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { tools.Error } {
+    for _ in 0..60 {
+        if !shows(mut p, picture)? { return }
+        programs.pause(100)
+    }
+    fail tools.Error { message: message.clone() }
+}
+
+/// The time for which Boom has used the processor.
+priv fn used(p: Play) -> u64 needs { std.sys.Fs } fails { tools.Error } {
+    let words = files.read_text("/proc/${p.pid}/stat")?.split(" ")
+    let sum: u64 = 0
+    for i in 13..15 { sum += std.num.parse_u64(words[i]) catch { _ => fail tools.Error { message: "no times of process ${p.pid}" } } }
+    sum
+}
+
+/// Waits for some rounds of 0.35 seconds without a change in the first rows. A round in which Boom does not run
+/// does not count.
+priv fn rest(mut p: Play, rounds: u64, rows: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let still: u64 = 0
+    for _ in 0..60 {
+        let before = p.shown.clone()
+        let time = used(p)?
+        programs.pause(350)
+        p.shown = p.window.picture(p.shot)?
+        if !display.same(p.shown, before, 0, rows) {
+            still = 0
+        } else if used(p)? > time {
+            still += 1
+        }
+        if still >= rounds { return }
+    }
+    fail tools.Error { message: "the picture never rests" }
+}
+
+/// Presses a key that turns the player and waits until the picture is another one. Boom has then taken the focus
+/// and captured the mouse, which drops all movement that still waits.
+priv fn turn(mut p: Play, key: str, picture: [u8]) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { tools.Error } {
+    p.window.drive("windowfocus ${p.window.number} keydown $key")?
+    leaves(mut p, picture, "$key does not turn the player")?
+}
+
+/// Whether a shot shows a screen wipe on its way from an empty screen to a picture.
+priv fn wiping(shown: [u8], new: [u8]) -> bool {
+    let places: Set<u64> = Set.new()
+    for x in 0..display.WIDTH {
+        let place = display.HEIGHT
+        for y in 0..display.HEIGHT {
+            let at = y * display.ROW + x * 3
+            let black = shown[at] == 0 && shown[at + 1] == 0 && shown[at + 2] == 0
+            if place < y && !black { return false }
+            if place == display.HEIGHT && shown[at..at + 3] != new[at..at + 3] {
+                if !black { return false }
+                place = y
+            }
+        }
+        let _ = places.insert(place)
+    }
+    places.len() >= 5
+}
+
+/// Plays, and returns the pictures of the map, of the menu and of the end.
+priv fn play(mut p: Play, first: [u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix }
+    fails { tools.Error }
+{
+    let root = p.window.root()?
+    let wipes: Vec<Vec<u8>> = []
+    while !shows(mut p, first)? {
+        wipes.push(p.shown.clone())
+        if wipes.len() == 100 { fail tools.Error { message: "no first picture" } }
+    }
+    // Only now, because the wipe does not wait.
+    if !(wipes.any { shot => wiping(shot, first) }) { fail tools.Error { message: "no screen wipe" } }
+    turn(mut p, "Left", first)?
+    p.window.drive("mousemove_relative 200 0 mousemove_relative -- -90 0 keyup Left mousedown 3 keydown Shift_L")?
+    rest(mut p, 1, VIEW)?
+    let turned = p.shown.clone()
+    // Nothing counts without the focus, although a key and a button are down. The button stays down to the end.
+    p.window.drive("windowfocus $root mousemove_relative 77 0 click 2 keyup Shift_L")?
+    turn(mut p, "Right", turned)?
+    p.window.drive("mousemove_relative -- 33 -20 keyup Right keydown Up sleep 0.4 keyup Up key --delay 200 1 minus F5 F8 F8 Return")?
+    rest(mut p, 3, VIEW)?
+    // The map, on which each key does something else. The zoom stops when the focus is lost.
+    p.window.drive("key --delay 100 Tab 0 0 f g m c m keydown Right sleep 0.3 keyup Right keydown minus sleep 0.2 keyup minus")?
+    p.window.drive("keydown equal sleep 0.3 windowfocus $root sleep 0.2 keyup equal")?
+    rest(mut p, 3, VIEW)?
+    let map = p.shown.clone()
+    p.window.drive("windowfocus ${p.window.number} sleep 0.3 key Tab")?
+    rest(mut p, 3, VIEW)?
+    // Three codes, the second one with a `p` too many.
+    p.window.drive("key --delay 60 i d k f a i d s p i s p p o p d i d d q d")?
+    // A new game, whose skill the mouse chooses.
+    p.window.drive("key Escape sleep 0.2 keydown Down sleep 1.2 keyup Down")?
+    p.window.drive("key --delay 200 n Return k Return u")?
+    // Without the skull, which blinks further down.
+    rest(mut p, 3, ABOVE_WEAPON)?
+    let menu = p.shown.clone()
+    // A click has to last longer than a tic.
+    p.window.drive("mousedown 1 sleep 0.2 mouseup 1")?
+    leaves(mut p, menu, "no new game")?
+    // The screen wipe takes no keys.
+    rest(mut p, 1, VIEW)?
+    p.window.drive("keydown Up sleep 0.3 keyup Up")?
+    rest(mut p, 3, VIEW)?
+    p.window.close()?
+    (map, menu, p.shown.clone())
+}
+
+/// One line of a script: its tic and its words.
+priv struct Event {
+    tic: u64
+    words: Vec<str>
+}
+
+priv fn events(script: str) -> Vec<Event> fails { tools.Error } {
+    let result: Vec<Event> = []
+    for line in script.lines() {
+        let words = line.split(" ")
+        let tic = std.num.parse_u64(words[0]) catch { _ => fail tools.Error { message: "a bad line in the script: $line" } }
+        if words.len() < 2 || words[1] == "mouse" && words.len() != 4 { fail tools.Error { message: "a bad line in the script: $line" } }
+        result.push(Event { tic, words: words[1..].to_vec() })
+    }
+    result
+}
+
+priv fn is_key(e: Event, what: str, key: str) -> bool {
+    e.words.len() == 2 && e.words[0] == what && e.words[1] == key
+}
+
+/// The tic before a key goes down, for the first or the last time.
+priv fn before(events: [Event], key: str, last: bool) -> u64 fails { tools.Error } {
+    let found: Option<u64> = .None
+    for e in events { if is_key(e, "down", key) && (last || found is .None) { found = .Some(e.tic - 1) } }
+    found ?? fail tools.Error { message: "no 'down $key'" }
+}
+
+/// What the script must have.
+priv fn check_script(events: [Event]) fails { tools.Error } {
+    let x: i64 = 0
+    let y: i64 = 0
+    let held = false
+    let repeats = false
+    for e in events {
+        if e.words[0] == "mouse" {
+            x += std.num.parse_i64(e.words[1]) ?? 0
+            y += std.num.parse_i64(e.words[2]) ?? 0
+        }
+        if e.words.len() == 2 && e.words[1] == "mouse3" { fail tools.Error { message: "a button counts without the focus" } }
+        if is_key(e, "down", "down") && held { repeats = true }
+        if e.words.len() == 2 && e.words[1] == "down" { held = e.words[0] == "down" }
+    }
+    for key in KEYS {
+        for what in ["down", "up"] {
+            if !(events.any { e => is_key(e, what, key) }) { fail tools.Error { message: "no '$what $key'" } }
+        }
+    }
+    if !repeats { fail tools.Error { message: "a held key does not repeat" } }
+    if x != 143 || y != 20 { fail tools.Error { message: "the mouse moved by $x $y, not by 143 20" } }
+}
+
+/// Whether the script shows a picture after one of its tics, from this one back. The face and the red change all
+/// the time, so the exact tic of a shot is not known.
+priv fn replayed(picture: [u8], from: u64, iwad: str, scripted: [str], dir: str) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { tools.Error }
+{
+    let script = files.read_text("$dir/script")?
+    let part = programs.words(scripted, ["--script", "$dir/part"])
+    let end = from.to_i64()
+    while end > 0 {
+        let text = ""
+        for e in events(script)? { if e.tic.to_i64() <= end && e.words[0] != "end" { text.push("${e.tic} ${std.text.join(e.words, " ")}\n") } }
+        text.push("$end end\n")
+        files.write("$dir/part", std.bytes.of_str(text))?
+        let _ = replay.boom(programs.words(part, ["--trace", "$dir/trace", "--screen", "$dir/screen"]))?
+        let berserk = replay.field(replay.boom(programs.words(part, ["--dump", "$end"]))?, " berserk=", "berserk")?
+        // Before the pack there are only pictures that have not been kept.
+        if berserk <= 0 { return false }
+        let red = 12 - berserk / 64
+        let table = if red > 0 { 1 + (red + 7) / 8 } else { 0 }
+        if replay.colours(iwad, "$dir/screen", table.to_u64())? == picture { return true }
+        end -= 5
+    }
+    false
+}
+
+/// Without a sound device the game says so once and goes on. It ends in order when it is told to.
+priv fn check_silence(args: [str], dir: str) needs { std.sys.Host } fails { tools.Error } {
+    let start = std.sys.Clock.now()
+    let boom = programs.words([programs.boom()?], args)
+    let missing = programs.start(programs.Call {
+        words: programs.words(boom, ["-config", "$dir/missing.settings"])
+        environment: ["SDL_AUDIODRIVER=none"]
+        out: .Null
+        err: .File { path: "$dir/missing", append: false }
+    })?
+    defer programs.stop(move missing)
+    let nosound = programs.start(programs.Call {
+        words: programs.words(boom, ["-config", "$dir/nosound.settings", "-nosound"])
+        environment: ["SDL_AUDIODRIVER=none"]
+        out: .Null
+        err: .File { path: "$dir/nosound", append: false }
+    })?
+    defer programs.stop(move nosound)
+    while std.sys.Clock.now() - start < 4_000_000_000 { programs.pause(100) }
+    programs.ask(missing)
+    programs.ask(nosound)
+    let status = programs.wait(mut missing, 10)?
+    let said = files.read_text("$dir/missing")?
+    if status != 0 || said.lines().len() != 1 || !said.starts_with("boom: no sound: ") || !said.ends_with(", so the game is silent\n") {
+        fail tools.Error { message: "a missing sound device: $said" }
+    }
+    status = programs.wait(mut nosound, 10)?
+    said = files.read_text("$dir/nosound")?
+    if status != 0 || said != "" { fail tools.Error { message: "-nosound: $said" } }
+}
+
+priv fn check(args: [str], dir: str) needs { std.sys.Host } fails { tools.Error } {
+    let iwad = args[0].clone()
+    let level: Vec<str> = ["-iwad", iwad.clone(), "-warp", "1", "1"]
+    let scripted = programs.words(level, ["-config", "$dir/settings"])
+    let script: Vec<str> = ["--script", "$dir/script"]
+    // The window changes its own settings.
+    for name in ["settings", "kept"] { files.write("$dir/$name", b"snd_channels 8\n")? }
+    check_silence(level, dir)?
+    files.write("$dir/script", b"1 end\n")?
+    let again = programs.words(scripted, script)
+    let _ = replay.boom(programs.words(again, ["--trace", "$dir/trace", "--screen", "$dir/screen"]))?
+    let first = replay.colours(iwad, "$dir/screen", 0)?
+
+    let screen = display.Display.open()?
+    defer screen.close()
+    let started = std.sys.Clock.now()
+    let boom = screen.boom(
+        programs.words(level, ["-config", "$dir/kept", "--record-script", "$dir/script"])
+        replay.to_disk("$dir/played"), .File { path: "$dir/state", append: false }, "$dir/err",
+    )?
+    defer programs.stop(move boom)
+    let p = Play { window: screen.window(mut boom)?, pid: boom.pid().to_u64(), shot: "$dir/shot.miff" }
+    let (map, menu, end) = play(mut p, first)?
+    let status = programs.wait(mut boom, programs.limit()?)?
+    if status != 0 { fail tools.Error { message: "status $status" } }
+    let passed = std.sys.Clock.now() - started
+    replay.silent("$dir/err")?
+
+    let events = events(files.read_text("$dir/script")?)?
+    check_script(events)?
+    let tics = replay.tics("$dir/script")?
+    // 35 per second, and some room.
+    if tics * 1_000_000_000 > passed * 40 { fail tools.Error { message: "$tics tics in ${passed / 1000} microseconds" } }
+    let _ = replay.boom(programs.words(again, ["--trace", "$dir/trace", "--samples", "$dir/mixed", "--write-config", "$dir/settings.new"]))?
+    if files.read("$dir/settings.new")? != files.read("$dir/kept")? { fail tools.Error { message: "the window keeps other settings" } }
+    if !replay.same_end("$dir/trace", "$dir/state")? { fail tools.Error { message: "the script ends in another state" } }
+    heard.check(files.read("$dir/mixed")?, files.read("$dir/played")?)?
+    let dump = std.text.from_utf8_lossy(replay.boom(programs.words(again, ["--dump", "$tics"]))?).lines()
+    if !(dump.any { line => line.starts_with("level E1M1 skill=4 ") }) { fail tools.Error { message: "no new game at skill 4" } }
+    let codes = before(events, "escape", false)?
+    dump = std.text.from_utf8_lossy(replay.boom(programs.words(programs.words(level, script), ["--dump", "$codes"]))?).lines()
+    if !(dump.any { line => line.starts_with("player") && line.contains(" keys=111111 ") && line.contains(" cheats=god ") }) {
+        fail tools.Error { message: "the codes do nothing" }
+    }
+    if !replayed(end, tics, iwad, scripted, dir)? { fail tools.Error { message: "the window shows another picture" } }
+    if !replayed(map, before(events, "tab", true)?, iwad, scripted, dir)? { fail tools.Error { message: "the window shows another map" } }
+    if !replayed(menu, before(events, "mouse1", true)?, iwad, scripted, dir)? { fail tools.Error { message: "the window shows another menu" } }
+    replay.same_reference("screen", programs.words(level, script))?
+    if args.len() > 1 { display.save(p.shot, args[1])? }
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() < 1 || args.len() > 2 { fail tools.usage(HELP) }
+    let folder = programs.folder()?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    check(args, folder.path()) catch { e => fail programs.failure("live ${args[0]}", e, folder.path(), ["err", "script"]) }
+    files.print("ok   live ${args[0]}\n")?
+}

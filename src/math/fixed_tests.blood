@@ -1,0 +1,27 @@
+namespace math
+
+test "a product keeps the low 32 bits" {
+    assert multiply(std.i32.MIN, std.i32.MIN) == 0
+    assert multiply(std.i32.MAX, std.i32.MAX) == -65536
+    assert multiply(-1, 1) == -1
+}
+
+test "a quotient that is too large becomes the limit with its sign" {
+    assert divide(16383, 1) == 16383 * 65536
+    assert divide(16384, 1) == std.i32.MAX
+    assert divide(-16384, 1) == std.i32.MIN
+    assert divide(0, 0) == std.i32.MAX
+    assert divide(-1, 0) == std.i32.MIN
+}
+
+test "the smallest number passes the limit and its quotient keeps the low 32 bits" {
+    assert divide(std.i32.MIN, 1) == 0
+    assert divide(std.i32.MIN, 3) == 1431655766
+    assert divide(std.i32.MIN, std.i32.MIN) == std.i32.MAX
+}
+
+test "distances and angles wrap" {
+    assert distance(std.i32.MAX, std.i32.MAX) == -1073741825
+    assert distance(std.i32.MIN, 0) == -1073741824
+    assert angle(std.i32.MIN, 0, std.i32.MAX, 0) == 1610612735
+}

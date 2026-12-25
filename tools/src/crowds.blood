@@ -1,0 +1,272 @@
+namespace crowds
+
+pub const HELP: str = """
+Writes random maps for the two overruns of docs/behaviour/limits.md, and random commands to play them.
+
+    build/tools crowds DIR touch|trace|super SEED...
+
+For each seed, DIR gets NAME.wad with a map and NAME.script, where NAME is the kind and the seed. In a map for
+`touch` the player walks over knots of special lines near 448, 448, where the overwritten edges matter. In one for
+`trace` they shoot along rows of lines and walk on. `super` is the same as MAP01 of DOOM II, where the key of the
+shotgun takes the super shotgun. The lines are only in the blockmap, so they are not drawn.
+"""
+
+priv const WALL: i64 = 1
+priv const OPEN: i64 = 4
+/// Lines to walk over: lights, floors, lifts, ceilings, crushers, a door and teleporters.
+priv const SPECIALS: [i64; 20] = [13, 13, 13, 5, 19, 82, 91, 10, 88, 87, 44, 72, 6, 73, 77, 56, 94, 86, 97, 39]
+/// Barrels, items, lamps, corpses and two monsters.
+priv const THINGS: [i64; 10] = [2035, 2035, 2035, 2014, 2007, 2028, 48, 15, 3004, 9]
+
+@derive(Copy)
+priv struct Line {
+    priv x1: i64
+    priv y1: i64
+    priv x2: i64
+    priv y2: i64
+    priv flags: i64 = OPEN
+    priv special: i64 = 0
+    priv tag: i64 = 0
+    /// The sector on the other side, which a wall does not have.
+    priv behind: i64 = 0
+}
+
+/// What is random about a map: the room, the player, the lines, the things and the commands.
+priv struct Level {
+    /// The west and south end, the east and north end, and how far north all of it lies.
+    priv low: i64
+    priv high: i64
+    priv north: i64
+    priv player: edits.Thing
+    priv lines: Vec<Line>
+    priv things: Vec<edits.Thing>
+    priv commands: Vec<str>
+}
+
+/// A line around a place, in any direction.
+priv fn through(mut rng: random.Random, x: i64, y: i64, shortest: i64, longest: i64) -> Line {
+    let angle = rng.uniform(0.0, 2.0 * std.f64.PI)
+    let back = -rng.within(shortest, longest).to_f64()
+    let ahead = rng.within(shortest, longest).to_f64()
+    let (across, up) = (angle.cos(), angle.sin())
+    Line {
+        x1: round(x.to_f64() + back * across), y1: round(y.to_f64() + back * up)
+        x2: round(x.to_f64() + ahead * across), y2: round(y.to_f64() + ahead * up)
+    }
+}
+
+/// As Python's `round`.
+priv fn round(x: f64) -> i64 { x.round_ties_even().to_i64() }
+
+/// Makes a line do something when somebody walks over it.
+priv fn special(mut rng: random.Random, line: Line) -> Line {
+    let special = rng.choice(SPECIALS)
+    let tag = rng.within(1, 5)
+    Line { special, tag, behind: rng.within(0, 5), ..line }
+}
+
+priv fn touch(mut rng: random.Random) -> Level {
+    let knots: Vec<(i64, i64)> = []
+    for _ in 0..3 {
+        let x = rng.within(400, 500)
+        knots.push((x, rng.within(400, 500)))
+    }
+    let lines: Vec<Line> = []
+    for (x, y) in knots {
+        for _ in 0..rng.within(6, 13) {
+            let near_x = x + rng.within(-9, 9)
+            let near_y = y + rng.within(-9, 9)
+            let line = through(mut rng, near_x, near_y, 2, 70)
+            lines.push(special(mut rng, line))
+        }
+    }
+    // After the 12th line only one right at that point still counts.
+    for _ in 0..rng.choice([0u64, 12, 20]) {
+        let x1 = 400 + rng.within(-2, 2)
+        let y1 = 400 + rng.within(-2, 2)
+        let x2 = 500 + rng.within(-2, 2)
+        let y2 = 500 + rng.within(-2, 2)
+        lines.push(special(mut rng, Line { x1, y1, x2, y2 }))
+    }
+    for _ in 0..6 {
+        let x = rng.within(250, 650)
+        let y = rng.within(250, 650)
+        let line = through(mut rng, x, y, 8, 90)
+        let flags = rng.choice([WALL, OPEN])
+        lines.push(Line { flags, behind: rng.within(0, 5), ..line })
+    }
+    rng.shuffle(mut lines)
+    let things: Vec<edits.Thing> = []
+    for _ in 0..12 {
+        let x = rng.within(330, 570)
+        let y = rng.within(330, 570)
+        things.push(edits.thing(x, y, 0, rng.choice(THINGS)))
+    }
+    let x = rng.within(250, 650)
+    things.push(edits.thing(x, rng.within(250, 650), 0, 14))
+    let commands: Vec<str> = []
+    while commands.len() < 200 {
+        let forward = rng.choice([50i64, 50, 25, -50, 0])
+        let side = rng.choice([0i64, 0, 40, -40])
+        let turn = rng.choice([0i64, 0, 1024, -1024, 2560])
+        let command = "$forward $side $turn ${rng.choice([0i64, 0, 0, 1, 2])}"
+        for _ in 0..rng.within(4, 14) { commands.push(command.clone()) }
+    }
+    let (knot_x, knot_y) = rng.choice(knots)
+    let player_x = knot_x + rng.within(-60, 60)
+    let player_y = knot_y + rng.within(-60, 60)
+    let player = edits.thing(player_x, player_y, 45 * rng.below(8).to_i64(), 1)
+    Level { low: 192, high: 704, north: 0, player, lines, things, commands }
+}
+
+priv fn trace(mut rng: random.Random) -> Level {
+    let x = rng.within(0, 200)
+    let y = rng.within(300, 600)
+    let lines: Vec<Line> = []
+    for _ in 0..rng.within(130, 165) {
+        let across = rng.within(x + 60, 880)
+        let reach = rng.within(60, 200)
+        let lean = rng.within(-20, 20)
+        let middle = y + rng.within(-30, 30)
+        let behind = if rng.fraction() < 0.97 { 0 } else { rng.within(1, 5) }
+        lines.push(Line { x1: across - lean, y1: middle - reach, x2: across + lean, y2: middle + reach, behind })
+    }
+    let wall_x = rng.within(0, 200)
+    let wall_y = rng.within(200, 700)
+    lines.push(Line { flags: WALL, ..through(mut rng, wall_x, wall_y, 40, 90) })
+    let lift_x = rng.within(0, 200)
+    let lift_y = rng.within(200, 700)
+    lines.push(Line { special: 88, tag: 2, behind: 2, ..through(mut rng, lift_x, lift_y, 40, 90) })
+    let things: Vec<edits.Thing> = []
+    for _ in 0..20 {
+        let thing_x = rng.within(-20, 900)
+        let thing_y = y + rng.within(-90, 90)
+        things.push(edits.thing(thing_x, thing_y, 0, rng.choice(THINGS)))
+    }
+    // The commands begin when the weapons are there. The buttons change the weapon, then attack.
+    let commands: Vec<str> = ["0 0 0 0" for _ in 0..4]
+    commands.push("0 0 0 ${4 + 8 * rng.choice([1i64, 2, 2, 3])}")
+    for _ in 0..50 { commands.push("0 0 0 0") }
+    while commands.len() < 200 {
+        let turn = rng.choice([0i64, 0, 0, 512, -512, 4096, -4096])
+        let forward = rng.choice([50i64, -50, 0])
+        let side = rng.choice([0i64, 0, 40, -40])
+        let command = "$forward $side $turn ${rng.choice([0i64, 0, 1])}"
+        for _ in 0..rng.within(2, 12) { commands.push(command.clone()) }
+        if rng.fraction() < 0.4 { for _ in 0..6 { commands.push("0 0 0 1") } }
+    }
+    // Further north the map ends below the player, unless the last hits change its height.
+    let north = rng.choice([0i64, 1024])
+    Level { low: -64, high: 960, north, player: edits.thing(x, y, 0, 1), lines, things, commands }
+}
+
+/// The map as a WAD file.
+priv fn build(mut rng: random.Random, map: str, level: Level) -> Vec<u8> fails { tools.Error } {
+    let (low, high, north) = (level.low, level.high, level.north)
+    let lines: Vec<Line> = [
+        Line { x1: low, y1: low, x2: low, y2: high, flags: WALL }, Line { x1: low, y1: high, x2: high, y2: high, flags: WALL }
+        Line { x1: high, y1: high, x2: high, y2: low, flags: WALL }, Line { x1: high, y1: low, x2: low, y2: low, flags: WALL }
+    ]
+    lines.append_copy(level.lines)
+
+    let vertices: Vec<u8> = []
+    let sides: Vec<maps.Side> = [maps.Side { middle: "STARTAN3", sector: 0 }]
+    let linedefs: Vec<[i64; 7]> = []
+    let count: i64 = 0
+    for line in lines {
+        let back = maps.NONE
+        if line.flags != WALL {
+            back = sides.len().to_i64()
+            sides.push(maps.Side { sector: line.behind })
+        }
+        linedefs.push([count, count + 1, line.flags, line.special, line.tag, 0, back])
+        count += 2
+        vertices.push_bytes(maps.words([line.x1, line.y1 + north, line.x2, line.y2 + north]))
+    }
+
+    // The overwritten edges depend on the numbers of the lines, so unused ones lie between them.
+    let free: Vec<u64> = [i for i in 4..3000]
+    let drawn = rng.sample(free, lines.len() - 4)
+    drawn.sort()
+    let numbers = edits.flat<u64>([[0, 1, 2, 3], drawn])
+    let spread: Vec<[i64; 7]> = [[0, 1, WALL, 0, 0, 0, maps.NONE] for _ in 0..3000]
+    for i in 0..numbers.len() { spread[numbers[i]] = linedefs[i] }
+    let all: Vec<u8> = []
+    for linedef in spread { all.push_bytes(maps.words(linedef)) }
+
+    let left = low - rng.within(8, 72)
+    let bottom = low - rng.within(8, 72)
+    let size = (high - std.num.min(left, bottom)) / 128 + 1
+    let blocks: Vec<u8> = []
+    blocks.push_bytes(maps.words([left, bottom + north, size, size]))
+    let words: Vec<i64> = []
+    for at in 0i64..size * size {
+        let x = left + at % size * 128
+        let y = bottom + at / size * 128
+        let place = 4 + size * size + words.len().to_i64()
+        if place > 0xffff { fail tools.Error { message: "the blockmap is too large" } }
+        blocks.push_bytes(maps.words([place]))
+        let near: Vec<i64> = []
+        for i in 0..lines.len() {
+            let line = lines[i]
+            if std.num.min(line.x1, line.x2) < x + 128 && std.num.max(line.x1, line.x2) >= x
+                && std.num.min(line.y1, line.y2) < y + 128 && std.num.max(line.y1, line.y2) >= y { near.push(numbers[i].to_i64()) }
+        }
+        rng.shuffle(mut near)
+        words.push(0)
+        words.append_copy(near)
+        words.push(maps.NONE)
+    }
+    blocks.push_bytes(maps.words(words))
+
+    let sectors: Vec<maps.Sector> = [maps.Sector {}]
+    for tag in 1i64..6 {
+        let floor = rng.choice([0i64, 0, 8, 24, -16])
+        sectors.push(maps.Sector { floor, ceiling: rng.choice([128i64, 128, 100, 72, 60]), tag })
+    }
+    let segs: Vec<u8> = []
+    for (i, angle) in [(0i64, 0x4000i64), (1, 0), (2, 0xc000), (3, 0x8000)] {
+        segs.push_bytes(maps.words([2 * i, 2 * i + 1, angle, i, 0, 0]))
+    }
+    let things: Vec<u8> = []
+    things.push_bytes(maps.words([level.player.x, level.player.y + north, level.player.angle, 1, 7]))
+    for t in level.things { things.push_bytes(maps.words([t.x, t.y + north, 45 * rng.below(8).to_i64(), t.number, 7])) }
+
+    let out = wad.Writer.new("PWAD")
+    out.add(map, [])
+    // The things, lines, sides, vertices, segs, subsectors, nodes, sectors, reject table and blockmap.
+    for lump in [
+        things, all, maps.sides(sides), vertices, segs, [4, 0, 0, 0], [], maps.sectors(sectors), [0, 0, 0, 0, 0], blocks,
+    ] { out.add("CROWD", lump) }
+    out.finish()
+}
+
+/// The map as a WAD file and the script that plays it.
+pub fn crowd(kind: str, seed: str) -> (Vec<u8>, Vec<str>) fails { tools.Error } {
+    let rng = random.Random.of_text("$kind$seed")
+    let level = if kind == "touch" { touch(mut rng) } else { trace(mut rng) }
+    let map = build(mut rng, if kind == "super" { "MAP01" } else { "E1M1" }, level)?
+    let script: Vec<str> = []
+    for i in 0..level.commands.len() {
+        let tic = i + 1
+        if kind != "touch" && i < 4 {
+            let key = "idfa"[i..tic]
+            script.push("$tic down $key")
+            script.push("$tic up $key")
+        }
+        script.push("$tic cmd 1 ${level.commands[i]}")
+    }
+    script.push("${level.commands.len()} end")
+    (map, script)
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs } fails { tools.Error } {
+    if args.len() < 2 { fail tools.usage(HELP) }
+    let out: Vec<files.File> = []
+    for seed in args[2..] {
+        let (map, script) = crowd(args[1], seed)?
+        out.push(files.File { name: "${args[1]}$seed.wad", bytes: map })
+        out.push(files.lines("${args[1]}$seed.script", script))
+    }
+    files.write_all(args[0], out)?
+}

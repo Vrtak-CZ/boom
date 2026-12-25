@@ -1,0 +1,108 @@
+namespace ui
+
+/// The looks of the face for each range of health, in the order of its pictures.
+@derive(Copy, std.arena.Ordinal)
+priv enum Look { Ahead, Right, Left, TurnedRight, TurnedLeft, Surprised, Grin, Angry }
+
+priv const LOOKS: u64 = 8
+priv const FACE_ROWS: u64 = 5
+/// Two pictures that do not depend on the health.
+priv const GOD: u64 = 40
+priv const DEAD: u64 = 41
+
+/// Health that comes back in one tic and surprises. This was meant for damage.
+priv const SURPRISE: i32 = 20
+/// The tics that a look lasts.
+priv const REST: i32 = 17
+priv const GRIN: i32 = 70
+priv const HURT: i32 = 35
+/// Tics of firing that make the face angry.
+priv const RAMPAGE: i32 = 70
+
+priv const ANGLE_45: u32 = 0x20000000
+priv const ANGLE_180: u32 = 0x80000000
+
+/// The player's face on the status bar. It changes with the tics, see "Face" in `docs/behaviour/screen.md`.
+pub struct Face {
+    pub picture: u64 = 0
+    /// Only something of a higher rank replaces a look before its time is over.
+    priv rank: i32 = 0
+    priv time: i32 = 0
+    /// Tics of firing that are left until it gets angry, while the button is held.
+    priv firing: Option<i32> = .None
+    /// As the last tic left them.
+    priv health: i32 = -1
+    priv weapons: [bool; 9] = [false; 9]
+}
+
+pub fn Face.new() -> Face { Face {} }
+
+/// The local player starts in a level. The rest goes on from the level before.
+pub fn Face.start(mut f: Face, p: play.Player) {
+    f.picture = 0
+    f.health = -1
+    f.weapons = p.weapons
+}
+
+/// Chooses the look at the end of a level tic, also in a pause. `draw` is a random number.
+pub fn Face.turn(mut f: Face, g: play.Game, draw: i32) {
+    let p: view play.Player = g.players[g.viewpoint]
+    let healed = p.health - f.health > SURPRISE
+    f.health = p.health
+    if p.health == 0 { f.show(DEAD, 9, 1) }
+    if f.rank < 9 && p.bonus_count != 0 && p.weapons != f.weapons {
+        f.weapons = p.weapons
+        f.show(looking(.Grin, p.health), 8, GRIN)
+    }
+    if f.rank < 8 && p.damage_count != 0 && p.attacker is .Some(attacker) && p.mobj is .Some(id) && attacker != id {
+        let body: view play.Mobj = g.mobjs[id.index.to_u64()]
+        let other: view play.Mobj = g.mobjs[attacker.index.to_u64()]
+        let look = towards(math.angle(body.x, body.y, other.x, other.y), body.angle)
+        f.show(looking(if healed { .Surprised } else { look }, p.health), 7, HURT)
+    }
+    if f.rank < 7 && p.damage_count != 0 {
+        if healed {
+            f.show(looking(.Surprised, p.health), 7, HURT)
+        } else {
+            f.show(looking(.Angry, p.health), 6, HURT)
+        }
+    }
+    if f.rank < 6 {
+        if !p.attack_down {
+            f.firing = .None
+        } else {
+            f.firing = if f.firing is .Some(left) { .Some(left - 1) } else { .Some(RAMPAGE) }
+            if f.firing == .Some(0) {
+                f.show(looking(.Angry, p.health), 5, 1)
+                f.firing = .Some(1)
+            }
+        }
+    }
+    if f.rank < 5 && (p.god || p.invulnerable != 0) { f.show(GOD, 4, 1) }
+    if f.time == 0 {
+        f.show(looking(std.arena.Ordinal.of((draw % 3).to_u64()), p.health), 0, REST)
+    }
+    f.time -= 1
+}
+
+priv fn Face.show(mut f: Face, picture: u64, rank: i32, time: i32) {
+    f.picture = picture
+    f.rank = rank
+    f.time = time
+}
+
+/// The picture of a look. The less health, the worse it is.
+priv fn looking(look: Look, health: i32) -> u64 {
+    let row = (100 - std.num.min(health, 100)) * FACE_ROWS.to_i32() / 101
+    row.to_u64() * LOOKS + look.index()
+}
+
+/// Where the face looks for whoever did the damage, from the angle to them and the one the player faces.
+/// The difference is not brought into half a turn, so an attacker ahead can give a turned face, as in v1.9.
+@overflow(wrap)
+priv fn towards(attacker: u32, facing: u32) -> Look {
+    let above = attacker > facing
+    let turn = if above { attacker - facing } else { facing - attacker }
+    if turn < ANGLE_45 { return .Angry }
+    if above == (turn > ANGLE_180) { .TurnedRight } else { .TurnedLeft }
+}

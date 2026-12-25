@@ -1,0 +1,531 @@
+// BOOM title, menus, instrumentation and station chart.
+namespace afterlight
+
+/// The title and the interface, in the order of their lumps. The two arguments are the artwork of Blood.
+pub fn interface(blood: png.Image, drop: png.Image) -> Vec<Patch> {
+    let result: Vec<Patch> = []
+    menu(mut result, blood, droplet(drop))
+    instruments(mut result)
+    result.push(Patch { name: "WIMAP0", image: station_chart() })
+    for i in 0..LEVELS.len() { result.push(Patch { name: "WILV0$i", image: lettering(LEVELS[i].0, true) }) }
+    for i in 0..10 {
+        for j in 0i64..3 {
+            let beacon = canvas.Canvas.new(5, 5, 255)
+            beacon.ellipse(0, 0, 4, 4, 178 + j * 3)
+            beacon.point(2, 2, [185i64, 188, 253][j.to_u64()])
+            result.push(Patch { name: "WIA00${i}0$j", image: beacon, left: 2, top: 2 })
+        }
+    }
+    let labels = [
+        ("F", "Complete"), ("ENTER", "Entering"), ("OSTK", "Kills"), ("OSTI", "Items"), ("SCRT2", "Secrets"),
+        ("OSTS", "Found"), ("FRGS", "Frags"), ("TIME", "Time"), ("PAR", "Par"), ("SUCKS", "Overtime"),
+        ("MSTT", "Total"), ("KILRS", "K"), ("VCTMS", "Victims"),
+    ]
+    for (name, label) in labels { result.push(Patch { name: "WI$name", image: lettering(label) }) }
+    result.push(Patch { name: "WIPCNT", image: counter("%", 208) })
+    result.push(Patch { name: "WICOLON", image: text(":", 222, 3) })
+    result.push(Patch { name: "WISPLAT", image: lettering("X"), left: 7, top: 8 })
+    for i in 0..2 { result.push(Patch { name: "WIURH$i", image: droplet(drop).scaled(14, 16), left: 7, top: 16 }) }
+    result
+}
+
+/// Cast-metal BOOM sign. Projects its thickness towards the centre of the screen.
+priv fn logo() -> canvas.Canvas {
+    let rng = random.Random.of_number(23)
+    let mask = canvas.Canvas.new(250, 58, 0)
+    for x in [0i64, 60, 120] {
+        mask.polygon([(x, 0), (x + 45, 0), (x + 55, 8), (x + 55, 47), (x + 45, 57), (x, 57)], 1)
+        if x == 0 {
+            for y in [11i64, 34] {
+                mask.polygon([(17, y), (34, y), (38, y + 3), (38, y + 9), (34, y + 12), (17, y + 12)], 0)
+            }
+            mask.polygon([(55, 21), (48, 28), (55, 34)], 0)
+        } else {
+            mask.polygon([(x, 0), (x + 9, 0), (x, 9)], 0)
+            mask.polygon([(x, 57), (x + 9, 57), (x, 48)], 0)
+            let (l, r) = (x + 18, x + 37)
+            mask.polygon([(l, 15), (l + 4, 11), (r - 4, 11), (r, 15), (r, 42), (r - 4, 46), (l + 4, 46), (l, 42)], 0)
+        }
+    }
+    mask.polygon([
+        (180, 57), (180, 0), (200, 0), (214, 23), (228, 0), (247, 0), (247, 57), (231, 57), (231, 24), (214, 49), (196, 24),
+        (196, 57),
+    ], 1)
+    let im = canvas.Canvas.new(264, 73, 255)
+    for depth in steps(11, -1, -1) {
+        for y in 0i64..58 {
+            for x in 0i64..248 {
+                if mask.at(x, y) == 0 { continue }
+                let shift = ((124 - x) * depth).to_f64() / 180.0
+                let ink = if depth > 0 { 224 + (if depth % 5 == 0 { 7 } else { 3 }) + x % 3 } else { bevel(mask, x, y) }
+                im.point(x + 7 + round(shift), y + depth, ink)
+            }
+        }
+    }
+    for x in [14i64, 76, 114, 136, 174, 195, 247] { for y in [7i64, 49] { bolt(mut im, x, y) } }
+    weather(mut im, mut rng, 1.3)
+    im
+}
+
+/// Bright bevel at the top and left, dark metal at the foot.
+priv fn bevel(mask: canvas.Canvas, x: i64, y: i64) -> i64 {
+    if !mask.has(x - 1, y, 1) || !mask.has(x, y - 1, 1) { return 15 }
+    if !mask.has(x + 1, y, 1) || !mask.has(x, y + 1, 1) { return 226 }
+    if !mask.has(x - 3, y, 1) || !mask.has(x, y - 3, 1) { return 219 }
+    if y > 54 || !mask.has(x + 2, y, 1) || !mask.has(x, y + 2, 1) { return 68 }
+    if y < 24 { 142 - y / 4 } else if y == 24 { 221 } else { 252 - (y - 24) / 4 }
+}
+
+/// A ruptured deep-sea suit lit by the fire on the horizon.
+priv fn cover_art() -> canvas.Canvas {
+    let im = skyline(320, 200, 165, 50)
+    let rng = random.Random.of_number(47)
+    // Distant sparks and a broken gantry disappearing into the water.
+    for _ in 0..420 {
+        let x = rng.within(0, 319)
+        let y = rng.within(67, 199)
+        im.line([x, y, x + 1, y - 1], rng.choice([86i64, 91, 246, 251]))
+    }
+    for x in steps(-40, 320, 31) {
+        im.thick([x, 186, x + 30, 164, x + 33, 190], 1, 4)
+        im.line([x, 183, x + 30, 161], 72)
+    }
+    im.polygon([(0, 174), (82, 177), (142, 151), (240, 168), (319, 162), (319, 199), (0, 199)], 1)
+    // Shoulder pauldrons and riveted pressure collar.
+    for (x, y, rx, ry) in [(132i64, 188i64, 51i64, 43i64), (274, 172, 54, 49), (205, 189, 76, 55)] {
+        dome(mut im, x, y, rx, ry, 96)
+        im.arc(x - rx, y - ry, x + rx, y + ry, 188, 313, 249, 3)
+        im.arc(x - rx + 3, y - ry + 3, x + rx - 3, y + ry - 3, 180, 316, 72, 3)
+        for k in -3i64..4 { bolt(mut im, x + 10 * k, y - ry + 11 + k * k) }
+    }
+    dome(mut im, 205, 151, 61, 36, 224)
+    im.arc(144, 115, 266, 187, 0, 180, 69, 6)
+    im.arc(144, 113, 266, 184, 0, 180, 234, 3)
+    // Pitted bronze helmet, turned towards the left.
+    dome(mut im, 203, 123, 52, 48, 224)
+    im.arc(151, 75, 255, 171, 179, 308, 251, 3)
+    im.arc(153, 77, 253, 169, 183, 280, 76, 2)
+    for (x, y) in [(157i64, 107i64), (171, 91), (189, 82), (210, 82), (228, 88), (242, 100)] { bolt(mut im, x, y) }
+    for (x, y) in [(244i64, 119i64), (155, 129)] {
+        dome(mut im, x, y, 14, 20, 0)
+        dome(mut im, x, y, 11, 16, 224)
+        dome(mut im, x, y, 7, 10, 0)
+        for k in steps(-6, 8, 4) { im.thick([x - 5, y + k, x + 5, y + k], 1, 2) }
+    }
+    dome(mut im, 193, 124, 39, 37, 0)
+    dome(mut im, 193, 124, 36, 34, 64)
+    dome(mut im, 193, 124, 31, 29, 192)
+    im.arc(161, 94, 225, 154, 195, 295, 250, 2)
+    // Shattered port with two incandescent eyes behind the glass.
+    im.polygon([(168, 109), (185, 102), (197, 110), (215, 106), (221, 121), (202, 145), (180, 143), (168, 131)], 1)
+    for (x, side) in [(188i64, -1i64), (196, 1)] {
+        im.polygon([(x, 120), (x + side * 18, 111), (x + side * 12, 124), (x + side * 3, 125)], 181)
+        im.polygon([(x, 120), (x + side * 15, 115), (x + side * 9, 121), (x + side * 3, 122)], 248)
+        im.thick([x + side * 3, 120, x + side * 10, 118], 254, 2)
+        im.thick([x + side * 2, 116, x + side * 16, 108], 197, 3)
+        im.thick([x + side * 5, 128, x + side * 13, 125, x + side * 17, 132], 168, 2)
+    }
+    im.line([183, 97, 181, 106, 175, 105, 171, 111], 11)
+    im.line([218, 106, 212, 119, 216, 124, 211, 137], 11)
+    im.line([162, 124, 171, 127, 178, 139], 11)
+    im.line([209, 94, 204, 101, 205, 110], 11)
+    // Ribbed hoses and respirator.
+    for side in [-1i64, 1] {
+        for i in steps(51, -1, -1) {
+            let x = 191 + side * (10 + i * 2)
+            let y = (144.0 + 33.0 * (i.to_f64() / 17.0).sin() + i.to_f64() * 0.25).to_i64()
+            dome(mut im, x, y, 8, 9, if i % 3 == 0 { 0 } else { 224 })
+        }
+    }
+    dome(mut im, 191, 148, 19, 17, 0)
+    dome(mut im, 191, 148, 15, 14, 224)
+    for y in steps(139, 159, 4) {
+        im.thick([181, y, 201, y], 1, 3)
+        im.line([181, y + 1, 201, y + 1], 8)
+    }
+    // Claw reaching in over the gantry.
+    for (x, y) in [(15i64, 149i64), (37, 132), (60, 138), (78, 157)] {
+        im.edged([(x - 8, 194), (x - 7, y + 16), (x + 2, y), (x + 16, y - 10), (x + 9, y + 2), (x + 6, 194)], 163, 0)
+        im.edged([(x - 3, y + 12), (x + 1, y), (x + 16, y - 10), (x + 6, y + 2), (x + 6, y + 13)], 137, 227)
+        im.line([x - 3, y + 10, x + 1, y, x + 13, y - 8], 142)
+        dome(mut im, x, y + 20, 10, 12, 160)
+        dome(mut im, x - 2, y + 38, 12, 15, 160)
+    }
+    weather(mut im, mut rng, 1.25)
+    im
+}
+
+/// Draws a word in red.
+priv fn stamp(mut im: canvas.Canvas, word: png.Image, x: i64, y: i64) {
+    for v in 0..word.h.to_i64() {
+        for u in 0..word.w.to_i64() {
+            if word.pixels[v.to_u64() * word.w + u.to_u64()] >= 110 { im.point(x + u, y + v, 187) }
+        }
+    }
+}
+
+/// The drop in the colours of the palette.
+priv fn droplet(drop: png.Image) -> canvas.Canvas {
+    let palette = colors()
+    let pixels: Vec<u8> = []
+    for i in 0..drop.pixels.len() / 4 {
+        let color = [drop.pixels[4 * i].to_i64(), drop.pixels[4 * i + 1].to_i64(), drop.pixels[4 * i + 2].to_i64()]
+        if color[0] < 40 && color[1] < 40 && color[2] < 40 {
+            pixels.push(255)
+            continue
+        }
+        let best: u64 = 0
+        for j in 1..255 { if distance(color, palette[j]) < distance(color, palette[best]) { best = j } }
+        pixels.push(best.to_u8())
+    }
+    canvas.Canvas { w: drop.w.to_i64(), h: drop.h.to_i64(), pixels }
+}
+
+priv fn distance(a: [i64; 3], b: [i64; 3]) -> i64 {
+    let sum: i64 = 0
+    for i in 0..3 { sum += (a[i] - b[i]) * (a[i] - b[i]) }
+    sum
+}
+
+/// Seven rows of five bits per letter, from A to Z and then the dash. Stems widen by a pixel when cast.
+const DISPLAY: [[i64; 7]; 27] = [
+    [14, 17, 17, 31, 17, 17, 17], [30, 17, 17, 30, 17, 17, 30], [15, 16, 16, 16, 16, 16, 15],
+    [30, 17, 17, 17, 17, 17, 30], [31, 16, 16, 30, 16, 16, 31], [31, 16, 16, 30, 16, 16, 16],
+    [15, 16, 16, 23, 17, 17, 15], [17, 17, 17, 31, 17, 17, 17], [14, 4, 4, 4, 4, 4, 14], [7, 2, 2, 2, 2, 18, 12],
+    [17, 17, 18, 28, 18, 17, 17], [16, 16, 16, 16, 16, 16, 31], [17, 27, 31, 21, 17, 17, 17],
+    [17, 25, 25, 21, 19, 19, 17], [14, 17, 17, 17, 17, 17, 14], [30, 17, 17, 30, 16, 16, 16],
+    [14, 17, 17, 17, 21, 18, 13], [30, 17, 17, 30, 18, 17, 17], [15, 16, 16, 14, 1, 1, 30], [31, 4, 4, 4, 4, 4, 4],
+    [17, 17, 17, 17, 17, 17, 14], [17, 17, 17, 17, 17, 10, 4], [17, 17, 17, 21, 21, 31, 10],
+    [17, 17, 10, 4, 10, 17, 17], [17, 17, 10, 4, 4, 4, 4], [31, 1, 2, 4, 8, 16, 31], [0, 0, 0, 14, 0, 0, 0],
+]
+
+priv fn lettering(value: str, gold: bool = false) -> canvas.Canvas {
+    let mask = canvas.Canvas.new(value.len().to_i64() * 13, 14, 0)
+    let x: i64 = 0
+    for letter in std.bytes.of_str(value) {
+        if letter == ' ' {
+            x += 6
+            continue
+        }
+        let char = std.text.ascii_upper(letter)
+        if char == 'I' { x -= 2 }
+        let rows = DISPLAY[if char == '-' { 26 } else { (char - 'A').to_u64() }]
+        for row in 0i64..7 {
+            for col in 0i64..5 {
+                if rows[row.to_u64()] & 16 >> col == 0 { continue }
+                let u = x + 2 * col
+                mask.rectangle(u, 2 * row, u + 2, 2 * row + 1, 1)
+            }
+        }
+        x += if char == 'I' { 11 } else { 13 }
+    }
+    let im = canvas.Canvas.new(x + 3, 17, 255)
+    for v in 0i64..14 { for u in 0..x { if mask.has(u, v, 1) { im.rectangle(u, v, u + 3, v + 3, 0) } } }
+    let base: i64 = if gold { 208 } else { 176 }
+    for v in 0i64..14 {
+        for u in 0..x {
+            if !mask.has(u, v, 1) { continue }
+            let highlight = !mask.has(u, v - 1, 1) || !mask.has(u - 1, v, 1)
+            let shadow = !mask.has(u, v + 1, 1) || !mask.has(u + 1, v, 1)
+            im.point(u + 1, v + 1, base + if highlight { 14 } else if shadow { 6 } else { 12 - v / 5 })
+        }
+    }
+    im
+}
+
+priv fn menu(mut result: Vec<Patch>, blood: png.Image, drop: canvas.Canvas) {
+    let cover = cover_art()
+    // Shift the helmet clear of the menu and let its highlights show through.
+    let backdrop = cover.clone()
+    backdrop.paste(cover, 68, 0)
+    for y in 0..cover.h { for x in 0i64..68 { backdrop.point(67 - x, y, cover.at(x, y)) } }
+    for ink in mut backdrop.pixels { if ink > 0 { ink = ink - ink % 16 + std.num.max(1, ink % 16 / 2) } }
+    let mark = logo()
+    cover.paste(mark, 28, 2)
+    caption(mut cover, "A F T E R L I G H T", 71)
+    cover.rectangle(0, 166, 91, 199, 0)
+    cover.paste(text("BUILT WITH", 13), 22, 168)
+    stamp(mut cover, blood, 3, 175)
+    result.push(Patch { name: "TITLEPIC", image: cover })
+    let credit = ["AN ORIGINAL BOOM EPISODE", "NINE STATIONS AT DUSK", "BLOOD ART BY ANOMALY"]
+    let controls = ["ARROWS   MOVE AND TURN", "SHIFT    RUN", "CTRL     FIRE", "SPACE    USE", "TAB      MAP"]
+    let hints = ["FIND THE LIT EXIT", "BLUE HATCHES NEED A KEY", "AVOID THE COOLANT", "LOOK FOR AN AUX SWITCH"]
+    result.push(Patch { name: "CREDIT", image: page(backdrop, blood, "AFTERLIGHT", credit) })
+    result.push(Patch { name: "HELP1", image: page(backdrop, blood, "CONTROLS", controls) })
+    result.push(Patch { name: "HELP2", image: page(backdrop, blood, "AFTERLIGHT", hints) })
+    let main = backdrop.clone()
+    main.paste(mark.scaled(170, 47), 75, 7)
+    result.push(Patch { name: "M_DOOM", image: main, left: 94, top: 2 })
+    result.push(Patch { name: "M_SKULL1", image: drop.scaled(16, 18) })
+    result.push(Patch { name: "M_SKULL2", image: drop.scaled(18, 20) })
+    for (name, title, left, top) in [("M_NEWG", "Afterlight", 96i64, 14i64), ("M_OPTTTL", "Options", 108, 15)] {
+        let im = backdrop.clone()
+        headline(mut im, title, top)
+        result.push(Patch { name: name.clone(), image: im, left, top })
+    }
+    let titles = [
+        ("NGAME", "New game", false), ("OPTION", "Options", false), ("LOADG", "Load game", false),
+        ("SAVEG", "Save game", false), ("RDTHIS", "Read this", false), ("QUITG", "Quit", false),
+        ("EPISOD", "Select episode", true), ("EPI1", "Afterlight", false), ("EPI2", "--", false),
+        ("EPI3", "--", false), ("SKILL", "Difficulty", true), ("JKILL", "Inspection", false),
+        ("ROUGH", "Harbour patrol", false), ("HURT", "High tide", false), ("ULTRA", "Undertow", false),
+        ("NMARE", "No survivors", false), ("GDLOW", "Low", true), ("GDHIGH", "High", true),
+        ("MSGON", "On", true), ("MSGOFF", "Off", true), ("ENDGAM", "End game", false),
+        ("MESSG", "Messages", false), ("DETAIL", "Graphics", false), ("SCRNSZ", "Screen size", false),
+        ("MSENS", "Mouse speed", false), ("SVOL", "Sound", false), ("SFXVOL", "Effects", false),
+        ("MUSVOL", "Music", false), ("PAUSE", "Paused", false),
+    ]
+    for (name, label, gold) in titles { result.push(Patch { name: "M_$name", image: lettering(label, gold) }) }
+    for part in ["LSLEFT", "LSCNTR", "LSRGHT"] {
+        let slot = canvas.Canvas.new(8, 15, 2)
+        slot.line([0, 0, 7, 0], 0)
+        slot.line([0, 14, 7, 14], 9)
+        if part != "LSCNTR" { bolt(mut slot, 4, 7) }
+        result.push(Patch { name: "M_$part", image: slot, top: 11 })
+    }
+    for part in ["THERML", "THERMM", "THERMR", "THERMO"] {
+        let im = canvas.Canvas.new(8, 8, 255)
+        im.rectangle(0, 2, 7, 6, 1)
+        im.line([0, 3, 7, 3], 11)
+        im.line([0, 4, 7, 4], 6)
+        if part == "THERMO" { panel(mut im, 0, 0, 7, 7, 186) }
+        result.push(Patch { name: "M_$part", image: im })
+    }
+}
+
+priv fn headline(mut im: canvas.Canvas, title: str, y: i64) {
+    let heading = lettering(title, true)
+    im.paste(heading, (320 - heading.w) / 2, y)
+}
+
+/// A page of text.
+priv fn page(backdrop: canvas.Canvas, blood: png.Image, title: str, lines: [str]) -> canvas.Canvas {
+    let im = backdrop.clone()
+    headline(mut im, title, 22)
+    let y: i64 = 59
+    for line in lines {
+        caption(mut im, line, y, 143, 2)
+        y += 17
+    }
+    stamp(mut im, blood, 117, 154)
+    im
+}
+
+/// The rig's mechanic. The game's face states drive aim, injury and expression.
+priv fn portrait(row: i64, look: u64) -> canvas.Canvas {
+    let im = canvas.Canvas.new(34, 32, 2)
+    for x in steps(0, 34, 4) { im.line([x, 0, x, 31], 4) }
+    im.edged([(0, 31), (6, 25), (11, 24), (24, 24), (33, 29), (33, 31)], 117, 0)
+    im.edged([(9, 25), (11, 17), (25, 17), (25, 27), (19, 31), (14, 30)], 36, 1)
+    let x = 16 + [0i64, 0, 0, 2, -2, 0, 0, 0][look]
+    let gaze = [0i64, 1, -1, 1, -1, 0, 0, 0][look]
+    let dead = row == 6
+    let hurt = look is 3 | 4 | 7
+    im.edged([(x - 11, 7), (x - 7, 1), (x + 6, 1), (x + 11, 7), (x + 9, 21), (x + 5, 28), (x - 4, 29), (x - 9, 23)], 35, 0)
+    for side in [-1i64, 1] {
+        // Headset, temples, cheeks and a close-cropped beard.
+        mirrored(mut im, x, 0, side, [(9, 8), (13, 9), (14, 17), (10, 21), (8, 15)], 1)
+        mirrored(mut im, x, 0, side, [(11, 10), (12, 11), (12, 18), (10, 18)], 8)
+        mirrored(mut im, x, 0, side, [(0, 4), (7, 5), (9, 9), (8, 19), (5, 24), (0, 26)], 39)
+        mirrored(mut im, x, 0, side, [(1, 7), (7, 7), (8, 10), (5, 12), (1, 11)], 42)
+        mirrored(mut im, x, 0, side, [(1, 16), (7, 14), (8, 16), (5, 21), (2, 19)], 41)
+        mirrored(mut im, x, 0, side, [(3, 16), (7, 15), (6, 17)], 44)
+        mirrored(mut im, x, 0, side, [(2, 18), (6, 20), (9, 17), (8, 23), (4, 28), (0, 28), (0, 23)], 227)
+        mirrored(mut im, x, 0, side, [(5, 20), (6, 23), (4, 21), (2, 20)], 37)
+        mirrored(mut im, x, 0, side, [(1, 12), (8, 10), (8, 13), (4, 15), (1, 14)], 35)
+        let brow = if look == 5 { 9 } else if hurt { 13 } else { 12 }
+        im.thick([x + side, brow, x + side * 6, 10, x + side * 8, 11], 225, 2)
+        let eye = x + side * 5
+        if !dead {
+            im.line([eye - 2, 13, eye + 1, 13], if row == 5 { 222 } else { 14 })
+            im.point(eye + gaze, 13, 1)
+            if look == 5 {
+                im.line([eye - 1, 12, eye + 1, 12], 12)
+            }
+        } else {
+            im.line([eye - 2, 13, eye + 1, 13], 225)
+        }
+    }
+    im.polygon([(x, 11), (x + 1, 15), (x + 3, 18), (x, 19), (x - 3, 18)], 37)
+    im.line([x, 13, x - 1, 17, x + 1, 17], 44)
+    im.line([x - 2, 18, x + 2, 18], 35)
+    im.rectangle(x - 3, 25, x + 3, 27, 230)
+    im.line([x - 2, 25, x + 2, 25], 234)
+    if look == 5 || dead {
+        im.ellipse(x - 3, 20, x + 3, 25, 0)
+        im.line([x - 2, 21, x + 2, 21], 12)
+    } else if look == 6 || hurt {
+        let y: i64 = if look == 6 { 19 } else { 22 }
+        im.polygon([(x - 5, y), (x, 20), (x + 5, y), (x + 2, 24), (x - 2, 24)], 0)
+        im.thick([x - 4, y + 1, x, 21, x + 4, y + 1], 14, 2)
+    } else {
+        im.line([x - 4, 22, x - 2, 21, x + 3, 21, x + 4, 22], 1)
+        im.line([x - 2, 22, x + 2, 22], 39)
+    }
+    // Canvas headband and a white diagonal repair stitch.
+    im.polygon([(x - 11, 8), (x - 9, 3), (x - 5, 0), (x + 6, 0), (x + 10, 4), (x + 11, 9), (x, 6)], 226)
+    im.thick([x - 9, 7, x - 3, 5, x + 6, 5, x + 9, 7], 181, 4)
+    im.line([x - 9, 6, x - 3, 4, x + 6, 4, x + 9, 6], 186)
+    im.line([x - 7, 8, x - 5, 4], 139)
+    if row < 5 || dead {
+        for i in 0..std.num.min(row, 4).to_u64() {
+            let u = x + [-6i64, 3, -2, 7][i]
+            let v = [7i64, 15, 3, 11][i]
+            im.thick([u - 1, v, u + 1, v + 2, u, v + 5 + i.to_i64()], 178, 2)
+            im.line([u, v, u + 1, v + 2, u, v + 4 + i.to_i64()], 184)
+        }
+    }
+    im
+}
+
+/// Tall, bevelled digits with a single-pixel cast shadow.
+priv fn counter(char: str, base: i64) -> canvas.Canvas {
+    let mask = text(char, 15, 3).crop(0, 0, 9, 15)
+    if char == "%" {
+        mask = canvas.Canvas.new(9, 15, 255)
+        mask.thick([0, 12, 8, 2], 15, 2)
+        mask.ring(0, 0, 4, 4, 15, 2)
+        mask.ring(4, 10, 8, 14, 15, 2)
+    }
+    let im = canvas.Canvas.new(12, 17, 255)
+    for y in 0..mask.h { for x in 0..mask.w { if mask.at(x, y) == 15 { im.rectangle(x + 1, y + 1, x + 2, y + 2, 0) } } }
+    for y in 0..mask.h {
+        for x in 0..mask.w {
+            if mask.at(x, y) != 15 { continue }
+            let light = !mask.has(x, y - 1, 15) || !mask.has(x - 1, y, 15)
+            let dark = !mask.has(x + 1, y, 15) || !mask.has(x, y + 1, 15)
+            im.point(x, y, base + if light { 13 } else if dark { 5 } else { 10 })
+        }
+    }
+    im
+}
+
+priv fn instruments(mut result: Vec<Patch>) {
+    result.push(Patch { name: "STDISK", image: text("IO", 61, 2) })
+    let printable = r##"!"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_"##
+    for i in 0..printable.len() { result.push(Patch { name: "STCFN0${i + 33}", image: text(printable[i..i + 1]) }) }
+    for i in 0..10 {
+        result.push(Patch { name: "STTNUM$i", image: counter("$i", 176) })
+        result.push(Patch { name: "WINUM$i", image: counter("$i", 208) })
+        result.push(Patch { name: "STYSNUM$i", image: text("$i", 221) })
+        result.push(Patch { name: "STGNUM$i", image: text("$i", 5) })
+        result.push(Patch { name: "AMMNUM$i", image: text("$i") })
+    }
+    let rng = random.Random.of_number(21)
+    let bar = status_bar(mut rng)
+    let arms = bar.crop(104, 0, 143, 32)
+    result.push(Patch { name: "STBAR", image: bar })
+    result.push(Patch { name: "STARMS", image: arms })
+    result.push(Patch { name: "STTPRCNT", image: counter("%", 0) })
+    result.push(Patch { name: "STTMINUS", image: text("-", 187, 2) })
+    for i in 0..6 {
+        let key = canvas.Canvas.new(10, 7, [156u8, 220, 186][i % 3])
+        key.line([2, 2, 7, 2], 0)
+        result.push(Patch { name: "STKEYS$i", image: key })
+    }
+    for i in 0i64..5 {
+        let looks = ["ST${i}0", "ST${i}1", "ST${i}2", "TR${i}0", "TL${i}0", "OUCH$i", "EVL$i", "KILL$i"]
+        for look in 0..looks.len() { result.push(Patch { name: "STF${looks[look]}", image: portrait(i, look) }) }
+    }
+    result.push(Patch { name: "STFGOD0", image: portrait(5, 0) })
+    result.push(Patch { name: "STFDEAD0", image: portrait(6, 0) })
+    result.push(Patch { name: "STFB0", image: portrait(0, 0) })
+    for i in 0i64..4 { result.push(Patch { name: "STPB$i", image: portrait(i, 0) }) }
+    for edge in ["T", "B", "L", "R", "TL", "TR", "BL", "BR"] {
+        let im = canvas.Canvas.new(8, 8, 4)
+        for part in std.bytes.of_str(edge) {
+            let at: i64 = 0
+            for ink in [0i64, 8, 7, 5, 4, 3, 1, 0] {
+                let place = if part is 'T' | 'L' { at } else { 7 - at }
+                im.line(if part is 'T' | 'B' { [0, place, 7, place] } else { [place, 0, place, 7] }, ink)
+                at += 1
+            }
+        }
+        weather(mut im, mut rng)
+        result.push(Patch { name: "BRDR_$edge", image: im })
+    }
+}
+
+priv fn status_bar(mut rng: random.Random) -> canvas.Canvas {
+    let bar = canvas.Canvas.new(320, 32, 2)
+    let sections = [(0i64, 47i64, "AMMO"), (48, 103, "HEALTH"), (104, 142, "ARMS"), (177, 234, "ARMOR")]
+    for (left, right, label) in sections {
+        panel(mut bar, left, 0, right, 31, 7)
+        bar.line([left + 3, 21, right - 3, 21], 4)
+        for x in [left + 5, right - 5] { bolt(mut bar, x, 26) }
+        if label != "ARMS" { panel(mut bar, left + 3, 2, right - 3, 20, 5) }
+    }
+    // The keys and the ammunition.
+    panel(mut bar, 235, 0, 251, 31, 7)
+    for y in [3i64, 13, 23] { panel(mut bar, 237, y, 249, y + 7, 4) }
+    panel(mut bar, 252, 0, 319, 31, 7)
+    weather(mut bar, mut rng)
+    for (left, right, label) in sections {
+        let title = text(label, 13)
+        bar.paste(title, (left + right - title.w) / 2, 24)
+    }
+    for (y, name) in [(5i64, "BUL"), (11, "SHL"), (17, "RKT"), (23, "CEL")] {
+        bar.paste(text(name, 14), 256, y)
+        bar.paste(text("/", 13), 290, y)
+    }
+    bar
+}
+
+/// The nine platforms at night, with bridges and light reflected in the sea.
+priv fn station_chart() -> canvas.Canvas {
+    let rng = random.Random.of_number(134)
+    let im = canvas.Canvas.new(320, 200, 193)
+    for _ in 0..5200 {
+        let x = rng.within(0, 319)
+        let y = rng.within(0, 199)
+        im.line([x, y, x + rng.within(2, 9), y], rng.within(192, 197))
+    }
+    // Rock shelves on either side of the channel.
+    for side in [-1i64, 1] {
+        for y in steps(-5, 205, 4) {
+            let edge = (38.0 + 19.0 * (y.to_f64() / 19.0).sin() + 10.0 * (y.to_f64() / 7.0).sin()).to_i64()
+            for u in steps(edge, -5, -5) {
+                let x = if side < 0 { u } else { 319 - u }
+                dome(mut im, x, y, rng.within(5, 12), rng.within(4, 7), 224)
+            }
+        }
+    }
+    let stations = [(185i64, 164i64), (148, 143), (69, 122), (209, 102), (116, 89), (166, 55), (71, 56), (135, 29), (71, 24)]
+    for (x, y) in stations {
+        for _ in 0..84 {
+            let u = x + rng.within(-17, 17)
+            let v = y + rng.within(9, 33)
+            im.line([u, v, u + 3, v], rng.choice([82i64, 85, 87, 68, 72]))
+        }
+    }
+    // The bridges do not go to the secret station.
+    for (offset, ink, width) in [(4i64, 0i64, 6i64), (0, 1, 6), (0, 8, 4), (0, 226, 2)] {
+        let path: Vec<i64> = []
+        for (x, y) in stations[0..8] {
+            path.push(x)
+            path.push(y + offset)
+        }
+        im.thick(path, ink, width)
+    }
+    for i in 0..stations.len() {
+        let (x, y) = stations[stations.len() - 1 - i]
+        // Pier, concrete buildings, ladders and warning lights.
+        for u in steps(x - 15, x + 16, 6) {
+            im.thick([u, y, u, y + 14], 1, 3)
+            im.line([u, y, u, y + 13], 6)
+        }
+        panel(mut im, x - 19, y - 5, x + 19, y + 9, 6)
+        for u in [x - 15, x - 5, x + 5] {
+            let top = y - rng.within(4, 13)
+            im.framed(u, top, u + 9, y + 6, 226, 0)
+            im.polygon([(u, top), (u + 3, top - 3), (u + 11, top - 3), (u + 9, top)], 10)
+            im.line([u + 1, top + 1, u + 1, y + 5], 7)
+            for v in steps(top + 3, y + 5, 4) { im.line([u + 3, v, u + 7, v], rng.choice([3i64, 217, 248, 251])) }
+        }
+        im.thick([x + 10, y - 4, x + 10, y - 16], 1, 3)
+        im.line([x + 9, y - 4, x + 9, y - 15], 9)
+        im.point(x + 10, y - 16, 189)
+    }
+    weather(mut im, mut rng, 0.8)
+    im
+}

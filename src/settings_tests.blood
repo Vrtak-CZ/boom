@@ -1,0 +1,12 @@
+namespace boom
+
+test "a chat text without quotation marks survives in the file that is written with them" {
+    // 97 characters and two marks are the longest value that is read.
+    for length in [96u64, 97, 98, 99] {
+        let line = std.bytes.of_str("chatmacro0 ")
+        for _ in 0..length { line.push('x') }
+        let first = read_settings(line)
+        assert first.texts[0].len() == std.num.min(length, 97)
+        assert read_settings(settings_file(first).into_vec()).texts[0] == first.texts[0]
+    }
+}

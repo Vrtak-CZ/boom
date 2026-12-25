@@ -1,0 +1,14 @@
+namespace crowds
+
+// The hashes are of the maps that the Python program made, which needs most kinds of its random numbers.
+test "random maps stay what they were" {
+    for (kind, seed, expected) in [
+        ("touch", "5", "793d6eac1635a3778f48b605950a3131d8f95bf403fe6853e8992ce084c8a8b5"),
+        ("trace", "5048", "37961249b301671aa6609b072464e7a28b15ed29ae96aeb5bcba9c0bcca18722"),
+    ] {
+        let (map, _) = crowd(kind, seed)?
+        let hash = std.crypto.Sha256.new()
+        hash.update(map)
+        assert std.enc.hex_32(hash.finish()) == expected
+    }
+}

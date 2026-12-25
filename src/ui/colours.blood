@@ -1,0 +1,56 @@
+namespace ui
+
+/// Tables of `PLAYPAL`: before the first of each flash, and the last.
+priv const RED: i32 = 1
+priv const REDDEST: i32 = 8
+priv const GOLD: i32 = 9
+priv const BRIGHTEST_GOLD: i32 = 12
+priv const SUIT: u64 = 13
+
+priv const LARGEST_GAMMA: i32 = 4
+
+/// The colours of the screen, see "Palette" in `docs/behaviour/screen.md`.
+pub struct Colours {
+    /// Red, green and blue of each palette index.
+    pub palette: Vec<u8> = []
+    /// The setting, usually 0 to 4.
+    pub gamma: i32 = 0
+    /// The table chosen last, or none if a level has started since.
+    priv table: Option<u64> = .None
+}
+
+pub fn Colours.new() -> Colours { Colours {} }
+
+/// The next choice counts as a change.
+pub fn Colours.start(mut c: Colours) { c.table = .None }
+
+/// Chooses the table for a step in a level.
+pub fn Colours.follow(mut c: Colours, playpal: [u8], p: play.Player) fails { draw.Error } {
+    c.choose(playpal, table_for(p))?
+}
+
+/// Chooses the table for a picture without a level.
+pub fn Colours.plain(mut c: Colours, playpal: [u8]) fails { draw.Error } { c.choose(playpal, 0)? }
+
+priv fn Colours.choose(mut c: Colours, playpal: [u8], table: u64) fails { draw.Error } {
+    if c.table == .Some(table) { return }
+    c.table = .Some(table)
+    c.palette = draw.palette(playpal, table, c.shown_gamma())?
+}
+
+/// v1.9 reads other memory for a setting that has no table. Here it is the nearest one that has.
+pub fn Colours.shown_gamma(c: Colours) -> u64 { std.num.clamp(c.gamma, 0, LARGEST_GAMMA).to_u64() }
+
+/// Goes on to the next gamma setting. As in v1.9 this ends a flash for the eye until its table changes.
+pub fn Colours.brighten(mut c: Colours, playpal: [u8]) fails { draw.Error } {
+    c.gamma = if c.gamma < LARGEST_GAMMA { c.gamma + 1 } else { 0 }
+    c.palette = draw.palette(playpal, 0, c.shown_gamma())?
+}
+
+priv fn table_for(p: play.Player) -> u64 {
+    let red = p.damage_count
+    if p.berserk != 0 { red = std.num.max(red, 12 - p.berserk / 64) }
+    if red > 0 { return std.num.min(RED + (red + 7) / 8, REDDEST).to_u64() }
+    if p.bonus_count > 0 { return std.num.min(GOLD + (p.bonus_count + 7) / 8, BRIGHTEST_GOLD).to_u64() }
+    if play.is_lit(p.suit) { SUIT } else { 0 }
+}

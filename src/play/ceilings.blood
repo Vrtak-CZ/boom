@@ -1,0 +1,129 @@
+namespace play
+
+// The rules are those of docs/behaviour/movers.md.
+
+/// How fast a ceiling moves in a tic, and one that has met something.
+priv const CEILING_SPEED: i32 = UNIT
+priv const FAST_CEILING_SPEED: i32 = 2 * UNIT
+priv const CONTACT_SPEED: i32 = UNIT / 8
+/// How many ceilings v1.9 has room for. It never ends or stops any others.
+priv const MOST_CEILINGS: u64 = 30
+
+@derive(play.Kept)
+pub struct Ceiling {
+    pub sector: SectorId
+    /// Lines with it stop the ceiling and let it go on.
+    pub tag: i32
+    pub kind: CeilingKind
+    pub up: bool = false
+    pub stopped: bool = false
+    pub speed: i32 = CEILING_SPEED
+    pub low: i32 = 0
+    pub high: i32 = 0
+    /// Whether v1.9 had room for it.
+    pub registered: bool = true
+    /// It keeps its slot, but no longer exists.
+    pub removed: bool = false
+}
+
+@derive(Copy, Eq, play.Kept)
+pub enum CeilingKind {
+    Lower
+    /// To 8 units above the floor.
+    Lower8
+    Raise
+    /// These three go down and up until a line stops them, and hurt what is in the way.
+    Cycle
+    FastCycle
+    SilentCycle
+}
+
+pub fn CeilingKind.crushes(kind: CeilingKind) -> bool { kind is .Cycle | .FastCycle | .SilentCycle }
+
+/// Starts a ceiling in each sector with a tag, unless something moves it. Returns whether any started.
+@overflow(wrap)
+priv fn start_ceilings(mut g: Game, tag: i32, kind: CeilingKind) -> bool {
+    if kind.crushes() { wake_ceilings(mut g, tag) }
+    let started = false
+    for sector in tagged_sectors(g.level, tag) {
+        let place: view Sector = g.level.sectors[sector.index.to_u64()]
+        if place.mover is .Some(_) { continue }
+        started = true
+        let down = Ceiling { sector, tag, kind, low: place.floor + 8 * UNIT }
+        let ceiling = match kind {
+            .Lower => Ceiling { low: place.floor, ..down }
+            .Lower8 => down
+            .Raise => Ceiling { up: true, low: 0, high: highest_ceiling(g.level, sector), ..down }
+            .Cycle | .SilentCycle => Ceiling { high: place.ceiling, ..down }
+            .FastCycle => Ceiling { high: place.ceiling, speed: FAST_CEILING_SPEED, ..down }
+        }
+        add_ceiling(mut g, move ceiling)
+    }
+    started
+}
+
+priv fn add_ceiling(mut g: Game, move ceiling: Ceiling) {
+    let count: u64 = 0
+    for other in g.ceilings {
+        if other.registered && !other.removed { count += 1 }
+    }
+    ceiling.registered = count < MOST_CEILINGS
+    let thinker = Thinker.Ceiling { index: g.ceilings.len().to_u32() }
+    g.level.sectors[ceiling.sector.index.to_u64()].mover = .Some(thinker)
+    g.order.push(thinker)
+    g.ceilings.push(ceiling)
+}
+
+/// Stops all ceilings with a tag.
+priv fn stop_ceilings(mut g: Game, tag: i32) {
+    for ceiling in mut g.ceilings {
+        if ceiling.tag == tag && ceiling.registered { ceiling.stopped = true }
+    }
+}
+
+priv fn wake_ceilings(mut g: Game, tag: i32) {
+    for ceiling in mut g.ceilings {
+        if ceiling.tag == tag { ceiling.stopped = false }
+    }
+}
+
+priv fn ceiling_turn(mut g: Game, index: u64) {
+    if g.ceilings[index].stopped { return }
+    let sector = g.ceilings[index].sector
+    let kind = g.ceilings[index].kind
+    let up = g.ceilings[index].up
+    let goal: i32 = if up { g.ceilings[index].high } else { g.ceilings[index].low }
+    // Nothing is hurt on the way up.
+    let crush: Crush = if kind.crushes() && !up { .Through } else { .Never }
+    let step = move_ceiling(mut g, sector, up, g.ceilings[index].speed, goal, crush)
+    if kind != .SilentCycle && g.level.time % 8 == 0 { start_sound(mut g, .Stnmov, .Sector(sector)) }
+    if step == .Blocked && (kind == .Cycle || kind == .SilentCycle || kind == .Lower8) {
+        g.ceilings[index].speed = CONTACT_SPEED
+    }
+    if step != .Arrived { return }
+    if !kind.crushes() {
+        end_ceiling(mut g, index)
+        return
+    }
+    if kind == .SilentCycle { start_sound(mut g, .Pstop, .Sector(sector)) }
+    if !up && kind != .FastCycle { g.ceilings[index].speed = CEILING_SPEED }
+    g.ceilings[index].up = !up
+}
+
+/// One that v1.9 had no room for stays at its goal and arrives in every tic.
+priv fn end_ceiling(mut g: Game, index: u64) {
+    if !g.ceilings[index].registered { return }
+    g.level.sectors[g.ceilings[index].sector.index.to_u64()].mover = .None
+    g.ceilings[index].removed = true
+}
+
+/// The highest ceiling of a sector's neighbours, but not below 0.
+priv fn highest_ceiling(l: Level, sector: SectorId) -> i32 {
+    let highest: i32 = 0
+    for line in l.sectors[sector.index.to_u64()].lines {
+        if neighbour(l, line, sector) is .Some(other) {
+            highest = std.num.max(highest, l.sectors[other.index.to_u64()].ceiling)
+        }
+    }
+    highest
+}

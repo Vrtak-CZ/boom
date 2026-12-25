@@ -1,0 +1,134 @@
+namespace wad
+
+pub const HEADER_SIZE: u64 = 12
+
+/// One entry of a WAD file's directory, as it is there.
+@derive(Copy)
+pub struct Entry {
+    pub start: i32
+    pub size: i32
+    pub name: [u8; 8]
+}
+
+/// Fills a name with zeros. Longer ones are cut.
+pub fn name(text: str) -> [u8; 8] {
+    let result = [0; 8]
+    for i in 0..std.num.min(text.len(), 8) { result[i] = text.byte(i) }
+    result
+}
+
+/// Whether an entry has this name, in capitals or not.
+pub fn Entry.is(e: Entry, text: str) -> bool {
+    let wanted = name(text)
+    for i in 0..8 {
+        if std.text.ascii_upper(e.name[i]) != std.text.ascii_upper(wanted[i]) { return false }
+    }
+    true
+}
+
+pub fn Entry.bytes(e: Entry, data: [u8]) -> [u8] from { data } {
+    let start = e.start.to_u64()
+    data[start..start + e.size.to_u64()]
+}
+
+pub fn Entry.text(e: Entry) -> str fails { tools.Error } {
+    let end = std.slice.find_index(e.name) { byte => byte == 0 } ?? 8
+    std.text.from_utf8_slice(e.name[0..end]) catch { _ => fail tools.Error { message: "a name in the WAD is no text" } }
+}
+
+pub fn directory(data: [u8]) -> Vec<Entry> {
+    let result: Vec<Entry> = []
+    let at = std.bytes.load_i32_le(data, 8).to_u64()
+    for _ in 0..std.bytes.load_i32_le(data, 4) {
+        let entry = Entry { start: std.bytes.load_i32_le(data, at), size: std.bytes.load_i32_le(data, at + 4), name: [0; 8] }
+        for i in 0..8 { entry.name[i] = data[at + 8 + i] }
+        result.push(entry)
+        at += 16
+    }
+    result
+}
+
+/// Some bytes of a file, which may be too short for them.
+pub fn part(data: [u8], start: i64, size: i64) -> [u8] from { data } fails { tools.Error } {
+    if start < 0 || size < 0 || start + size > data.len().to_i64() {
+        fail tools.Error { message: "the WAD file is damaged" }
+    }
+    data[start.to_u64()..(start + size).to_u64()]
+}
+
+/// `directory` of a file that may be damaged or no WAD file at all.
+pub fn open(data: [u8]) -> Vec<Entry> fails { tools.Error } {
+    let header = part(data, 0, HEADER_SIZE.to_i64())?
+    let at = std.bytes.load_i32_le(header, 8).to_i64()
+    let _ = part(data, at, 16 * std.bytes.load_i32_le(header, 4).to_i64())?
+    directory(data)
+}
+
+/// The index of the last entry with a name, which is the one that counts.
+pub fn find(entries: [Entry], text: str) -> u64 fails { tools.Error } {
+    let i = entries.len()
+    while i > 0 {
+        i -= 1
+        if entries[i].is(text) { return i }
+    }
+    fail tools.Error { message: "there is no $text" }
+}
+
+/// The bytes of the last lump with a name, of a file that may be damaged.
+pub fn lump(data: [u8], text: str) -> [u8] from { data } fails { tools.Error } {
+    let entries = open(data)?
+    let index = find(entries, text)?
+    part(data, entries[index].start.to_i64(), entries[index].size.to_i64())?
+}
+
+/// A new WAD file: its header, the lumps in order, then the directory.
+pub struct Writer {
+    priv data: std.bytes.Bytes
+    priv directory: std.bytes.Bytes
+    priv count: u32
+}
+
+/// Takes `IWAD` or `PWAD`.
+pub fn Writer.new(kind: str) -> Writer {
+    let data = std.bytes.Bytes.new()
+    data.push_str(kind)
+    data.push_u64_le(0)
+    Writer { data, directory: std.bytes.Bytes.new(), count: 0 }
+}
+
+pub fn Writer.add(mut w: Writer, text: str, lump: [u8]) {
+    w.directory.push_u32_le(w.data.len().to_u32())
+    w.directory.push_u32_le(lump.len().to_u32())
+    for byte in name(text) { w.directory.push_byte(byte) }
+    w.data.push_bytes(lump)
+    w.count += 1
+}
+
+/// An entry of zeros.
+pub fn Writer.add_empty(mut w: Writer) {
+    for _ in 0..16 { w.directory.push_byte(0) }
+    w.count += 1
+}
+
+pub fn Writer.finish(move w: Writer) -> Vec<u8> {
+    let directory = w.data.len().to_u32()
+    let header = w.data.slice_mut(4, 12)
+    std.bytes.store_u32_le_slice(mut header, 0, w.count)
+    std.bytes.store_u32_le_slice(mut header, 4, directory)
+    w.data.push_bytes(w.directory)
+    w.data.into_vec()
+}
+
+/// Ends a WAD file whose lumps have changed: a new directory goes behind them.
+pub fn close(move data: std.bytes.Bytes, entries: [Entry]) -> Vec<u8> {
+    let directory = data.len().to_u32()
+    let header = data.slice_mut(4, 12)
+    std.bytes.store_u32_le_slice(mut header, 0, entries.len().to_u32())
+    std.bytes.store_u32_le_slice(mut header, 4, directory)
+    for entry in entries {
+        data.push_u32_le(entry.start.to_u32())
+        data.push_u32_le(entry.size.to_u32())
+        for byte in entry.name { data.push_byte(byte) }
+    }
+    data.into_vec()
+}

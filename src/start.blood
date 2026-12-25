@@ -1,0 +1,130 @@
+namespace boom
+
+priv const HELP: str = """
+    BOOM includes Afterlight in boom.wad. Use -iwad to play another game.
+
+      boom [-iwad FILE] [OPTION...]
+
+    Game data
+      -iwad FILE      The WAD file of the game. Without it Boom takes the first of boom.wad, doom2.wad,
+                      doom.wad, doom1.wad, freedoom2.wad and freedoom1.wad in the folder that
+                      DOOMWADDIR names, in the current one or in /usr/share/games/doom.
+      -file FILE...   More WAD files, whose data replaces that of the game. One-episode
+                      games such as Afterlight do not take them.
+
+    Start in a level
+      -warp E M       Episode E, map M. For DOOM II only the map: -warp M
+      -episode N      The first map of episode N.
+      -skill N        From 1, the easiest, to 5. Without it 3. At 0 the levels are empty.
+      -nomonsters     No monsters.
+      -fast           Faster monsters.
+      -respawn        Dead monsters come back.
+      -deathmatch     The rules of a deathmatch, also for one player.
+      -altdeath       The same, and items come back.
+      -timer N        Ends each level of a deathmatch after N minutes.
+      -avg            The same after 20 minutes.
+      -loadgame N     Loads the saved game in slot N, from 0 to 5.
+      -turbo N        The speed of the keys in percent, 10 to 400.
+
+    Demos
+      -playdemo NAME  Plays the file NAME.lmp, or the demo NAME of the game, and ends.
+      -record NAME    Records what you play in NAME.lmp. The key q ends that and the program.
+      -maxdemo N      Ends it after N KiB at the latest. Without it 128.
+
+    Others
+      -config FILE    Keeps the settings in this file. Without it default.cfg.
+      -nosound        No sound.
+      -nowipe         New pictures appear at once.
+      @FILE           Takes more options from a file.
+      -help           Shows this text.
+
+    docs/trace.md describes the options for tests.
+    """
+
+/// The IWADs that Boom looks for if none is given, in this order in each folder.
+priv const IWADS: [str; 6] = ["boom.wad", "doom2.wad", "doom.wad", "doom1.wad", "freedoom2.wad", "freedoom1.wad"]
+/// Where Debian puts them.
+priv const GAMES: str = "/usr/share/games/doom"
+
+/// Looks for an IWAD, and says which one it takes.
+priv fn find_iwad() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let folders: Vec<str> = [".", GAMES]
+    let named = std.sys.Env.var("DOOMWADDIR") ?? ""
+    if named != "" { folders = [named, ".", GAMES] }
+    for folder in folders {
+        for name in IWADS {
+            let path = "$folder/$name"
+            if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } {
+                std.sys.Stdio.eprintln("boom: the game data is $path")
+                return path
+            }
+        }
+    }
+    let names = std.text.join(IWADS.to_vec(), ", ")
+    fail Error { message: "no game data: none of $names in ${std.text.join(folders, ", ")}. Name a file with -iwad.\n\n$HELP" }
+}
+
+/// Puts the words of the first `@FILE` in its place. As in v1.9 they consist of the characters from `!` to `z`, and
+/// all others lie between them.
+priv fn expand(args: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let words: Vec<str> = []
+    let found = false
+    for arg in args {
+        if found || !arg.starts_with("@") {
+            words.push(arg.clone())
+            continue
+        }
+        found = true
+        let word = ""
+        for c in std.sys.Fs.read(arg[1..])? {
+            if c > ' ' && c <= 'z' {
+                word.push(std.text.from_scalar(c.to_u32()))
+            } else if word != "" {
+                words.push(std.mem.take(mut word))
+            }
+        }
+        if word != "" { words.push(word) }
+    }
+    words
+}
+
+/// What code page 437 shows for each byte. 0 and 255 are empty.
+priv const GLYPHS: str = " ☺☻♥♦♣♠•◘○◙♂♀♪♫☼►◄↕‼¶§▬↨↑↓→←∟↔▲▼ !\"#$$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~⌂ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ "
+/// The colours of a PC's text by the numbers of a terminal, which has red where the PC has blue.
+priv const TERMINAL_COLOURS: [u8; 8] = [0, 4, 2, 6, 1, 5, 3, 7]
+/// The rows of the end screen, each of 80 characters with their colours.
+priv const END_ROWS: u64 = 25
+priv const END_ROW: u64 = 160
+
+/// Shows the game's last words, `ENDOOM`, if somebody can see them.
+priv fn show_end(w: wad.Wad) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(index) = w.find(b"ENDOOM") else { return }
+    // One that lies outside its file counts as none, because the game is over anyway.
+    let .Ok(data) = try w.bytes(index) else { return }
+    if data.len() == END_ROWS * END_ROW && std.sys.Stdio.is_tty(1) { std.sys.Stdio.write_out(end_screen(data))? }
+}
+
+/// The screen for a terminal. Of the second byte of a character the low 4 bits are its colour, the next 3 that behind
+/// it, and the last lets it blink.
+priv fn end_screen(data: [u8]) -> str {
+    let glyphs = [std.text.from_scalar(c) for c in GLYPHS.chars()]
+    let out = ""
+    for row in 0..END_ROWS {
+        // No character has it before the first one of a row.
+        let last: Option<u8> = .None
+        for column in 0..END_ROW / 2 {
+            let at = row * END_ROW + column * 2
+            let look = data[at + 1]
+            if last != .Some(look) {
+                let bright: u8 = if look & 8 != 0 { 90 } else { 30 }
+                let front = bright + TERMINAL_COLOURS[(look & 7).to_u64()]
+                let back = 40 + TERMINAL_COLOURS[(look >> 4 & 7).to_u64()]
+                out.push("\x1b[0;$front;$back${if look & 0x80 != 0 { ";5" } else { "" }}m")
+                last = .Some(look)
+            }
+            out.push(glyphs[data[at].to_u64()])
+        }
+        out.push("\x1b[0m\n")
+    }
+    out
+}

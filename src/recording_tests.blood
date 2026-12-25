@@ -1,0 +1,28 @@
+namespace boom
+
+test "a turn is rounded to 256 in each tic alone, as v1.9 does" {
+    let a = App { recording: Recording { path: "x.lmp", size: 1024 } }
+    // The table of docs/behaviour/files.md, then movements of the mouse that are just too small or large enough.
+    for (turn, played) in [
+        (320i16, 256i16), (640, 768), (1280, 1280), (-320, -256), (-640, -512), (-1280, -1280)
+        (120, 0), (128, 256), (-128, 0), (-136, -256), (32767, -32768), (-32768, -32768)
+    ] {
+        // No rest is kept for the second tic.
+        for _ in 0..2 {
+            let c = play.Command { forward: 50, side: -40, turn, buttons: 129 }
+            record(mut a, mut c)?
+            assert c == play.Command { forward: 50, side: -40, turn: played, buttons: 129 }
+            // The file has what the game plays.
+            assert play.command(a.recording.bytes.view_of()[a.recording.bytes.len() - 4..]) == c
+        }
+    }
+}
+
+test "the header has the places of the options, and playback reads the same game from it" {
+    let options = parse("-iwad a.wad -record x -warp 1 2 -respawn -skill 5 -nomonsters --script s --trace t".split(" "))?
+    let g = play.Game { skill: 5 }
+    let monsters = [place(options.words, "-respawn"), place(options.words, "-fast"), place(options.words, "-nomonsters")]
+    let bytes = play.demo_header(g, 1, 2, monsters)
+    assert bytes.view_of() == [109u8, 4, 1, 2, 0, 8, 0, 11, 0, 1, 0, 0, 0]
+    assert play.demo_header(play.Game { skill: 0 }, 1, 1, [0; 3]).view_of()[1] == 255
+}

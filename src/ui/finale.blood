@@ -1,0 +1,149 @@
+namespace ui
+
+// "Finale" in docs/behaviour/intermission.md describes all of this.
+
+/// The first letter comes after some tics, then one in every third. In DOOM the whole text stays for a while.
+priv const BEFORE_TEXT: u64 = 10
+priv const LETTER_TICS: u64 = 3
+priv const AFTER_TEXT: u64 = 250
+/// From then on a button ends the text of DOOM II.
+priv const READ_TICS: u64 = 50
+
+/// Where a text begins, and how far apart its lines are.
+priv const MARGIN: u64 = 10
+priv const LINE_HEIGHT: u64 = 11
+
+/// When the last picture moves, and when its words come.
+priv const SCROLL_START: i32 = 230
+priv const END_START: u64 = 1130
+priv const END_CHANGES: u64 = 1180
+priv const END_TICS: u64 = 5
+priv const LAST_END: u64 = 6
+
+/// What takes the place of a text.
+@derive(Copy, Eq)
+pub enum FinaleChange {
+    None
+    Picture
+    /// Also each time when the cast starts again.
+    Cast
+}
+
+/// A text after a level, and the picture or the cast that follows it at the end of an episode or of DOOM II.
+pub struct Finale {
+    pub on: bool = false
+    priv doom2: bool = false
+    pub episode: u64 = 1
+    /// Whether the game ends with the text of DOOM II.
+    priv last: bool = false
+    priv cast: Cast = Cast {}
+    priv story: Story = Story { floor: "", text: "" }
+    /// The tics that the text or the picture has run.
+    priv tic: u64 = 0
+    /// Whether the picture shows, and not the text.
+    priv ended: bool = false
+    /// Whether a button has ended the text.
+    priv skipped: bool = false
+    /// The number of the last picture of the word at the end.
+    priv word: u64 = 0
+}
+
+pub fn Finale.new() -> Finale { Finale {} }
+
+/// Begins after a map, which can be the last one.
+pub fn Finale.start(mut f: Finale, doom2: bool, episode: u64, map: u64, last: bool) {
+    f = Finale { on: true, doom2, episode, last, story: story(doom2, episode, map) }
+}
+
+/// Whether the next level is due.
+pub fn Finale.is_over(f: Finale) -> bool { f.on && f.skipped && !f.last }
+
+/// Whether a key kills somebody now, and does nothing else.
+pub fn Finale.shows_cast(f: Finale) -> bool { f.on && f.cast.on }
+
+/// Kills the figure of the cast. Returns its cry, unless it is dying already.
+pub fn Finale.kill(mut f: Finale, g: play.Game) -> Option<play.Sound> { kill_figure(mut f.cast, g) }
+
+/// Runs a tic. Returns what takes the place of the text.
+pub fn Finale.turn(mut f: Finale, mut g: play.Game) -> FinaleChange {
+    f.skipped = false
+    if f.doom2 && f.tic > READ_TICS {
+        for i in 0u64..4 {
+            if g.playing[i] && g.players[i].command.buttons != 0 { f.skipped = true }
+        }
+    }
+    f.tic += 1
+    let starts = f.last && f.skipped
+    if starts { start_cast(mut f.cast, g) }
+    if f.cast.on {
+        if turn_cast(mut f.cast, g) is .Some(sound) { play.start_sound(mut g, sound, .None) }
+        return if starts { .Cast } else { .None }
+    }
+    if f.doom2 || f.ended || f.tic <= f.story.text.len() * LETTER_TICS + AFTER_TEXT { return .None }
+    f.tic = 0
+    f.ended = true
+    .Picture
+}
+
+/// Whether the next picture has a new word, which comes with a shot. Asked once before each picture.
+pub fn Finale.shoots(mut f: Finale) -> bool {
+    if !f.ended || f.episode != 3 || f.tic < END_CHANGES { return false }
+    let word = std.num.min((f.tic - END_CHANGES) / END_TICS, LAST_END)
+    std.mem.replace(mut f.word, word) != word
+}
+
+/// Draws the whole screen after a tic.
+pub fn draw_finale(mut screen: Vec<u8>, f: Finale, letters: Letters, art: draw.Art) fails { Error } {
+    if f.cast.on {
+        draw_cast(mut screen, f.cast, letters, art)?
+        return
+    }
+    let w: view wad.Wad = art.wad
+    if !f.ended {
+        draw_floor(mut screen, w, f.story.floor, draw.HEIGHT)?
+        if f.tic < BEFORE_TEXT { return }
+        draw_story(mut screen, letters, w, f.story.text, (f.tic - BEFORE_TEXT) / LETTER_TICS)?
+        return
+    }
+    match f.episode {
+        1 => draw_at(mut screen, w, "HELP2", 0, 0)?
+        2 => draw_at(mut screen, w, "VICTORY2", 0, 0)?
+        _ => {
+            draw_scroll(mut screen, w, f.tic.to_i32())?
+            if f.tic >= END_START { draw_at(mut screen, w, "END${f.word}", 108, 68)? }
+        }
+    }
+}
+
+/// Draws the first characters of a text.
+priv fn draw_story(mut screen: Vec<u8>, l: Letters, w: wad.Wad, text: str, count: u64) fails { Error } {
+    let y = MARGIN
+    let shown = text[..std.num.min(count, text.len())].clone()
+    for line in shown.split("\n") {
+        draw_text(l, mut screen, w, line, MARGIN, y)?
+        // As in v1.9, a line that does not fit is the last one.
+        if MARGIN + text_width(l, w, line)? > draw.WIDTH { return }
+        y += LINE_HEIGHT
+    }
+}
+
+/// Draws two pictures side by side, of which the second one moves in from the left.
+priv fn draw_scroll(mut screen: Vec<u8>, w: wad.Wad, tic: i32) fails { Error } {
+    let first = whole_picture(w, "PFUB1")?
+    let second = whole_picture(w, "PFUB2")?
+    let shift = std.num.clamp(draw.WIDTH.to_i32() - (tic - SCROLL_START) / 2, 0, draw.WIDTH.to_i32()).to_u64()
+    for row in 0..draw.HEIGHT {
+        for x in 0..draw.WIDTH {
+            let from = x + shift
+            screen[row * draw.WIDTH + x] = if from < draw.WIDTH { second[row * draw.WIDTH + from] } else { first[row * draw.WIDTH + from - draw.WIDTH] }
+        }
+    }
+}
+
+/// A picture on a screen of its own. Its offsets do not count.
+priv fn whole_picture(w: wad.Wad, name: str) -> Vec<u8> fails { Error } {
+    let data = picture_bytes(w, name)?
+    let screen = draw.blank_screen()
+    draw_at(mut screen, w, name, std.bytes.load_i16_le(data, 4).to_i64(), std.bytes.load_i16_le(data, 6).to_i64())?
+    screen
+}

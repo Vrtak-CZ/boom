@@ -1,0 +1,134 @@
+namespace items
+
+pub const HELP: str = """
+Writes the changes that make the maps of docs/behaviour/items.md, under "Checks".
+
+    build/tools items DIR
+
+For each map, DIR gets a file of edits for `edit-map`. The demos `coop`, `deathmatch` and
+`altdeath` go there too: two players walk along the row of scenarios/items.script, one behind the other.
+In the demo `alone` there is only one, for whom the weapons of a deathmatch do not stay.
+Runs in the root of the repository.
+"""
+
+@derive(Copy)
+priv struct Item {
+    priv x: i64
+    priv y: i64
+    priv number: i64
+}
+
+priv fn item(x: i64, y: i64, number: i64) -> Item { Item { x, y, number } }
+
+// In E1M1 and in MAP16 of Freedoom 2, one item every 44 units.
+priv const SHAREWARE: [i64; 25] = [
+    2008, 2001, 2007, 2010, 2003, 2048, 2049, 2046, 2002, 2005, 8, 2015, 2018, 2019, 2014, 2011, 2012, 2013,
+    5, 6, 13, 2024, 2025, 2026, 2045,
+]
+priv const ALL: [i64; 36] = [
+    17, 2004, 2047, 2006, 2008, 82, 2001, 2007, 2010, 2003, 2048, 2049, 2046, 2002, 2005, 8, 2015, 2018, 2019,
+    2014, 2011, 2012, 2013, 83, 5, 6, 13, 40, 39, 38, 2022, 2023, 2024, 2025, 2026, 2045,
+]
+priv const E1M1: Item = Item { x: 1424, y: -3584, number: 1 }
+priv const MAP16: Item = Item { x: -3360, y: -960, number: 1 }
+
+priv fn row(x: i64, y: i64, numbers: [i64]) -> Vec<Item> {
+    [item(x + 44 * i.to_i64(), y, numbers[i]) for i in 0..numbers.len()]
+}
+
+priv fn pile(x: i64, y: i64, numbers: [i64]) -> Vec<Item> { [item(x, y, number) for number in numbers] }
+
+priv fn times(count: u64, number: i64) -> Vec<i64> { Vec.filled(count, number) }
+
+priv fn put(player: Item, move parts: Vec<Vec<Item>>) -> Vec<str> {
+    let result: Vec<str> = ["thing all gone"]
+    for i in edits.flat<Item>([[player], edits.flat(move parts)]) { result.push("thing new x=${i.x} y=${i.y} number=${i.number}") }
+    result
+}
+
+/// The commands of a script, one for each tic from 0.
+priv fn walk(script: str) -> Vec<commands.Command> fails { tools.Error } {
+    let result: Vec<commands.Command> = []
+    let lines = script.lines()
+    // The last line is the end.
+    for line in lines[..lines.len() - std.num.min(lines.len(), 1)] {
+        let words = tools.words(line)
+        if words.len() != 7 { fail tools.Error { message: "bad line: $line" } }
+        let tic = files.number(words[0])?
+        if tic < 0 || tic > 100_000 { fail tools.Error { message: "bad line: $line" } }
+        while result.len() <= tic.to_u64() { result.push(commands.WAIT) }
+        result[tic.to_u64()] = commands.Command {
+            forward: files.number(words[3])?
+            side: files.number(words[4])?
+            turn: files.number(words[5])?
+            buttons: files.number(words[6])?
+        }
+    }
+    result
+}
+
+/// All players do the same. From tic `back` on they walk back.
+priv fn demo(header: commands.Demo, walk: [commands.Command], tics: u64, back: u64) -> Vec<u8> {
+    let own: Vec<commands.Command> = []
+    for tic in 1..=tics {
+        own.push(if back > 0 && tic >= back && tic < back + 160 {
+            commands.Command { forward: -25 }
+        } else if tic < walk.len() {
+            walk[tic]
+        } else {
+            commands.WAIT
+        })
+    }
+    header.bytes(commands.in_turn([own.clone() for _ in header.players]))
+}
+
+/// The maps and the demos, whose players walk as the script says.
+pub fn maps(script: str) -> Vec<files.File> fails { tools.Error } {
+    let r1 = row(1480, -3584, SHAREWARE)
+    let partial = pile(1424, -3584, [2018, 2048, 2049, 2003, 2046, 2014, 2014, 5])
+    let full = edits.flat<i64>([
+        [2003, 2002, 2001, 2005], times(20, 2046), times(5, 2049), times(8, 2048), [2019, 2013, 5, 6, 13, 2026, 8],
+    ])
+    let bullets = edits.flat<i64>([times(20, 2046), times(5, 2049), times(6, 17), times(8, 2048)])
+    let out: Vec<files.File> = []
+    out.push(files.lines("empty", put(E1M1, [r1.clone()])))
+    out.push(files.lines("partial", put(E1M1, [partial.clone(), r1.clone()])))
+    out.push(files.lines("full", put(E1M1, [pile(1424, -3584, full), r1.clone()])))
+    out.push(files.lines("reach", put(E1M1, [[
+        item(1500, -3548, 2014), item(1500, -3620, 2014), item(1540, -3549, 2014), item(1540, -3619, 2014),
+        item(1600, -3584, 2015), item(1600, -3584, 2018), item(1600, -3584, 2015),
+        item(1724, -3584, 2014), item(1712, -3584, 2035), item(1724, -3584, 2048),
+    ]])))
+    out.push(files.lines("edge", put(E1M1, [[item(1430, -3548, 2014), item(1430, -3620, 2014), item(1430, -3549, 2015)]])))
+    out.push(files.lines("wall", put(E1M1, [[item(1450, -3676, 2015)]])))
+    out.push(files.lines("powers", put(E1M1, [pile(1470, -3584, [2024, 2025, 2045])])))
+    out.push(files.lines("mover", put(E1M1, [pile(1430, -3584, [2015, 2014])])))
+    out.push(files.lines("doom2", put(MAP16, [
+        row(-3300, -960, ALL), row(-1716, -960, ALL), pile(-176, -960, bullets), row(-132, -960, ALL),
+    ])))
+    out.push(files.lines("change", put(MAP16, [
+        pile(-3324, -960, [2001, 2003, 2004, 2002]), [item(-3150, -960, 2007), item(-2900, -960, 8)],
+    ])))
+    let starts = pile(1424, -3584, times(4, 11))
+    // More than return: the oldest of those that a single step takes are lost.
+    let many: Vec<i64> = [if i % 2 == 0 { 2014 } else { 2015 } for i in 0..130]
+    out.push(files.lines("many", put(E1M1, [starts.clone(), pile(1450, -3584, many)])))
+    // Player 2 starts as close behind as the bodies allow. In a deathmatch both would start at the same
+    // place, so player 2 gets the own start.
+    out.push(files.lines("several", put(E1M1, [[item(1392, -3584, 2)], starts, partial, r1])))
+
+    let walk = walk(script)?
+    // Skill 1 doubles what is picked up, here too.
+    out.push(files.File { name: "coop", bytes: demo(commands.Demo { skill: 1, players: [1, 2] }, walk, 220, 0) })
+    // Here player 2 hears and player 1 does not.
+    out.push(files.File { name: "deathmatch", bytes: demo(commands.Demo { rules: 1, view: 2, players: [1, 2] }, walk, 220, 0) })
+    // Everything has returned before they walk back, and some of it returns again.
+    out.push(files.File { name: "alone", bytes: demo(commands.Demo { rules: 1 }, walk, 220, 0) })
+    out.push(files.File { name: "altdeath", bytes: demo(commands.Demo { rules: 2, players: [1, 2] }, walk, 2500, 1300) })
+    out
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs } fails { tools.Error } {
+    if args.len() == 0 { fail tools.usage(HELP) }
+    files.write_all(args[0], maps(files.read_text("scenarios/items.script")?)?)?
+}

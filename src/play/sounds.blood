@@ -1,0 +1,91 @@
+namespace play
+
+/// A sound effect, by its lump without the `DS`.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Sound {
+    Telept, Pldeth, Pdiehi, Brsdth, Cybdth, Spidth, Bspdth, Vildth, Kntdth, Pedth, Skedth, Flame,
+    Flamst, Barexp, Tink, Getpow, Radio, Pistol, Shotgn, Sgcock, Dshtgn, Dbopn, Dbcls, Dbload, Plasma,
+    Bfg, Sawup, Sawful, Sawhit, Rlaunc, Punch, Rxplod, Firsht, Firxpl, Sklatk, Sgtatk, Skepch, Vilatk,
+    Claw, Skeswg, Podth1, Podth2, Podth3, Bgdth1, Bgdth2, Sgtdth, Cacdth, Skldth, Hoof, Metal, Bospit,
+    Boscub, Bossit, Bospn, Bosdth, Manatk, Mandth, Sssit, Ssdth, Keenpn, Keendt, Skeact, Skesit, Skeatk,
+    Swtchn, Swtchx, Slop, Itemup, Wpnup, Noway, Spisit, Bspsit, Kntsit, Vilsit, Mansit, Pesit, Cybsit,
+    Brssit, Plpain, Dmpain, Popain, Vipain, Mnpain, Pepain, Oof, Posit1, Posit2, Posit3, Bgsit1, Bgsit2,
+    Sgtsit, Cacsit, Pstart, Pstop, Doropn, Dorcls, Bspact, Bspwlk, Vilact, Bdopn, Bdcls, Itmbk, Sawidl,
+    Stnmov, Posact, Bgact, Dmact,
+}
+
+/// What a sound belongs to. Each source has at most one sound at a time.
+@derive(Copy, Eq)
+pub enum SoundSource {
+    /// Without a place, such as a menu. All of these are one source.
+    None
+    Mobj(MobjId)
+    Sector(SectorId)
+    /// A switch that flips back, by its place among those that wait. It sounds from 0, 0.
+    Switch { index: u32 }
+}
+
+/// What the simulation asks of the sounds and the music. It never learns what became of it.
+@derive(Copy, Eq)
+pub enum SoundEvent {
+    Start { sound: Sound, source: SoundSource, path: Option<SoundPath> }
+    /// The source is gone.
+    Stop(MobjId)
+    /// The game pauses or goes on, and the music with it.
+    Pause { on: bool }
+    /// A level starts, which `Game.level` names.
+    StopAll
+}
+
+/// Where a sound comes from and where it is heard.
+@derive(Copy, Eq)
+pub struct SoundPath {
+    pub x: i32
+    pub y: i32
+    pub listener_x: i32
+    pub listener_y: i32
+    pub listener_angle: u32
+}
+
+/// The place of the body that hears the sounds.
+@derive(Copy)
+pub struct Listener {
+    pub x: i32
+    pub y: i32
+    pub angle: u32
+}
+
+/// Asks for a sound, with the places of this moment.
+pub fn start_sound(mut g: Game, sound: Sound, source: SoundSource) {
+    let path = sound_path(g, source)
+    g.sounds.push(.Start { sound, source, path })
+}
+
+/// None if the source has no place or is the listener.
+pub fn sound_path(g: Game, source: SoundSource) -> Option<SoundPath> {
+    let body = g.players[g.listener].mobj
+    let x: i32 = 0
+    let y: i32 = 0
+    match source {
+        .None => return .None
+        .Mobj(id) => {
+            if body == .Some(id) { return .None }
+            x = g.mobjs[id.index.to_u64()].x
+            y = g.mobjs[id.index.to_u64()].y
+        }
+        .Sector(id) => {
+            x = g.level.sectors[id.index.to_u64()].sound_x
+            y = g.level.sectors[id.index.to_u64()].sound_y
+        }
+        .Switch(_) => {}
+    }
+    let .Some(ears) = listener(g) else { return .None }
+    .Some(SoundPath { x, y, listener_x: ears.x, listener_y: ears.y, listener_angle: ears.angle })
+}
+
+/// At a level start, before the local player has a body, it is where the last one was.
+priv fn listener(g: Game) -> Option<Listener> {
+    let .Some(body) = g.players[g.listener].mobj else { return g.last_listener }
+    let m: view Mobj = g.mobjs[body.index.to_u64()]
+    .Some(Listener { x: m.x, y: m.y, angle: m.angle })
+}

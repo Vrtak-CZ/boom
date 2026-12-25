@@ -1,0 +1,33 @@
+namespace boom
+
+/// The walls seen from each pose of a list, see `docs/behaviour/drawing-probes.md`. The last picture
+/// stays in the renderer, which has the size and detail of the settings.
+priv fn spans(mut r: draw.Renderer, art: draw.Art, poses: str, settings: Settings) -> std.bytes.Bytes fails { Error } {
+    if !poses.ends_with("\n") { fail Error { message: "no line feed at the end" } }
+    let g = play.Game {}
+    let map = ""
+    let out = std.bytes.Bytes.new()
+    let detail = if number_of(settings, .DetailLevel) != 0 { "low" } else { "high" }
+    out.push_str("config size=${number_of(settings, .ScreenBlocks)} detail=$detail\n")
+    let lines = poses.split("\n")
+    for at in 0..lines.len() - 1 {
+        try {
+            let words = lines[at].split(" ")
+            if words.len() != 5 { fail Error { message: "wrong number of words" } }
+            let eye = draw.Eye { x: value(words[1])?, y: value(words[2])?, z: value(words[4])?, angle: angle(words[3])? }
+            if words[0] != map {
+                map = words[0].clone()
+                g.level = play.level(art.wad, art.names, map) catch { e => fail level_error(map, e) }
+                r.enter(g.level)
+            }
+            r.clear()
+            draw.draw_walls(mut r, g, art, eye) catch { e => fail Error { message: e.text() } }
+        } catch {
+            Error { message } => fail Error { message: "line ${at + 1}: $message" }
+        }
+        out.push_str("pose ${lines[at]}\n")
+        trace.push_spans(mut out, art, g.level, r)
+    }
+    out.push_str("end\n")
+    out
+}

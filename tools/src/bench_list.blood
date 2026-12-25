@@ -1,0 +1,1285 @@
+namespace bench_list
+
+/// Every scenario, the longest first, so that none is left running alone at the end. Files for one scenario alone are
+/// written beside it.
+pub fn all(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    b.folder("letters")?
+    reading(mut b)?
+    sounding(mut b)?
+    playing(mut b)?
+    drawing(mut b)?
+    walking(mut b)?
+    screens(mut b)?
+    titles(mut b)?
+    menus(mut b)?
+    maps(mut b)?
+    movers(mut b)?
+    all_levels(mut b)?
+    all_damage(mut b)?
+    fights(mut b)?
+    all_cheats(mut b)?
+    rules(mut b)?
+    recordings(mut b)?
+    all_saves(mut b)?
+    all_registered(mut b)?
+    second(mut b)?
+    limits(mut b)?
+    coverage(mut b)?
+}
+
+/// A scenario that compares whole screens, with the wipe. All letters look alike in them, because Boom's messages have
+/// other words.
+priv fn screen(mut b: bench.Bench, iwad: str, words: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    // The name of a file tells the reference what game it is, so it stays.
+    let inside = "${b.dir}/"
+    let name = if iwad.starts_with(inside) { iwad[inside.len()..iwad.len()].clone() } else { files.split(iwad).1 }
+    let out = "letters/$name"
+    let known = std.sys.Fs.exists("${b.dir}/$out") catch { e => fail files.failure(e) }
+    if !known {
+        b.folder(std.path.parent(out) ?? "letters")?
+        b.keep(out, letters.make(files.read(iwad)?, 200)?)?
+    }
+    b.start("compare screen -iwad ${b.dir}/$out $words")
+}
+
+/// The same with a longer time limit, in seconds.
+priv fn screen_within(mut b: bench.Bench, limit: u64, iwad: str, words: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    screen(mut b, iwad, words)?
+    let last = b.jobs.pop() ?? ""
+    b.jobs.push("LIMIT=$limit\t$last")
+}
+
+/// A scenario that compares pictures.
+priv fn view(mut b: bench.Bench, records: str, words: str) {
+    b.start("compare state -iwad $words --records state,$records,track")
+}
+
+/// A scenario for each track of a WAD.
+priv fn music(mut b: bench.Bench, wad: str, words: str) needs { std.sys.Fs } fails { tools.Error } {
+    for track in tracks.names(files.read(wad)?)? { b.start("compare trace $words --music $track") }
+}
+
+priv fn reading(mut b: bench.Bench) needs { std.sys.Fs } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    for demo in 1..=3 {
+        // DEMO4 of Freedoom 1 needs an Ultimate DOOM map.
+        for iwad in b.iwads() { b.start("compare commands -iwad $iwad -playdemo demo$demo") }
+    }
+    b.start("compare commands -iwad $freedoom2 -playdemo demo4")
+    b.start("compare commands -iwad $freedoom1 -file $d/demo.wad -playdemo odd")
+    b.start("compare probe $d/requests")
+    b.start("compare states")
+    b.start("compare lumps -iwad $freedoom1 -file $d/override.wad")
+    // One of these has velocities above 127, for which the reference's register writes are undefined.
+    music(mut b, "$d/music.wad", "-iwad $freedoom1 -file $d/music.wad --records music")?
+    music(mut b, "$d/opl.wad", "-iwad $freedoom1 -file $d/opl.wad")?
+    music(mut b, "$d/cut.wad", "-iwad $freedoom1 -file $d/cut.wad")?
+    for iwad in b.iwads() {
+        b.start("compare lumps -iwad $iwad")
+        b.start("compare textures -iwad $iwad")
+        b.start("compare screen -iwad $iwad --script $d/title")
+        b.start("window $iwad")
+        music(mut b, iwad, "-iwad $iwad")?
+    }
+    for entry in std.sys.Fs.list("$d/scripts") catch { e => fail files.failure(e) } {
+        b.start("compare commands -iwad $doom1 --script $d/scripts/${entry.name}")
+    }
+    // The second argument is where a picture of the window goes.
+    b.jobs.push("window\t$freedoom1\t\tdemo")
+    b.write("letters/still.wad", letters.make(b.read("still.wad")?, 200)?)?
+    b.start("live $d/letters/still.wad")
+
+    b.start("compare textures -iwad $freedoom1 -file $d/textures.wad")
+    b.start("compare geometry -iwad $freedoom1 -file $d/odd.wad -warp 1 1")
+    // Only the first digit counts here, and then only the first number, whatever an added file has.
+    b.start("compare geometry -iwad $doom1 -warp 1 10")
+    b.start("compare geometry -iwad $freedoom2 -file $d/odd.wad -warp 1 9")
+    for map in 1..=9 {
+        b.start("compare geometry -iwad $doom1 -warp 1 $map")
+        for episode in 1..=3 { b.start("compare geometry -iwad $freedoom1 -warp $episode $map") }
+    }
+    for map in 1..=32 { b.start("compare geometry -iwad $freedoom2 -warp $map") }
+}
+
+priv fn sounding(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    // The hashes are of ymfm's samples for the same writes, not of Boom's. docs/research/opl.md has the
+    // program that made them. Between them the tracks use every waveform and every feedback.
+    b.start("samples D_E1M1 2d745119b7a28e5eb5f03aa69b3c13ffabb7186a792a5996cec0200e54b0edb0")
+    b.start("samples D_E1M6 f4e0485cf157f25197e1a6559f6002b9d7da3b727195c23630e895f92b75b748")
+    b.start("samples D_E1M7 272bcd669d58d7a43b9615f25bed36265d4c628caeffd3a6ef6fe835718b5579")
+    b.start("samples D_E1M8 2cdfec2e0cf3d97d3755f11bcc09ea0fe638c7390ff599b54ac7e3c3145c8357")
+    b.start("samples D_INTER 586e151483871438d90b508f62578d28f5dd9031ec1f3177387954312eb41da8")
+    b.start("samples $d/random 652e78c34c715c760d14ed4ba14541e84a21f3ce0584b6c19a82842d7de62a64")
+
+    // Starts of levels.
+    for map in 1..=9 { for skill in 1..=5 { level(mut b, "$doom1 -warp 1 $map -skill $skill") } }
+    // Only the first character of a skill counts.
+    level(mut b, "$doom1 -skill 4")
+    level(mut b, "$doom1 -warp 1 1 -skill 32")
+    level(mut b, "$doom1 -warp 1 1 -nomonsters")
+    level(mut b, "$doom1 -warp 1 2 -nothings")
+    level(mut b, "$d/specials.wad -warp 1 1")
+    for skill in [1u64, 3, 4] { level(mut b, "$d/kinds.wad -warp 1 -skill $skill") }
+    level(mut b, "$d/kinds.wad -warp 1 -skill 5 -nomonsters")
+    for changed in ["deathmatch", "altdeath", "coop", "shareware-high"] {
+        b.start("compare start -iwad $d/$changed.wad -playdemo demo1")
+    }
+    for iwad in [freedoom1.clone(), freedoom2.clone()] {
+        b.start("compare start -iwad $iwad -file $d/high.wad -playdemo high")
+        b.start("compare start -iwad $iwad -file $d/demo.wad -playdemo odd")
+    }
+    for demo in [2u64, 3] { b.start("compare dump -iwad $freedoom1 -playdemo demo$demo") }
+    for demo in [2u64, 4] { b.start("compare dump -iwad $freedoom2 -playdemo demo$demo") }
+
+    // The hashes are not of Boom's samples either. A separate Python program made them, written from the
+    // rule in docs/behaviour/sound.md alone.
+    b.start("mix $d/broken 1b00642a7e0f9108b501d03cbf8d3fac8da1bb71900b3c01dd14e6cdff408593 -iwad $doom1 -file $d/sounds.wad")
+    b.start("mix $d/effects 222514be7c89d72f004a4f282962879686e6acd51fe1d8defe6dcb9e934d0e29 -iwad $doom1")
+    b.start("mix $d/freedoom 45ce1778b71230732ec16522502644fafe483d167f5513446582b66a121c0e01 -iwad $freedoom2")
+
+    // Nor are these of Boom's lines. A Python program made them, written from docs/behaviour/sound.md and
+    // docs/trace.md before Boom had any of this.
+    b.start("heard grid 3b4d064a69ce821b36390e4feecd18808ed0127aad64206191e471047c4a2a2c -iwad $doom1 -file $d/track.wad")
+    b.start("heard random 7b83132c087e8e7221a5b4c55a130374783dc39974caf60ad359c6b1f96cf8a3 -iwad $doom1")
+    b.start("heard ranks 59102896889935871d59909d314cda80373913b2b70dc08bfcba71410d7b3d0a -iwad $freedoom2")
+
+    for map in [1u64, 8] { b.start("compare state -iwad $d/walkers$map.wad -playdemo demo1") }
+    // What the reference's `sound` lines sound like. A Python program, written from docs/behaviour/sound.md and
+    // docs/trace.md alone, mixed them: lines before a tic's `state` count from its 1,260 pairs on, later ones
+    // from the next tic's, after those of a screen wipe. The runs have moving sources on all sides, 22,050 samples
+    // per second, pickups, and a sound that ends during a wipe. Another further down has a door.
+    b.start("played walkers8 97e92dd2389f49f6ff5ecf688cb46c3cea82c0c506b0d6563355b82110fa9533 -iwad $d/quiet-walkers8.wad -playdemo demo1 -nowipe")
+    b.start("played altdeath aeb1ac1a7190b25e289a655b6a76716fba62d8f6ec1d71a47da0435eb3463f09 -iwad $d/quiet-items-altdeath.wad -playdemo demo1 -nowipe")
+    b.start("played items 9a1d95dbf46f3b6688b96a5b0cd324a76e127b6105d49fdd1625b590b673ac4e -iwad $d/quiet-items-partial.wad -warp 1 1 -skill 3 --script scenarios/items.script -nowipe")
+    b.script("pack", "1 down up, 8 up up, 60 end")?
+    b.start("played wipe 02e03703f7ddbc455697cac351d00b3405eef112848c18707020ee0581b8cd14 -iwad $d/quiet-still.wad -warp 1 1 --script $d/pack")
+    // With music. The hashes are those of the effects alone plus ymfm's samples for the reference's register writes,
+    // see docs/research/opl.md. A list: loops with a note that goes on, pauses, changes of the volume and the track.
+    b.start("mix $d/tracks.list 7a2002b075adaa39cd2c578b75f0d30590053aaeae59a9ea40960f9da3174208 -iwad $doom1 -file $d/tracks.wad")
+    // The same track goes on when a dead player starts the level again, also in the two wipes.
+    b.edit(doom1, "E1M1", "again.wad", "${b.text("damage/floor16")?}lump D_E1M1 $d/tracks/D_SHORT")?
+    b.script("again", "20 down pause, 45 down pause, 185 down space, 280 end")?
+    b.start("played again db5fb83532e8166a7359ecc0dbb0b79bc4834f041cfe0d3ef1777c10f2272df5 -iwad $d/again.wad -warp 1 1 --script $d/again")
+    // The MIDI tracks of a title sequence, with a pause that a change of the track ends.
+    b.start("played titles bbb3bd76634bf6b9455e25f748a24240ad09fd363e8db77a1678975777894d3b -iwad $freedoom1 -file $d/titles/one.wad --script $d/titles1250")
+    // The menus: the volume to 0 and back in the title, a new game, another track by `idmus`, a pause with a
+    // menu, and the end of the game.
+    b.write("menu_music", "3 down f4\n4 down m\n${bench.steps(5, 12, "down left")}${bench.steps(30, 39, "down right")}${bench.lines("45 down escape, 50 down escape, 51 down n, 52 down enter, 54 down enter, 56 down enter, 60 down i, 60 down d, 60 down m, 60 down u, 60 down s, 60 down period, 60 down quote, 70 down pause, 75 down f4, 76 down m, 77 down left, 78 down left, 82 down escape, 95 down pause, 110 down f7, 112 down y, 120 down f4, 121 down m, 122 down right, 140 down escape, 330 end")}")?
+    b.start("played menus becb088d0ea2caf0e175f6ae1144571a50dcba87f4b6a2ba1c4dcbaed49ca2ea -iwad $d/menus-circle.wad -nothings --script $d/menu_music")
+}
+
+/// A scenario for the start of a level.
+priv fn level(mut b: bench.Bench, words: str) { b.start("compare start -iwad $words --script ${b.dir}/title") }
+
+priv const STAGES: str = "walls,planes,sprites,weapon"
+
+priv fn playing(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    for map in 1..=9 {
+        b.start("compare state -iwad $doom1 -warp 1 $map -nomonsters --script $d/idle2000")
+    }
+    for script in tools.words("weapons pauses") {
+        b.start("compare state -iwad $doom1 -warp 1 1 -nomonsters --script $d/$script")
+    }
+    for players in tools.words("pair quartet0 quartet1") { b.start("compare state -iwad $d/$players.wad -playdemo demo1") }
+    // One door closes after 30 seconds and another opens after 5 minutes.
+    b.start("compare state -iwad $d/specials.wad -warp 1 1 -nothings --script $d/idle10650")
+    b.start("compare state -iwad $d/scenery.wad -warp 1 -nomonsters --script $d/idle448")
+    // From tic 449 on it draws a number in every 32nd tic, and none of them brings it back.
+    b.start("compare state -iwad $d/keen.wad -warp 1 -skill 5 --script $d/idle600")
+}
+
+priv fn drawing(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    for size in 3..=11 {
+        for detail in tools.words("high low") {
+            b.start("compare spans -iwad $doom1 --poses $d/${bench_scripts.poses_of(doom1)} --size $size --detail $detail")
+        }
+    }
+    b.start("compare spans -iwad $freedoom1 --poses $d/${bench_scripts.poses_of(freedoom1)}")
+    b.start("compare spans -iwad $freedoom2 --poses $d/${bench_scripts.poses_of(freedoom2)}")
+    b.start("compare spans -iwad $freedoom1 -file $d/walls.wad --poses $d/walls.poses --size 11")
+    b.start("compare spans -iwad $freedoom1 -file $d/padded.wad --poses $d/${bench_scripts.poses_of(freedoom1)}")
+
+    b.start("compare spans -iwad $freedoom1 -file $d/walls.wad --poses $d/wrapped.poses")
+
+    b.start("below_the_view")
+
+    b.start("short_colours")
+    b.start("too_many_stretches")
+}
+
+priv fn walking(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    for demo in tools.words("demo1 demo3") {
+        b.start("compare state -iwad $d/bare-$demo.wad -playdemo $demo -nomonsters")
+    }
+    walk(mut b, "1", "6", "")
+    walk(mut b, "2", "1", "")
+    walk(mut b, "3", "5", "")
+    walk(mut b, "4", "9", "")
+    walk(mut b, "5", "2", "")
+    for entry in std.sys.Fs.list("$d/small") catch { e => fail files.failure(e) } {
+        if !entry.name.ends_with(".script") || entry.name.starts_with("stop-") || entry.name.starts_with("demo-") { continue }
+        let name = entry.name.replace(".script", "")
+        b.start("compare state -iwad $freedoom1 -file $d/small/$name.wad -warp 1 1 -nomonsters --script $d/small/$name.script")
+    }
+    b.start("compare state -iwad $freedoom1 -file $d/small/demo-columns.wad -playdemo demo1")
+    b.start("many_lifts")
+
+    for map in 1..=9 {
+        // Every size, in both details. Skills 1, 3 and 4 have different objects.
+        view(mut b, STAGES, "$doom1 -warp 1 $map -nomonsters -clear --size ${map + 2} --script $d/idle105")
+        view(mut b, STAGES, "$doom1 -warp 1 $map -skill 1 -nomonsters -clear --size ${12 - map} --detail low --script $d/idle1")
+        view(mut b, STAGES, "$doom1 -warp 1 $map -skill 4 -nomonsters --script $d/idle105")
+        for episode in [1u64, 2, 3] {
+            view(mut b, STAGES, "$freedoom1 -warp $episode $map -nomonsters -clear --script $d/idle1")
+        }
+    }
+    for map in 1..=32 { view(mut b, STAGES, "$freedoom2 -warp $map -nomonsters -clear --script $d/idle1") }
+    view(mut b, STAGES, "$d/crowd.wad -warp 1 1 --size 10 --script $d/idle8")
+    view(mut b, STAGES, "$d/crowd.wad -warp 1 1 --size 4 --detail low --script $d/idle8")
+    view(mut b, STAGES, "$d/colours.wad -playdemo demo1")
+    view(mut b, STAGES, "$freedoom1 -file $d/weapon.wad -warp 1 1 -nomonsters -clear --script $d/idle105")
+    view(mut b, STAGES, "$freedoom1 -file $d/walls.wad $d/weapon.wad -warp 3 5 -clear --script $d/idle1")
+    view(mut b, STAGES, "$freedoom1 -file $d/walls.wad -warp 2 6 -clear --size 11 --script $d/idle1")
+    view(mut b, STAGES, "$freedoom1 -file $d/walls.wad -warp 2 6 --detail low --script $d/idle1")
+    for map in ["2 7", "2 9", "3 1", "3 2", "3 3", "3 4"] {
+        view(mut b, STAGES, "$freedoom1 -file $d/walls.wad -warp $map -clear --script $d/idle1")
+    }
+    view(mut b, "walls,planes", "$d/sky.wad -warp 1 1 -nomonsters -clear --script $d/idle1")
+    view(mut b, "walls,planes", "$freedoom1 -file $d/walls.wad -warp 1 9 -clear --script $d/idle1")
+    view(mut b, "walls,planes", "$freedoom1 -file $d/walls.wad -warp 2 1 -clear --size 11 --script $d/idle1")
+    view(mut b, "walls,planes", "$freedoom1 -file $d/walls.wad -warp 2 3 -clear --script $d/idle1")
+    view(mut b, "walls,planes", "$freedoom1 -file $d/walls.wad -warp 2 5 -clear --script $d/idle1")
+    b.jobs.push("no_picture\t2\t11\tmore than 128 different floors")
+    b.jobs.push("no_picture\t4\t9\tFloorOutsideView")
+    // Here it draws the see-through walls with memory that they have overwritten.
+    b.jobs.push("no_picture\t8\t9\tmore than 20480 columns")
+
+    for skill in [1u64, 3, 5] {
+        for kit in tools.words("empty partial full") { items_state(mut b, "$kit", "items", "-warp 1 1 -skill $skill") }
+    }
+    for name in tools.words("reach edge wall powers") { items_state(mut b, name, "items-$name", "-warp 1 1") }
+    items_state(mut b, "doom2", "items-doom2", "-warp 16")
+    for rules in tools.words("coop deathmatch alone altdeath") {
+        b.start("compare state -iwad $d/items-$rules.wad -playdemo demo1")
+    }
+    b.start("compare state -iwad $d/items-mover.wad -warp 1 1 --script scenarios/items-mover.script")
+    items_state(mut b, "change", "items-empty", "-warp 16")
+}
+
+priv fn screens(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    // The whole title sequence of the shareware game with its three demos, and each demo by itself. The first one
+    // takes 18 seconds alone.
+    screen_within(mut b, 150, doom1, "--script scenarios/interface-title.script")?
+    // That of Freedoom 2, with its three demos.
+    screen_within(mut b, 150, freedoom2, "--script $d/titles11830")?
+    // From a demo with an open menu into a new game, through an exit and a pause to the next level.
+    screen(mut b, doom1, "--script scenarios/screen-wipes.script")?
+    for demo in tools.words("demo1 demo2 demo3") { screen(mut b, doom1, "-playdemo $demo")? }
+    for map in 1..=9 {
+        screen(mut b, doom1, "-warp 1 $map -nomonsters --size ${map + 2} --script $d/idle105")?
+        screen(mut b, doom1, "-warp 1 $map -nomonsters --size ${12 - map} --detail low --script $d/idle8")?
+    }
+    screen(mut b, doom1, "-warp 1 1 -nomonsters --script $d/sizes")?
+    screen(mut b, doom1, "-warp 1 1 -nomonsters -nowipe --size 11 --detail low --script $d/sizes")?
+    screen(mut b, freedoom1, "-warp 2 2 -nomonsters --size 5 --script $d/sizes")?
+    screen(mut b, freedoom2, "-warp 3 -nomonsters --size 8 --detail low --script $d/sizes")?
+    screen(mut b, freedoom1, "-file $d/pictures.wad -warp 1 1 -nomonsters --script $d/sizes")?
+    screen(mut b, freedoom1, "-file $d/walls.wad -warp 1 7 -nothings --script $d/idle8")?
+    // The face draws a new look every 17 tics.
+    screen(mut b, doom1, "-warp 1 1 -nomonsters --script $d/idle2000")?
+    for script in tools.words("weapons pauses") { screen(mut b, doom1, "-warp 1 1 -nomonsters --script $d/$script")? }
+    screen(mut b, "$d/still.wad", "-warp 1 1 --script $d/pack")?
+    screen(mut b, "$d/bare1.wad", "-warp 1 1 -nomonsters --size 6 --script scenarios/walk2.script")?
+    screen(mut b, "$d/bare5.wad", "-warp 1 5 -nomonsters --size 10 --detail low --script scenarios/walk3.script")?
+    for players in tools.words("pair quartet1 colours") { screen(mut b, "$d/$players.wad", "-playdemo demo1")? }
+    for demo in tools.words("demo1 demo3") { screen(mut b, "$d/bare-$demo.wad", "-playdemo $demo -nomonsters")? }
+    // Keys, armour, ammunition, grins, golden flashes, berserk, suit and other powers.
+    for kit in tools.words("empty partial full") { screen(mut b, "$d/items-$kit.wad", "-warp 1 1 --script scenarios/items.script")? }
+    for name in tools.words("reach edge wall powers") { screen(mut b, "$d/items-$name.wad", "-warp 1 1 --script scenarios/items-$name.script")? }
+    screen(mut b, "$d/items-doom2.wad", "-warp 16 --script scenarios/items-doom2.script")?
+    for rules in tools.words("coop deathmatch alone altdeath") { screen(mut b, "$d/items-$rules.wad", "-playdemo demo1")? }
+    // Limits that have wrapped hide a stimpack in some columns only.
+    screen(mut b, freedoom1, "-file $d/demo.wad -playdemo paused")?
+    // The border's patch in the window, right after a size without a border.
+    screen(mut b, doom1, "-warp 1 1 -nomonsters --detail low --script $d/patch")?
+    // The shadows go on where they were when the size or the detail changes.
+    screen(mut b, "$d/crowd.wad", "-warp 1 1 --script $d/shadows")?
+    screen(mut b, doom1, "-warp 1 1 -skill 3 -nomonsters --script $d/messages")?
+    screen(mut b, doom1, "-warp 1 1 -nomonsters --size 10 --script $d/map_messages")?
+    screen(mut b, doom1, "-warp 1 1 -nomonsters --size 3 --detail low --script $d/map_messages")?
+    screen(mut b, doom1, "-warp 1 1 -nomonsters --script $d/locked_line")?
+    screen(mut b, doom1, "-warp 1 1 -nomonsters --size 11 --script $d/map_smaller")?
+    screen(mut b, doom1, "-warp 1 1 -nomonsters --script $d/fast")?
+    screen(mut b, "$d/fast.wad", "-playdemo demo1 -nomonsters")?
+    for special in [26u64, 99] { screen(mut b, "$d/locked$special.wad", "-warp 1 5 -skill 3 -nomonsters --script $d/locked")? }
+    for map in 1..=9 { title(mut b, "27", doom1, "-warp 1 $map") }
+    for map in ["1 1", "2 5", "3 8"] { title(mut b, "26", freedoom1, "-warp $map") }
+}
+
+priv fn titles(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    for name in tools.words("one many short leave pause") { screen(mut b, freedoom1, "-file $d/titles/$name.wad --script $d/titles1250")? }
+    // `f12` shows player 1, while the sounds and the golden flashes stay those of player 2.
+    screen(mut b, freedoom1, "-file $d/titles/ends.wad --script $d/title_watch")?
+    // The border's patch in the window comes again with each demo, and at first from the demo before.
+    screen(mut b, freedoom1, "-file $d/titles/one.wad --detail low --script $d/titles1250")?
+    screen(mut b, freedoom1, "-file $d/titles/many.wad --script $d/title_keys")?
+    screen(mut b, freedoom2, "-file $d/titles/many.wad --size 11 --script $d/titles1500")?
+    screen(mut b, freedoom1, "-file $d/titles/one.wad --size 10 --script $d/title_messages")?
+    screen(mut b, freedoom1, "-file $d/titles/fast.wad --size 10 --script $d/titles440")?
+    // In the tic of the end marker they still come back, one in the running level and one in a new one.
+    for name in tools.words("coop restarts") { screen(mut b, "$d/died-$name.wad", "--script $d/titles440")? }
+    // The pairs are also those that `--mix` makes from the trace's sound lines.
+    b.start("played title 1d8aafef65dce7b0f477f8077259f8416b0bb1117d2f4903bd52126e491db0e4 -iwad $freedoom1 -file $d/titles/ends.wad $d/quiet.wad --script $d/title_sounds -nowipe")
+    b.start("compare title -iwad $freedoom1 -file $d/titles/options.wad -nomonsters --script $d/titles1250")
+    b.start("compare state -iwad $d/no-D_INTROA.wad --script $d/idle105")
+    // Only a run with sound needs the instruments.
+    b.start("compare state -iwad $d/no-GENMIDI.wad --script $d/idle105")
+    b.start_error("tic 1: TITLEPIC: not in the WAD files", "-iwad $d/no-TITLEPIC.wad --script $d/titles1250")
+    b.start_error("tic 172: DEMO1: not in the WAD files", "-iwad $d/no-DEMO1.wad --script $d/titles1250")
+    b.start_error("tic 172: DEMO1: a demo of version 108, not 109", "-iwad $freedoom1 -file $d/titles/version.wad --script $d/titles1250")
+    b.start("no_demo_map")
+}
+
+priv fn menus(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    for script in tools.words("interface-menus interface-menus-mouse interface-title-keys menus-circle menus-volumes") {
+        menu(mut b, "circle", "scenarios/$script.script -nothings")
+    }
+    menu(mut b, "circle", "scenarios/menus-circle.script -nothings --size 3 --detail low")
+    menu(mut b, "doom2", "scenarios/menus-doom2.script -nothings")
+    for rules in tools.words("coop fight") { menu(mut b, rules, "scenarios/menus-shared.script -nothings") }
+    menu(mut b, "circle", "scenarios/interface-menus-level.script -warp 1 1 -nomonsters")
+    menu(mut b, "circle", "scenarios/menus-mouse.script -warp 1 1 -nomonsters")
+    menu(mut b, "circle", "scenarios/menus-restart.script -warp 1 2 -skill 2 -nothings")
+    menu(mut b, "circle", "scenarios/menus-restart.script -warp 1 2 -skill 2 -nothings --size 4 --detail low")
+    menu(mut b, "circle", "scenarios/menus-restart.script -warp 1 2 -skill 2 -nothings --size 11")
+    for episode in [1u64, 2, 3] { menu(mut b, "episodes", "$d/episode$episode -nothings") }
+    menu(mut b, "circle", "$d/first_pause -nothings --size 4")
+    menu(mut b, "circle", "$d/last_pause -warp 1 1 -nothings")
+    menu(mut b, "circle", "$d/between_pause -nothings")
+    menu(mut b, "circle", "scenarios/menus-held.script -warp 1 2 -nothings")
+    // A menu over the map changes the size of the view, which the keys cannot do there.
+    menu(mut b, "circle", "scenarios/menus-map.script -warp 1 1 -nothings --size 11")
+    menu(mut b, "circle", "scenarios/menus-map.script -warp 1 1 -nothings --size 10 --detail low")
+    // Out of a pause, another level, a nightmare game and the map, half seen. Then a dead player, whose save is lost.
+    for option in tools.words("-clear -fast") { menu(mut b, "circle", "scenarios/saves-around.script -warp 1 3 -skill 3 $option") }
+    menu(mut b, "dead", "$d/saves_death -warp 1 1")
+    for skill in 1..=5 {
+        b.start("compare start -iwad $doom1 --script $d/skill$skill")
+        menu(mut b, "circle", "$d/skill$skill -nothings")
+        menu(mut b, "circle", "$d/skill$skill -warp 1 2 -nothings")
+        menu(mut b, "circle", "$d/demo_skill$skill -nothings")
+    }
+    b.start("compare start -iwad $doom1 -nomonsters --script $d/skill3")
+    menu(mut b, "circle", "scenarios/screen-sizes.script -warp 1 1 -skill 3 -nomonsters")
+    // The level does not run in its first tic, so its animations stay where the last game left them.
+    menu(mut b, "doom2", "$d/still_start -warp 1 -nothings")
+    menu(mut b, "exit", "$d/exit_game -warp 1 5 -nothings")
+    menu(mut b, "exit", "$d/exit_menu -warp 1 5 -nothings")
+    for way in tools.words("chosen ended") {
+        menu(mut b, "between", "$d/${way}_between -warp 1 1 -nothings")
+        menu(mut b, "floor", "$d/${way}_floor -warp 1 8 -nothings")
+    }
+    menu(mut b, "floor", "$d/floor_track -warp 1 8 -nothings")
+    for tic in [201u64, 202, 217, 218] {
+        for keys in tools.words("pause chosen") { menu(mut b, "title", "$d/$keys$tic -nothings -nowipe") }
+    }
+    // During the results there is no view of another player, so this key opens a menu.
+    menu(mut b, "title", "$d/watch_results -nothings -nowipe")
+    for script in tools.words("dead_game dead_menu") { menu(mut b, "dead", "$d/$script -warp 1 1") }
+    // Letters that are all alike show the messages, but no prompt or name of a save fits on the screen with them.
+    for script in tools.words("messages volumes map") { screen(mut b, "$d/menus-circle.wad", "-warp 1 1 -nothings --script scenarios/menus-$script.script")? }
+    screen(mut b, "$d/menus-circle.wad", "-warp 1 1 -nothings --size 10 --script scenarios/menus-messages.script")?
+    // With real letters. The masks leave out the word for a free slot in the other rows.
+    for iwad in [doom1, freedoom1] {
+        b.start("compare screen -iwad $iwad -warp 1 1 -nomonsters -clear --mask 80 70 100 7 --mask 80 86 100 7 --mask 80 102 100 7 --mask 80 118 100 7 --mask 80 134 100 7 --script $d/names")
+    }
+}
+
+priv fn maps(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    screen(mut b, doom1, "-warp 1 1 -skill 3 -nomonsters --size 10 --script scenarios/interface-automap.script")?
+    screen(mut b, freedoom1, "-warp 2 1 -nothings --size 10 --script scenarios/interface-automap.script")?
+    screen(mut b, freedoom2, "-warp 1 -nothings --size 10 --script scenarios/interface-automap.script")?
+    screen(mut b, doom1, "-warp 1 1 -nothings --size 10 --script scenarios/automap-held.script")?
+    screen(mut b, "$d/computer.wad", "-warp 1 1 -nomonsters --size 10 --script $d/map_walk2")?
+    screen(mut b, "$d/wide.wad", "-warp 1 1 -nothings --size 10 --script $d/map_wide")?
+    screen(mut b, "$d/colour_lines.wad", "-warp 1 1 -nothings --size 10 --script $d/map_pause")?
+    // The first points of this map are its outermost, which v1.9 leaves out of its edges.
+    screen(mut b, freedoom1, "-file $d/walls.wad -warp 2 9 -nothings --size 10 --script $d/map_still")?
+    map_walk(mut b, "1", "6", "--size 3 --detail low")?
+    map_walk(mut b, "1", "6", "--size 11")?
+    map_walk(mut b, "2", "1", "--size 5 --detail low")?
+    map_walk(mut b, "2", "1", "--size 9")?
+    map_walk(mut b, "3", "5", "--size 7 --detail low")?
+    map_walk(mut b, "3", "5", "--size 4")?
+    map_walk(mut b, "4", "9", "--size 9 --detail low")?
+    map_walk(mut b, "4", "9", "--size 6")?
+    // In tic 257 the reference reports a command above 50 from an earlier tic, which v1.9 does not. The mask hides the
+    // message, and `-clear` keeps it out of the next picture's `walls`.
+    map_walk(mut b, "5", "2", "--size 11 --detail low -clear --mask 0 0 320 12")?
+    map_walk(mut b, "5", "2", "--size 3 --mask 0 0 320 12")?
+    // The map takes `minus` and `equals`. Closing it brings back the border, and opening it the status bar.
+    screen(mut b, doom1, "-warp 1 1 -nothings --detail low --script $d/map_sizes")?
+    screen(mut b, doom1, "-warp 1 1 -nothings --script $d/map_sizes")?
+    screen(mut b, freedoom1, "-warp 1 1 -nothings --size 4 --script $d/map_sizes")?
+    // The border's patch in the window goes on under the map.
+    screen(mut b, doom1, "-warp 1 1 -nothings --detail low --script $d/map_patch")?
+}
+
+priv fn movers(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    // Doors and lights. The last ones do nothing when used or crossed.
+    for special in numbers("1 26-29 31-34 42 50 61 63 99 103 111-118 133-139 2 48 78 85 124 142") {
+        b.start("moved use $special state")
+    }
+    for special in numbers("2 3 4 12 13 16 17 35 75 76 79 80 81 86 90 104-110 1 78 85 125 126 142") {
+        b.start("moved cross $special state")
+    }
+    // Floors, stairs and donuts.
+    for special in [7u64, 9, 18, 23, 45, 55, 60, 64, 65, 69, 70, 71, 101, 102, 127, 131, 132, 140] { b.start("moved use $special state") }
+    for special in numbers("5 8 19 30 36-38 56 58 59 82-84 91-94 96 98 100 119 128-130") {
+        b.start("moved cross $special state")
+    }
+    for special in [24u64, 46, 47] { b.start("moved shoot $special state") }
+    // Lifts, ceilings and teleporters.
+    for special in numbers("14 15 20 21 41 43 49 62 66-68 122 123") { b.start("moved use $special state") }
+    for special in numbers("6 10 22 25 39 40 44 53 54 57 72-74 77 87-89 95 97 120 121 141") {
+        b.start("moved cross $special state")
+    }
+    // Lines that monsters cross, and a door that they open.
+    for special in [4u64, 10, 39, 88, 97, 125, 126] {
+        b.edit(doom1, "E1M7", "crossed$special.wad", "${b.text("movers/monsters")?}line 807 special=$special")?
+        b.start("compare state -iwad $d/crossed$special.wad -warp 1 7 -skill 3 --script scenarios/movers-monster.script")
+    }
+    b.edit(doom1, "E1M3", "opener.wad", b.text("movers/opener")?)?
+    b.start("compare state -iwad $d/opener.wad -warp 1 3 -skill 3 --script scenarios/movers-monster.script")
+    b.script("press", "3 cmd 1 0 0 0 2, 260 end")?
+    b.write("walk", "${bench.steps(3, 24, "cmd 1 25 0 0 0")}80 end\n")?
+    screen(mut b, "$d/door3.wad", "-warp 1 3 -nomonsters --script $d/press")?
+    b.start("played door 332df4449070fb3e2002f31533e525c045df5fcc61d9cac638601ad726394270 -iwad $d/quiet-door3.wad -warp 1 3 -nomonsters --script $d/press")
+    screen(mut b, "$d/door7.wad", "-warp 1 7 -nomonsters --size 11 --script $d/press")?
+    screen(mut b, "$d/pillar.wad", "-warp 1 5 -nomonsters --script $d/press")?
+    screen(mut b, "$d/stairs.wad", "-warp 1 8 -nomonsters --size 11 --script $d/press")?
+    screen(mut b, "$d/sink.wad", "-warp 1 3 -nomonsters --size 11 --script $d/walk")?
+    // In tic 11 a wall is seen exactly from its edge, and fills a column, see docs/behaviour/dos.md.
+    b.write("edge", "${bench.steps(1, 6, "cmd 1 -50 0 -2048 0")}${bench.steps(7, 12, "cmd 1 0 40 768 0")}12 end\n")?
+    screen(mut b, doom1, "-warp 1 3 -skill 1 -nomonsters --script $d/edge")?
+    b.write("ride", "${bench.steps(3, 20, "cmd 1 25 0 0 0")}${bench.steps(100, 107, "cmd 1 0 0 4096 0")}200 end\n")?
+    b.write("teleport", "${bench.steps(3, 24, "cmd 1 25 0 0 0")}${bench.steps(40, 60, "cmd 1 25 0 900 0")}80 end\n")?
+    screen(mut b, "$d/ride.wad", "-warp 1 2 -nomonsters --size 10 --script $d/ride")?
+    screen(mut b, "$d/teleport.wad", "-warp 1 5 -nomonsters --size 7 --detail low --script $d/teleport")?
+    b.write("crush", "${bench.without(b.text("walk")?, "80 end")}230 end\n")?
+    screen(mut b, "$d/crush.wad", "-warp 1 3 -nomonsters --size 11 --script $d/crush")?
+}
+
+priv fn all_levels(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    levels(mut b, "shareware", "-warp 1 1")?
+    levels(mut b, "keys", "-warp 1 1 --size 5")?
+    levels(mut b, "messages", "-warp 1 1")?
+    levels(mut b, "messages", "-warp 1 1 --size 10")?
+    levels(mut b, "between", "-warp 1 1")?
+    levels(mut b, "between", "-warp 1 1 --size 3 --detail low")?
+    for run in tools.words("view restart crushed telefrag") { levels(mut b, run, "-warp 1 1")? }
+    levels(mut b, "doom2", "-warp 1 --detail low")?
+    for run in tools.words("ending endsecret") { levels(mut b, run, "-warp 30 -nothings")? }
+    // Exits of demos in the title sequence. After the one that ends in the intermission the first one comes again.
+    b.script("titles870", "870 end")?
+    screen(mut b, "$d/levels/title.wad", "--script $d/titles870")?
+    screen(mut b, "$d/levels/titleend.wad", "--script $d/titles870")?
+    // A demo of several players ends while their results show.
+    b.script("titles420", "420 end")?
+    for run in tools.words("results frags") {
+        for end in tools.words("cut press") { screen(mut b, "$d/levels/$run-$end.wad", "-nomonsters --script $d/titles420")? }
+    }
+    b.script("titles900", "900 end")?
+    screen(mut b, "$d/levels/times.wad", "-nomonsters --script $d/titles900")?
+    for run in tools.words("coop starts reborn arena results frags third killer loser friends fallen") { screen(mut b, "$d/levels/$run.wad", "-playdemo demo1")? }
+    b.folder("live_exit")?
+    b.start("live-exit $d/levels/shareware.wad $d/live_exit")
+    // Whole episodes with their secret levels and the finale, by the scripts of docs/behaviour/intermission.md.
+    screen(mut b, "$d/episode1.wad", "-warp 1 1 -skill 3 -nomonsters --script scenarios/endings-episode1.script")?
+    screen(mut b, "$d/episode2.wad", "-warp 2 4 -skill 3 -nomonsters --size 4 --script scenarios/endings-episode2.script")?
+    screen(mut b, "$d/episode3.wad", "-warp 3 5 -skill 3 -nomonsters --size 11 --script scenarios/endings-episode3.script")?
+    noted(mut b, doom1, "intermission-e1-secret", "-warp 1 3")?
+    noted(mut b, doom1, "intermission-keys", "-warp 1 1 -nomonsters")?
+    noted(mut b, freedoom1, "intermission-e2", "-warp 2 7 -nomonsters")?
+    noted(mut b, freedoom1, "intermission-e2-secret", "-warp 2 1 -nomonsters")?
+    noted(mut b, freedoom1, "intermission-e3", "-warp 3 1 -nomonsters")?
+    noted(mut b, freedoom1, "intermission-e3-secret", "-warp 3 6 -nomonsters")?
+    noted(mut b, freedoom2, "intermission-doom2", "-warp 1 -nomonsters")?
+    noted(mut b, freedoom2, "intermission-doom2-secret", "-warp 15 -nomonsters")?
+    noted(mut b, freedoom2, "finale-doom2", "-warp 11 -nomonsters")?
+    noted(mut b, doom1, "finale-e1", "-warp 1 8 -nomonsters")?
+    noted(mut b, freedoom1, "finale-e2", "-warp 2 8")?
+    noted(mut b, freedoom1, "finale-e3", "-warp 3 8")?
+    // The reference gets Boom's names for the cast, and the mask hides the messages of the level. Letters that all look
+    // alike are too wide for a name.
+    b.start("WORDS LIMIT=150 compare screen -iwad $freedoom2 -warp 30 -skill 3 -clear --mask 0 0 320 12 --script scenarios/interface-finale-cast.script")
+    // Fast monsters are faster here, too.
+    b.start("WORDS compare screen -iwad $d/cast.wad -warp 30 -skill 3 -nothings -fast --script scenarios/endings-cast.script")
+    // A kill, two items and a secret.
+    screen(mut b, "$d/counts.wad", "-warp 1 1 -skill 3 --script scenarios/endings-counts.script")?
+    // Texts of DOOM II.
+    screen(mut b, "$d/text06.wad", "-warp 6 -skill 3 -nomonsters --script scenarios/endings-text06.script")?
+    levels(mut b, "secret", "-warp 15 --size 11")?
+    levels(mut b, "again", "-warp 1 9")?
+    levels(mut b, "last", "-warp 32")?
+    // Without MAP31 the secret exit of MAP15 leads to MAP16.
+    let secret = b.read("levels/secret.wad")?
+    b.keep("levels/single.wad", bench_scripts.renamed(secret, std.bytes.of_str("MAP31\0"), std.bytes.of_str("MAP99\0")))?
+    b.write("levels/single.script", b.text("levels/secret.script")?)?
+    levels(mut b, "single", "-warp 15")?
+    levels(mut b, "text11", "-warp 11 --size 5")?
+    for map in [15u64, 20, 31] { levels(mut b, "text$map", "-warp $map")? }
+    b.start("WORDS compare screen -iwad $d/levels/floor.wad -warp 1 8 -nomonsters --script $d/levels/floor.script")
+    story(mut b, "$d/stories1.wad", 1561, "-warp 2 8")?
+    story(mut b, "$d/stories1.wad", 1520, "-warp 3 8")?
+    let texts: [(u64, u64); 6] = [(6, 1280), (11, 1920), (15, 560), (20, 1000), (30, 1550), (31, 350)]
+    for (map, tics) in texts { story(mut b, "$d/stories2.wad", tics, "-warp $map")? }
+    story(mut b, "$d/stories-wide.wad", 1281, "-warp 6")?
+    screen(mut b, "$d/levels/textpair.wad", "-playdemo demo1")?
+    // The music and the sounds from the end of E3M7 to the last word: `D_INTER`, `D_VICTOR` and `D_BUNNY`. `--mix` gives the
+    // same pairs for a list of the reference's `sound` and `track` lines, each at 1,260 pairs for each step.
+    let last_words = ""
+    for line in files.read_text("scenarios/endings-episode3.script")?.lines() {
+        if bench.tic_of(line) > 750 { last_words.push("$line\n") }
+    }
+    b.write("last_words", bench.moved(last_words, { tic => tic.to_i64() - 750 }))?
+    b.start("played finale 7e1ef9f442f973abfbd106e145a100add398803496cc0450ea22b3c98ab88640 -iwad $d/episode3.wad -warp 3 7 -skill 3 -nomonsters --script $d/last_words")
+    screen(mut b, "$d/monsters-boss.wad", "-warp 1 8 -skill 3 --script $d/boss")?
+}
+
+priv fn all_damage(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    damage(mut b, "floor7", "scenarios/damage-floor.script")?
+    damage(mut b, "floor16", "scenarios/damage-floor.script")?
+    damage(mut b, "suit", "scenarios/damage-suit.script")?
+    damage(mut b, "medikits", "scenarios/damage-medikits.script")?
+    // A level start forgets the held keys. The next event of the mouse brings its held buttons back, which can
+    // complete a double click.
+    for script in tools.words("key mouse clicks view pause tab message off") { damage(mut b, "floor16", "$d/held_$script")? }
+    // A level start cuts off the cry of the dead player. The hash is that of the reference's `sound` lines, mixed
+    // by a Python program that was written from the notes alone.
+    b.script("cry", "145 down space, 240 end")?
+    b.start("played cry ef98e97220b5e023faccecd893f4b969472a7771d3a28d5daf17ce19f9357ae1 -iwad $d/quiet-damage-floor16.wad -warp 1 1 --script $d/cry")
+    // The floor ends the level in tic 129. The next one starts with 1 health.
+    b.script("floor11", "132 cmd 1 0 0 0 2, 134 cmd 1 0 0 0 2, 136 cmd 1 0 0 0 2, 200 end")?
+    screen(mut b, "$d/damage-floor11.wad", "-warp 1 1 -nomonsters --script $d/floor11")?
+    for name in tools.words("coop deathmatch blocked restarts listener") { screen(mut b, "$d/damage-$name.wad", "-playdemo demo1")? }
+    screen(mut b, "$d/damage-rebirth.wad", "-playdemo demo1 --size 10")?
+    screen(mut b, "$d/damage-deathmatch.wad", "-playdemo demo1 --detail low")?
+    // Death closes the automap. A dead player can open it again.
+    screen(mut b, "$d/damage-floor16.wad", "-warp 1 1 --script $d/map_death")?
+    for script in tools.words("map_hides map_shows") { screen(mut b, "$d/damage-floor16.wad", "-warp 1 1 --script $d/$script")? }
+    b.folder("live_death")?
+    b.start("live-death $d/damage-floor16.wad $d/live_death")
+
+    damage(mut b, "blast", "scenarios/damage-blast.script")?
+    damage(mut b, "barrels", "scenarios/damage-barrels.script")?
+    damage(mut b, "killer", "scenarios/damage-killer.script -skill 4")?
+    damage(mut b, "teleport", "scenarios/damage-teleport.script")?
+}
+
+priv fn fights(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    for name in tools.words("window slit bare-ledge step high shut equal noise open-wall crowd") {
+        for script in tools.words("empty single") { weapons(mut b, name, script, "-warp 1 1") }
+    }
+    // The other scripts of these maps, and of `fist` and `coop`, are among the whole screens.
+    weapons(mut b, "hall", "single", "-warp 1 1")
+    weapons(mut b, "ledge", "single", "-warp 1 1")
+    weapons(mut b, "pit", "empty", "-warp 1 1")
+    for name in tools.words("sky low-sky") {
+        for script in tools.words("empty single") { weapons(mut b, name, script, "-warp 1 8") }
+    }
+    for name in tools.words("fist-weak near-wall near-step saw saw-asleep punch") { weapons(mut b, name, "close", "-warp 1 1") }
+    weapons(mut b, "far", "swap", "-warp 1 1")
+    weapons(mut b, "unseen", "single", "-warp 1 1")
+    b.start("compare state -iwad $d/weapons-limit.wad -warp 1 1 --script $d/limit")
+    for name in tools.words("deathmatch mixed bodies rocket twice deep top") {
+        b.start("compare state -iwad $d/weapons-$name.wad -playdemo demo1")
+    }
+    for script in tools.words("empty single") { weapons(mut b, "switches", script, "-warp 1 1") }
+    for name in tools.words("cells cells-barrels") { weapons(mut b, name, "cells", "-warp 2 8") }
+    for name in tools.words("double double-barrels") { weapons(mut b, name, "double", "-warp 11") }
+    // All commands of the demos.
+    for demo in tools.words("demo1 demo2 demo3") { screen(mut b, doom1, "-playdemo $demo -nomonsters")? }
+    // Whole screens with flashes, missiles, ammunition and the face of who fires or is hurt.
+    screen(mut b, "$d/weapons-hall.wad", "-warp 1 1 --script scenarios/weapons-empty.script")?
+    screen(mut b, "$d/weapons-pit.wad", "-warp 1 1 --size 11 --script scenarios/weapons-single.script")?
+    screen(mut b, "$d/weapons-ledge.wad", "-warp 1 1 --size 5 --detail low --script scenarios/weapons-empty.script")?
+    screen(mut b, "$d/weapons-fist.wad", "-warp 1 1 --script scenarios/weapons-close.script")?
+    for name in tools.words("coop hurt") { screen(mut b, "$d/weapons-$name.wad", "-playdemo demo1")? }
+
+    // Monsters that wake, chase, open doors and get stuck, but never reach the player.
+    for map in 1..=8 {
+        b.start("compare state -iwad $d/monsters-hunt$map.wad -warp 1 $map -skill 4 --script $d/hunt")
+    }
+    b.start("compare state -iwad $d/monsters-hunt9.wad -warp 1 9 -skill 5 --script $d/hunt")
+    screen(mut b, "$d/monsters-hunt4.wad", "-warp 1 4 -skill 4 --script $d/hunt_turn")?
+    screen(mut b, "$d/monsters-hunt7.wad", "-warp 1 7 -skill 4 --size 6 --detail low --script $d/hunt_turn")?
+    for kind in [3004u64, 9, 3001, 3002, 58, 3003] { monsters(mut b, "duel-$kind", "duel", "-warp 1 1 -skill 3") }
+    for name in tools.words("infight noise second door") { monsters(mut b, name, name, "-warp 1 1 -skill 3") }
+    for name in tools.words("e1m8-last e1m8-both e1m8-one") { monsters(mut b, name, name, "-warp 1 8 -skill 3") }
+    // Skill 5 changes a bit more than the options.
+    for name in tools.words("fast respawn") {
+        monsters(mut b, name, name, "-warp 1 1 -skill 5")
+        monsters(mut b, name, name, "-warp 1 1 -skill 3 -$name")
+    }
+    b.start("compare state -iwad $d/monsters-coop.wad -playdemo demo1")
+    // What fast monsters change outlives their game: twice through three demos, and in new games from the menu.
+    b.script("titles2650", "2650 end")?
+    for name in tools.words("option skill") { b.start("compare state -iwad $d/monsters-games-$name.wad --script $d/titles2650") }
+    b.start("compare state -iwad $d/monsters-games-skill.wad -fast --script $d/titles2650")
+    b.script("titles210", "210 end")?
+    b.start("compare state -iwad $d/monsters-games-end.wad --script $d/titles210")
+    for games in [("slow", "-skill 3 -fast"), ("hard", "-skill 3"), ("hard", "-skill 5 -fast -respawn")] {
+        b.start("compare state -iwad $d/monsters-fast.wad -warp 1 1 ${games.1} --script $d/games_${games.0}")
+    }
+}
+
+priv fn all_cheats(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    // Typed codes. The scripts of the notes first. A new game by `idclev` has monsters.
+    for script in tools.words("files-cheats interface-cheats screen-face") { screen(mut b, doom1, "-warp 1 1 -skill 3 -nomonsters --script scenarios/$script.script")? }
+    screen(mut b, doom1, "-warp 1 1 -skill 5 -nomonsters --script scenarios/files-cheats5.script")?
+    screen(mut b, doom1, "-warp 1 3 -skill 4 --script scenarios/screen-keys.script")?
+    menu(mut b, "circle", "scenarios/interface-automap-restart.script -warp 1 1 -skill 3 -nomonsters")
+    screen(mut b, freedoom2, "-warp 1 -skill 3 --script scenarios/files-cheats2.script")?
+    // Fast monsters outlive the game that the option was for.
+    b.script("fast_level", "20 down i, 20 down d, 20 down c, 20 down l, 20 down e, 20 down v, 20 down 1, 20 down 3, 400 end")?
+    b.start("compare state -iwad $doom1 -warp 1 1 -skill 3 -nomonsters -fast -respawn --script $d/fast_level")
+    for script in tools.words("wrong pause outside") { cheats(mut b, doom1, script, "-warp 1 1 -nothings")? }
+    cheats(mut b, doom1, "nightmare", "-warp 1 1 -skill 5 -nothings")?
+    cheats(mut b, "$d/damage-floor16.wad", "dead", "-warp 1 1")?
+    cheats(mut b, "$d/teleport.wad", "teleport", "-warp 1 5 -nomonsters")?
+    for skill in [3u64, 5] { cheats(mut b, freedoom1, "random1", "-warp 1 1 -skill $skill -nothings")? }
+    cheats(mut b, freedoom2, "random2", "-warp 1 -nothings")?
+    for script in tools.words("title title_first") { menu(mut b, "circle", "$d/cheats/$script -nothings") }
+    cheats(mut b, doom1, "things", "-warp 1 5 -nomonsters")?
+    menu(mut b, "doom2", "$d/cheats/two_codes -warp 1 -nothings")
+    for script in tools.words("map_death map_death_step") { cheats(mut b, "$d/damage-floor16.wad", script, "-warp 1 1")? }
+    menu(mut b, "circle", "$d/cheats/map_game -warp 1 1 -nothings")
+    menu(mut b, "exit", "$d/cheats/exit_game -warp 1 5 -nothings")
+    for script in tools.words("exit map_exit exit_track") { menu(mut b, "exit", "$d/cheats/$script -warp 1 5 -nothings") }
+    // Nothing hurts, on a floor, under a crusher, or on the floors that end a level, which end this too.
+    b.write("god_floor", bench.code("iddqd", files.read_text("scenarios/damage-floor.script")?))?
+    damage(mut b, "floor16", "$d/god_floor")?
+    b.write("god_crush", bench.code("iddqd", b.text("crush")?))?
+    b.write("clip_crush", bench.code("idspispopd", b.text("crush")?))?
+    for script in tools.words("god_crush clip_crush") { screen(mut b, "$d/crush.wad", "-warp 1 3 -nomonsters --size 11 --script $d/$script")? }
+    b.write("god_floor11", bench.code("iddqd", b.text("floor11")?))?
+    screen(mut b, "$d/damage-floor11.wad", "-warp 1 1 -nomonsters --script $d/god_floor11")?
+    b.edit(doom1, "E1M8", "last_floor.wad", "thing number=1 x=500 y=6300 angle=90")?
+    b.script("god_last", "1 down i, 1 down d, 1 down d, 1 down q, 1 down d, 50 down i, 50 down d, 50 down d, 50 down q, 50 down d, 230 end")?
+    screen(mut b, "$d/last_floor.wad", "-warp 1 8 -nothings --script $d/god_last")?
+    // Nobody who goes through walls picks something up, or is pushed.
+    b.write("clip_items", bench.code("idspispopd", files.read_text("scenarios/items.script")?))?
+    screen(mut b, "$d/items-partial.wad", "-warp 1 1 --script $d/clip_items")?
+    b.write("clip_blast", bench.code("idspispopd", files.read_text("scenarios/damage-blast.script")?))?
+    damage(mut b, "blast", "$d/clip_blast")?
+    // Tracks and maps that do not exist. The last number is `idmus9` with `shift`.
+    for wrong in ["idmus11", "idclev40"] { b.write(wrong, bench.code(wrong, "3 end\n"))? }
+    b.write("idmus9", bench.code("idmus9", "1 down shift\n3 end\n"))?
+    b.start_error("tic 1: LumpError.MissingTrack { name: D_STLKS2 }", "-iwad $doom1 -warp 1 1 -nothings --script $d/idmus11")
+    b.start_error("tic 1: LumpError.NoTrack", "-iwad $doom1 -warp 1 1 -nothings --script $d/idmus9")
+    b.start_error("tic 1: MAP40: the game has no such map", "-iwad $freedoom2 -warp 1 -nothings --script $d/idclev40")
+    b.start("no_list $doom1 idclev12")
+    b.start("no_list $freedoom2 idclev07")
+}
+
+priv fn rules(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    // The options for the start. Without a number `-turbo` reads the next option as one.
+    for turbo in ["", "10", "37", "50", "100", "200", "255", "400"] {
+        b.start("compare state -iwad $doom1 -warp 1 1 -turbo $turbo -nothings --script $d/cheats/turbo")
+    }
+    // The message for whoever is too fast. Above 255 percent the reference tells it in other tics than v1.9.
+    for turbo in [200u64, 255] { cheats(mut b, doom1, "turbo", "-warp 1 1 -turbo $turbo -nothings")? }
+    for first in ["-episode 2", "-episode 31 -skill 1", "-episode 2 -warp 3 4"] {
+        b.start("compare state -iwad $freedoom1 $first -nothings --script $d/idle8")
+    }
+    b.start("compare state -iwad $freedoom2 -episode 3 -nothings --script $d/idle8")
+
+    // The rules of a deathmatch for one player, with the things that only several players get, and items that return.
+    b.edit("$d/items-alone.wad", "E1M1", "single.wad", "thing new x=1600 y=-3500 number=2001 options=23")?
+    for rules in tools.words("-deathmatch -altdeath") { screen(mut b, "$d/single.wad", "-warp 1 1 $rules --script scenarios/items.script")? }
+    b.script("many", "2 cmd 1 25 0 0 0, 1100 cmd 1 25 0 0 0, 1120 cmd 1 -25 0 0 0, 1300 end")?
+    b.start("compare state -iwad $d/items-many.wad -warp 1 1 -altdeath --script $d/many")
+    screen(mut b, doom1, "-warp 1 1 -nomonsters -deathmatch --script scenarios/interface-cheats.script")?
+    // The timer counts from each start of a level, but not in a new game from the title sequence. `-avg` wins over `-timer`,
+    // and lasts 20 minutes.
+    b.script("timed", "150 down space, 2300 end")?
+    b.edit(doom1, "E1M1", "timed.wad", "sector all special=16")?
+    b.start("compare state -iwad $d/timed.wad -warp 1 1 -nothings -deathmatch -timer 1 --script $d/timed")
+    b.start("compare state -iwad $d/single.wad -warp 1 1 -altdeath -deathmatch -timer 1 --script $d/idle2200")
+    b.script("idle42040", "42040 end")?
+    b.start("compare state -iwad $d/single.wad -warp 1 1 -nothings -deathmatch -avg -timer 1 --script $d/idle42040")
+    // In the tic in which it ends the level, somebody uses a secret exit.
+    b.edit(doom1, "E1M1", "timed_exit.wad", "thing number=11 x=2946 y=-4768 angle=180\nline special=11 special=51")?
+    b.script("timed_exit", "2100 cmd 1 0 0 0 2, 2110 end")?
+    b.start("compare state -iwad $d/timed_exit.wad -warp 1 1 -nothings -deathmatch -timer 1 --script $d/timed_exit")
+    b.write("timed_menu", "${bench.without(b.text("games_slow")?, "310 end")}2200 end\n")?
+    b.start("compare state -iwad $d/single.wad -deathmatch -timer 1 -nothings --script $d/timed_menu")
+
+    // In the first one everything that somebody takes comes back twice or more.
+    for view in 1..=4 {
+        b.start("fight altdeath E1M4 3300 201 $view")
+        b.start("fight deathmatch E1M3 1500 204 $view")
+        b.start("fight coop E1M3 1500 202 $view")
+    }
+    // Here monsters fight too: one kills a player, others die by nobody's hand or look for another player.
+    b.start("fight coop E1M3 1400 222 1")
+    // The timer ends the level, and the players go on fighting in the next one.
+    b.start("fight deathmatch E1M3 2300 204 1 -timer 1")
+    // What the settings do, and how both programs read and write them.
+    b.folder("settings")?
+    settings.run(["$d/settings"])?
+    b.edit(doom1, "E1M1", "barrels.wad", b.text("settings/map")?)?
+    b.keep("letters/barrels.wad", letters.make(b.read("barrels.wad")?, 200)?)?
+    b.start("check-settings $d/letters/barrels.wad $d/settings")
+    // The view of such a size is broken, but the level runs.
+    b.script("broken_view", "screenblocks -2147483647, snd_channels 8")?
+    b.start("compare state -iwad $d/barrels.wad -warp 1 1 -config $d/broken_view --script $d/settings/runs/smallest.script")
+    b.edit(doom1, "E1M1", "bare_hall.wad", "thing all gone\nthing new x=1424 y=-3584 number=1\nline all special=0\nsector all special=0 floortex=FLOOR4_8")?
+    // Caps lock comes last, because X then sends letters as capitals.
+    b.start("live-keys $d/bare_hall.wad 71:110 82:118 55:63 73:112 81:117 79:115")
+    b.start("live-keys $d/bare_hall.wad 83:119 78:86 76:84 70:78 126:107 58:66")
+    for entry in std.sys.Fs.list("$d/settings/runs") catch { e => fail files.failure(e) } {
+        if !entry.name.ends_with(".settings") { continue }
+        let run = entry.name.replace(".settings", "")
+        screen(mut b, "$d/barrels.wad", "-warp 1 1 -config $d/settings/runs/$run.settings --script $d/settings/runs/$run.script")?
+    }
+    // `-turbo` goes with the control, not with the key.
+    screen(mut b, "$d/barrels.wad", "-warp 1 1 -turbo 170 -config $d/settings/runs/all.settings --script $d/settings/runs/all.script")?
+    b.start("compare trace -iwad $doom1 --music D_E1M1 -config $d/settings/runs/all.settings")
+}
+
+priv fn recordings(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    // Recorded demos: a walk that turns with `shift`, whose slow first five tics turn by other steps, with a pause and the
+    // map. A death, after which `q` counts only once the level has started. A new game in the menu. A full demo. A command
+    // that ends one.
+    b.write("record_walk", "3 down up\n3 down shift\n5 down left\n${bench.steps(5, 9, "cmd 1 50 0 1280 0")}20 down pause\n24 down pause\n30 up left\n32 cmd 1 25 24 -32768 1\n33 cmd 1 -50 -40 32512 2\n34 cmd 1 0 0 0 12\n40 down ctrl\n60 up ctrl\n80 down tab\n90 down q\n95 end\n")?
+    b.script("record_death", "130 down space, 131 up space, 131 down q, 135 up q, 140 down up, 200 down q, 201 end")?
+    b.script("record_game", "5 down up, 20 down escape, 20 down enter, 20 down enter, 21 down down, 21 down enter, 40 down up, 60 cmd 1 0 0 0 1, 80 down q, 81 end")?
+    b.script("record_full", "3 down up, 300 end")?
+    b.script("record_marker", "3 down up, 20 cmd 1 -127 5 0 0, 21 cmd 1 -128 5 256 7, 30 end")?
+    b.start("record -iwad $doom1 -warp 1 1 -skill 4 -fast --script $d/record_walk")
+    b.start("record -iwad $d/damage-floor16.wad -warp 1 1 -respawn -nomonsters --script $d/record_death")
+    b.start("record menu -iwad $doom1 -skill 2 -nomonsters --script $d/record_game")
+    b.start("record -iwad $doom1 -maxdemo 1 --script $d/record_full")
+    b.start("record -iwad $doom1 -warp 1 1 -altdeath --script $d/record_walk")
+    b.script("record_timer", "3 down up, 2130 down q, 2131 end")?
+    b.start("record menu -iwad $doom1 -warp 1 1 -deathmatch -timer 1 -nomonsters --script $d/record_timer")
+    b.start("record -iwad $freedoom1 -warp 2 3 -skill 5 --script $d/record_marker")
+    // A save while recording is a command of the demo. A load is none, so the demo then plays something else.
+    b.script("record_save", "3 down up, 20 cmd 1 0 0 0 134, 50 down q, 55 end")?
+    b.script("record_load", "3 down up, 20 cmd 1 0 0 0 130, 40 down f3, 41 down enter, 45 down up, 80 down q, 85 end")?
+    b.start("record -iwad $doom1 -warp 1 1 --script $d/record_save")
+    b.start("record menu -iwad $doom1 -warp 1 1 --script $d/record_load")
+    // Five levels in a row, with turns by multiples of 256. `q` during the results, then in the finale.
+    let record_levels = ""
+    for line in b.text("levels/shareware.script")?.lines() {
+        if bench.after_tic(line) == "end" { record_levels.push("${bench.tic_of(line)} down q\n") }
+        record_levels.push("${line.replace(" 700 ", " 768 ").replace(" -700 ", " -768 ")}\n")
+    }
+    b.write("record_levels", record_levels)?
+    b.write("record_results", "${bench.before(b.text("record_levels")?, 78)}78 down q\n90 end\n")?
+    b.edit(doom1, "E1M8", "record_finale.wad", "line 141 special=11")?
+    b.write("record_finale", "${bench.steps(3, 12, "cmd 1 50 0 0 0")}20 cmd 1 0 0 0 2\n60 down q\n61 end\n")?
+    for script in tools.words("levels results") { b.start("record -iwad $d/levels/shareware.wad -warp 1 1 -nomonsters --script $d/record_$script") }
+    b.start("record -iwad $d/record_finale.wad -warp 1 8 -nomonsters --script $d/record_finale")
+    b.start("live-record $doom1")
+    b.start("record_again demo1 5")
+    b.start("record_again demo2 3")
+    b.start("record_again demo3 7")
+    b.start("kept script 0 30")
+    b.jobs.push("kept\tquit\t1\t19\t20 down f10\t20 down y")
+    b.jobs.push("kept\tend\t1\t19\t20 down f7\t20 down y")
+    b.start("no_folder")
+    b.start("old_demo")
+
+    b.start("startup $doom1 $freedoom1 $freedoom2")
+}
+
+priv fn all_saves(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    // A save, a load and 1,000 tics more in one run, among monsters. Then out of a whole demo.
+    b.start("compare state -iwad $doom1 -warp 1 3 -skill 4 --script scenarios/saves-fight.script")
+    // The command comes in the tic of the load.
+    for tics in [1u64, 150, 300, 1000] { b.script("step$tics", "1 cmd 1 25 0 0 0, $tics end")? }
+    b.edit(doom1, "E1M1", "saves-demo3.wad", "saves DEMO3 150 900")?
+    b.jobs.push("saves\t$d/saves-demo3.wad\t0 1\t$d/step1000\t\t-playdemo\tdemo3")
+    // Players die and come back, one of them in the tic of a save. The reference takes the others out of a loaded game in
+    // its second tic, by its network code. v1.9 does not, and a unit test shows it.
+    b.edit("$d/damage-rebirth.wad", "E1M1", "saves-rebirth.wad", "saves DEMO1 40 200 400")?
+    b.jobs.push("saves\t$d/saves-rebirth.wad\t0 1 2\t$d/step1\t\t-playdemo\tdemo1")
+    // Loaded, this one counts as a game of a single player, so the things that only several get are not in the totals.
+    b.edit("$d/pair.wad", "E1M1", "saves-pair.wad", "saves DEMO1 40")?
+    b.jobs.push("saves\t$d/saves-pair.wad\t0\t$d/step1\t\t-playdemo\tdemo1")
+    for special in [9u64, 55, 62, 63] { b.start("save_moved use $special") }
+    for special in [8u64, 16, 17, 37, 39, 77] { b.start("save_moved cross $special") }
+    // Lifts and crushers that a line stops, and that go on after the load, or not.
+    for specials in [(87u64, 89u64), (73, 74)] {
+        b.edit(doom1, "E1M3", "stopped${specials.0}.wad", "${b.text("movers/cross")?}line 684 special=${specials.0}\nline 671 special=${specials.1} tag=1")?
+        b.jobs.push("saves\t$d/stopped${specials.0}.wad\t0 1 2\tscenarios/saves-again.script\t\t-warp\t1\t3\t-nomonsters\t--script\tscenarios/saves-stopped.script")
+    }
+    // The timer of a deathmatch starts again with a load, in the same run and in a new one.
+    b.script("load_timer", "500 cmd 1 0 0 0 130, 600 down f3, 601 down enter, 2750 end")?
+    b.jobs.push("saves\t$d/single.wad\t0\t$d/idle2200\t-deathmatch -timer 1\t-warp\t1\t1\t-deathmatch\t-timer\t1\t--script\t$d/load_timer")
+    // Powers, weapons and missiles. Then fast monsters: what makes them fast stays with the program, not with the save.
+    b.write("saves_powers", "${saves.saving(files.read_text("scenarios/items-powers.script")?, [60, 150])?}\n")?
+    b.jobs.push("saves\t$d/items-powers.wad\t0 1\t$d/step300\t\t-warp\t1\t1\t--script\t$d/saves_powers")
+    b.write("saves_weapons", "${saves.saving(files.read_text("scenarios/weapons-empty.script")?, [12, 95, 230])?}\n")?
+    b.jobs.push("saves\t$d/weapons-hall.wad\t0 1 2\t$d/step150\t\t-warp\t1\t1\t--script\t$d/saves_weapons")
+    b.write("saves_duel", "${saves.saving(files.read_text("scenarios/monsters-duel.script")?, [100])?}\n")?
+    for options in ["", "-fast -respawn"] {
+        b.jobs.push("saves\t$d/monsters-duel-3002.wad\t0\t$d/step300\t$options\t-warp\t1\t1\t-skill\t5\t--script\t$d/saves_duel")
+    }
+    b.script("save_once", "20 cmd 1 0 0 0 130, 30 end")?
+    // Out of a co-op demo of the title sequence, whose rules for several players stay: a monster that loses sight of another
+    // one looks for a player instead, and a menu does not stop the level. The menu to load opens before the demo starts.
+    b.jobs.push("saves\t$d/menus-coop.wad\tmenu\tscenarios/saves-shared.script\t\t-warp\t1\t5\t-skill\t4\t--script\t$d/save_once")
+    // Two demons that cannot reach the player. The load halves the lengths of their states to 0.
+    b.edit("$d/menus-circle.wad", "E1M1", "two_demons.wad", "thing new number=3002 x=1056 y=-3300\nthing new number=3002 x=1066 y=-3300")?
+    b.script("load_fast", "20 cmd 1 0 0 0 130, 30 down f3, 31 down enter, 60 end")?
+    b.start_error("tic 31: an object never leaves states without a length", "-iwad $d/two_demons.wad -warp 1 1 -skill 3 -fast --script $d/load_fast")
+    // A save of a normal game, loaded out of a nightmare game: the demon is no longer without a pause.
+    b.script("load_normal", "100 cmd 1 0 0 0 130, 110 down escape, 111 down enter, 112 down enter, 113 down n, 114 down enter, 115 down y, 130 down f3, 131 down enter, 500 end")?
+    b.start("compare state -iwad $d/monsters-duel-3002.wad -warp 1 1 -skill 3 --script $d/load_normal")
+    // A dead player starts the level again in tic 133, and the load is lost.
+    b.script("load_dead", "20 cmd 1 0 0 0 130, 132 down space, 133 down f3, 133 down enter, 200 end")?
+    menu(mut b, "dead", "$d/load_dead -warp 1 1")
+    // Out of the intermission, and out of the text after E1M8. A save in the tic of the exit, 129, is lost, so its slot is free.
+    b.script("load_between", "10 cmd 1 0 0 0 130, 30 cmd 1 0 0 0 2, 60 down f3, 61 down enter, 100 end")?
+    menu(mut b, "exit", "$d/load_between -warp 1 5 -nothings")
+    b.script("load_floor", "10 cmd 1 0 0 0 130, 129 cmd 1 0 0 0 134, 150 down f3, 151 down down, 152 down enter, 160 down up, 161 down enter, 200 end")?
+    menu(mut b, "floor", "$d/load_floor -warp 1 8 -nomonsters")
+    b.start("other_version")
+    // The largest save of v1.9.
+    b.start_error("the save is larger than v1.9 allows", "-iwad $freedoom1 -warp 2 9 -skill 3 --script $d/save_once")
+    b.start("unsaved")
+    b.start("foreign")
+    b.start("no_save")
+}
+
+priv fn all_registered(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let freedoom1 = b.freedoom1.clone()
+    // The monsters of the registered game, and the BFG.
+    for kind in [3005u64, 3006] { monsters(mut b, "later-$kind", "later", "-warp 2 8 -skill 3") }
+    monsters(mut b, "later-3005", "later", "-warp 2 8 -skill 3 -fast")
+    monsters(mut b, "later-16", "later-long", "-warp 2 8 -skill 3")
+    b.script("lift", "81 cmd 1 0 0 0 2, 100 end")?
+    b.script("sphere", "1 cmd 1 25 0 0 0, 2 cmd 1 25 0 0 0, 500 end")?
+    b.write("onto_boss", "${bench.steps(3, 30, "cmd 1 25 0 0 0")}150 end\n")?
+    for name in tools.words("demon item") { registered(mut b, "skull-$name", "2", "$d/idle105", "") }
+    registered(mut b, "skull-floor", "2", "$d/lift", "")
+    b.script("slow_lift", "41 cmd 1 0 0 0 2, 140 end")?
+    registered(mut b, "skull-fitted", "2", "$d/slow_lift", "")
+    b.script("early_lift", "15 cmd 1 0 0 0 2, 75 end")?
+    registered(mut b, "skull-ported", "2", "$d/early_lift", "")
+    registered(mut b, "huge-7", "2", "$d/idle448", "")
+    registered(mut b, "huge-16", "2", "$d/sphere", "")
+    for kind in [7u64, 16] { registered(mut b, "boss1-$kind", "1", "$d/onto_boss", "") }
+    for episode in [2u64, 3] { registered(mut b, "boss$episode-16", "$episode", "$d/onto_boss", "") }
+    registered(mut b, "boss3-7", "3", "$d/onto_boss", "")
+    b.write("hold_bfg", "${bench.head(b.text("sphere")?, 2)}${bench.steps(90, 312, "cmd 1 0 0 0 1")}")?
+    b.write("bfg-16", "${b.text("hold_bfg")?}313 end\n")?
+    b.write("bfg-3006", "${bench.head(b.text("hold_bfg")?, 112)}200 end\n")?
+    for kind in [16u64, 3006] { screen(mut b, "$d/monsters-bfg-$kind.wad", "-warp 2 8 --script $d/bfg-$kind")? }
+    for name in tools.words("bfg-dead rockets-7") { registered(mut b, name, "2", "$d/bfg-3006", "") }
+    // The mastermind dies, and the text of the episode follows.
+    screen(mut b, "$d/monsters-later-7.wad", "-warp 2 8 -skill 3 --script scenarios/monsters-later-long.script")?
+    for demo in tools.words("demo1 demo2 demo3") { b.start("compare state -iwad $freedoom1 -playdemo $demo") }
+}
+
+priv fn second(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let freedoom2 = b.freedoom2.clone()
+    // The monsters of DOOM II with ordinary attacks. In each duel the monster dies.
+    for kind in [65u64, 67, 68, 69, 72, 84] {
+        screen(mut b, "$d/monsters-later-$kind.wad", "-warp 11 -skill 3 --script scenarios/monsters-later.script")?
+    }
+    monsters(mut b, "later-keen", "later", "-warp 11 -skill 3")
+    for kind in [3003u64, 69] { b.start("compare state -iwad $d/monsters-kin-$kind.wad -warp 11 --script $d/idle105") }
+    b.start("compare state -iwad $d/monsters-burst-65.wad -warp 11 --script $d/idle448")
+    monsters(mut b, "map07-67", "map07", "-warp 7 -skill 3")
+    b.start("compare state -iwad $d/monsters-map07-68.wad -warp 7 --script $d/onto_boss")
+
+
+    // The special monsters of DOOM II, which all die, a body without room and one that is raised as a ghost.
+    for kind in [64u64, 66, 71] {
+        screen(mut b, "$d/monsters-later-$kind.wad", "-warp 11 -skill 3 --script scenarios/monsters-later.script")?
+    }
+    monsters(mut b, "raise", "raise", "-warp 11 -skill 3")
+    b.write("ghost", "${bench.steps(1, 8, "cmd 1 25 0 0 0")}${bench.steps(20, 33, "cmd 1 -50 0 0 0")}${bench.steps(130, 132, "cmd 1 0 0 0 1")}330 end\n")?
+    b.write("punches", "${bench.head(b.text("sphere")?, 2)}3 cmd 1 0 0 0 4\n${bench.steps(30, 159, "cmd 1 0 0 0 1")}160 end\n")?
+    for name in tools.words("ghost punches") { b.start("compare state -iwad $d/monsters-$name.wad -warp 11 --script $d/$name") }
+    for name in tools.words("skulls cube cube-step") { b.start("compare state -iwad $d/monsters-$name.wad -warp 11 --script $d/idle448") }
+    b.write("skulls_step", "${bench.head(b.text("sphere")?, 2)}80 end\n")?
+    b.start("compare state -iwad $d/monsters-skulls-step.wad -warp 11 --script $d/skulls_step")
+    b.start("compare state -iwad $d/monsters-far-64.wad -warp 30 --script $d/idle105")
+    // The brain dies, which ends the game. At skill 2 every second cube is left out.
+    monsters(mut b, "brain", "brain", "-warp 30 -skill 3")
+    screen(mut b, "$d/monsters-brain.wad", "-warp 30 -skill 2 --script scenarios/monsters-brain.script")?
+    b.script("titles1600", "1600 end")?
+    b.start("compare state -iwad $d/monsters-brain-games.wad --script $d/titles1600")
+    b.script("titles760", "760 end")?
+    b.start("compare state -iwad $d/monsters-punch-games.wad --script $d/titles760")
+    // With the rules for several players.
+    b.start("compare state -iwad $freedoom2 -playdemo demo4")
+    // Saves out of a fight with 15 kinds. In the first one a monster is changing its height. Then with a missile that
+    // follows, with a mancubus that has begun its attack and goes on without a target, with a charging skull, and with a fire
+    // and an arch-vile that raises a body.
+    b.edit(freedoom2, "MAP01", "saves-kinds.wad", "saves DEMO3 300 700")?
+    b.jobs.push("saves\t$d/saves-kinds.wad\t0 1\t$d/step300\t\t-playdemo\tdemo3")
+    let changes: [(str, str, str, Vec<i64>); 4] = [
+        ("later", "66", "later-66", [36]), ("later", "67", "later-67", [82]), ("later", "71", "later-71", [74])
+        ("raise", "raise", "raise", [52, 408])
+    ]
+    for (script, map, wad, tics) in changes {
+        let last = tics[tics.len() - 1]
+        b.write("saved_$map", "${bench.before(files.read_text("scenarios/monsters-$script.script")?, last.to_u64() + 2)}${last + 5} end\n")?
+        b.write("saves_$map", "${saves.saving(b.text("saved_$map")?, tics)?}\n")?
+        let slots = if tics.len() == 2 { "0 1" } else { "0" }
+        b.jobs.push("saves\t$d/monsters-$wad.wad\t$slots\t$d/step150\t\t-warp\t11\t-skill\t3\t--script\t$d/saves_$map")
+    }
+    // A cube in the air forgets its place. In the same program the next one flies on, up to where other objects lie at the old
+    // addresses. Another program has no places and stops.
+    b.write("loaded_cube", "${bench.before(files.read_text("scenarios/monsters-brain.script")?, 230)}230 down f3\n231 down enter\n365 end\n")?
+    b.write("saves_cube", "${saves.saving(b.text("loaded_cube")?, [200])?}\n")?
+    b.start("cube")
+    // The switch of the spitter is not in the save: the cube that flew before the load does not come again after it.
+    b.write("saves_switch", "${saves.saving(b.text("loaded_cube")?, [170])?}\n")?
+    b.start("compare state -iwad $d/monsters-brain.wad -warp 30 -skill 2 --script $d/saves_switch")
+}
+
+priv fn limits(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    // The cases of docs/behaviour/limits.md, each just at a limit or just above it: limit IWAD MAP CASE...
+    b.folder("limits")?
+    limit(b, doom1, "E1M5", "touch8 touch9 switches16 switches17")?
+    limit(b, freedoom1, "E2M4", "hurt12 hurt13 free13 free14")?
+    limit(b, freedoom1, "E1M7", "walk147 walk148 pellets142 pellets143")?
+    limit(b, doom1, "E1M1", "scroll64 scroll65 lifts30 lifts31 ceilings30 ceilings31 gap32767 gap32768")?
+    limit(b, doom1, "E1M8", "near22 near23 near23high")?
+    limit(b, freedoom2, "MAP30", "spots32")?
+    let ahead = bench.joined([bench.repeated([25, 0, 0, 0], 12), bench.idle(1, 1288)])
+    b.write("limits/items", bench.demo([2, 1, 1, 2, 0, 0, 1, 0, 1, 0, 0, 0], ahead))?
+    let presses = bench.idle(4, 1500)
+    for i in 0..1500 {
+        if i % 32 == 24 { for player in 0..4 { presses[16 * i + 4 * player + 3] = 2 } }
+    }
+    b.write("limits/corpses", bench.demo([2, 1, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1], presses))?
+    b.write("limits/starts", bench.demo([2, 1, 6, 1, 0, 0, 1, 0, 1, 1, 1, 1], bench.idle(4, 20)))?
+    for case in tools.words("items127 items128 corpses") {
+        let demo = if case == "corpses" { "corpses" } else { "items" }
+        b.edit(doom1, "E1M1", "limits/$case.wad", "${edits_of(case)?}lump DEMO1 $d/limits/$demo")?
+        b.start("compare state -iwad $d/limits/$case.wad -playdemo demo1")
+    }
+    b.edit(doom1, "E1M6", "limits/starts.wad", "lump DEMO1 $d/limits/starts")?
+    b.start("compare state -iwad $d/limits/starts.wad -playdemo demo1")
+    at_limit(mut b, "forward", "1", "5", "touch8 touch9")
+    at_limit(mut b, "forward", "1", "1", "gap32767 gap32768")
+    at_limit(mut b, "floor", "2", "4", "hurt12 hurt13 free13 free14")
+    at_limit(mut b, "walk", "1", "7", "walk147 walk148")
+    at_limit(mut b, "pellets", "1", "7", "pellets142 pellets143")
+    at_limit(mut b, "use", "1", "1", "scroll64 lifts30 ceilings30 ceilings31")
+    at_limit(mut b, "shot", "1", "5", "switches16")
+    at_limit(mut b, "use", "1", "8", "near22 near23")
+    // spots33 has no scenario: what the reference does with a 33rd spot depends on the machine it is built for.
+    b.start("compare state -iwad $d/limits/spots32.wad -warp 30 -skill 3 --script scenarios/limits-spots.script")
+    over_limit(mut b, "use", 1, "lifts31", "tic 3: more than 30 lifts")
+    over_limit(mut b, "shot", 5, "switches17", "tic 24: more than 16 switches wait to flip back")
+    over_limit(mut b, "use", 8, "near23high", "tic 3: a rising floor has more than 22 higher neighbours")
+    // Random maps with 15 to 19 special lines in a test, and with 147 to 166 hits in a trace. In the last one the player
+    // picks up the same item in many tics.
+    crowds.run(["$d/limits", "touch", "5", "20", "67"])?
+    crowds.run(["$d/limits", "trace", "5", "34", "72", "90", "5048"])?
+    crowds.run(["$d/limits", "super", "16"])?
+    for case in tools.words("touch5 touch20 trace5 trace34 trace72 trace90 trace5048") {
+        b.start("compare state -iwad $freedoom1 -file $d/limits/$case.wad -warp 1 1 -skill 3 --script $d/limits/$case.script")
+    }
+    b.start("compare state -iwad $freedoom2 -file $d/limits/super16.wad -warp 1 -skill 3 --script $d/limits/super16.script")
+    let lifts = ""
+    for line in edits_of("lifts30")?.lines() {
+        let number = line.starts_with("sector ") && std.text.is_ascii_digit(line.byte(7))
+        if !number && !line.starts_with("line 49 ") { lifts.push("$line\n") }
+    }
+    b.edit(doom1, "E1M1", "limits/door.wad", "${lifts}line 0 from=467 to=468 special=117")?
+    b.edit(doom1, "E1M1", "limits/stairs.wad", "${lifts}line 49 from=467 to=468 flags=4 special=7 tag=5\nline 3 flags=4\nsector 38 tag=5")?
+    over_limit(mut b, "use", 1, "door", "tic 3: line 0 opens a door behind it, but has no second side")
+    b.jobs.push("refused\tscroll65\tE1M1: the map has more than 64 scrolling walls\t-iwad\t$d/limits/scroll65.wad\t-warp\t1\t1\t--script\t$d/step1")
+    b.jobs.push("refused\ttouch67\tan object touches more than 20 special lines\t-iwad\t$freedoom1\t-file\t$d/limits/touch67.wad\t-warp\t1\t1\t-skill\t3\t--script\t$d/limits/touch67.script")
+    b.jobs.push("refused\tstairs\ttic 3: stairs reach line 3, which is marked as two-sided but has no second side\t-iwad\t$d/limits/stairs.wad\t-warp\t1\t1\t-skill\t3\t-nomonsters\t--script\tscenarios/limits-use.script")
+    for count in [4046u64, 4047] {
+        let w = wad.Writer.new("PWAD")
+        for _ in 0..count { w.add_empty() }
+        b.write("limits/entries$count.wad", w.finish())?
+    }
+    b.start("compare lumps -iwad $freedoom1 -file $d/limits/entries4046.wad")
+    b.jobs.push("refused\tentries4047\tmore than 4046 entries\t-iwad\t$freedoom1\t-file\t$d/limits/entries4047.wad\t-warp\t1\t1\t--script\t$d/step1")
+}
+
+priv fn coverage(mut b: bench.Bench) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let d = b.dir.clone()
+    let doom1 = b.doom1.clone()
+    let freedoom1 = b.freedoom1.clone()
+    let freedoom2 = b.freedoom2.clone()
+    // The cases of docs/behaviour/coverage.md: what no other scenario exercises. Each map exists only during its run.
+    b.folder("coverage")?
+    let cases = tools.words("long ninetynine skill1 bite floor4 dark low clip empty bfg nobody cry shot46 missile4 keens map07 ceiling boxed mark respawn load3004 vile homing inside3006 inside68 monster32 skull99 results skulls ball cube bodies")
+    for case in cases { b.write("coverage/$case", edits_of(case)?)? }
+    let press: Vec<u8> = [0, 0, 0, 2, 0, 0, 0, 2]
+    let results = bench.joined([
+        bench.idle(2, 399), press.clone(), bench.idle(2, 99), press.clone(), bench.idle(2, 99), press.clone(), bench.idle(2, 300)
+    ])
+    b.write("coverage/results.demo", bench.demo([2, 1, 11, 1, 0, 0, 0, 0, 1, 1, 0, 0], results))?
+    let often = bench.repeated(bench.joined([press, bench.idle(2, 1)]), 8395)
+    b.write("coverage/ninetynine.demo", bench.demo([2, 1, 1, 2, 0, 0, 0, 0, 1, 1, 0, 0], bench.joined([often, bench.idle(2, 410)])))?
+    let push: Vec<u8> = [5, 0, 0, 0, 0, 0, 0, 0]
+    let skulls = bench.joined([bench.idle(2, 1), push.clone(), bench.idle(2, 17), push, bench.idle(2, 40)])
+    b.write("coverage/skulls.demo", bench.demo([2, 1, 11, 0, 0, 0, 0, 0, 1, 1, 0, 0], skulls))?
+    for case in ["results", "ninetynine", "skulls"] {
+        b.append("coverage/$case", "lump DEMO1 $d/coverage/$case.demo\n")?
+    }
+    for case in cases {
+        match case {
+            // An hour, in 25 seconds. With all stages of the pictures it takes 45.
+            "long" => covered(mut b, "LIMIT=150 changed state", case, case, "--records state,misc,full,sound,track")?
+            "low" => covered(mut b, "changed screen", case, case, "--size 11 --detail low")?
+            _ => covered(mut b, "changed screen", case, case, "")?
+        }
+    }
+    variant(mut b, "load3004", "9 65 7 68 16 3003 66 67 64 3006 71", [("3004", "NAME")], "")?
+    variant(mut b, "missile4", "67 68", [("number=66", "number=NAME")], "")?
+    variant(mut b, "missile4", "10 88", [("special=4", "special=NAME")], "")?
+    let crossing = [
+        ("special=4", "special=NAME"), ("from=4163 to=4164", "from=4164 to=4163"), ("sector 430", "sector all")
+    ]
+    variant(mut b, "missile4", "97", crossing, "thing new number=14 x=-400 y=-2304\nthing new number=2014 x=-400 y=-2400\n")?
+    variant(mut b, "skull99", "133", [("special=99", "special=NAME")], "")?
+    variant(mut b, "skull99", "136 137", [("special=99", "special=NAME"), ("number=40", "number=39")], "")?
+    for special in numbers("7 15 20 21 23 41 42 45 49 50 55 60 61 65 68-71 101-103 111-113 115 116 122 127 131 132 140") {
+        b.write("coverage/nosector$special", "${b.text("movers/use")?}line 428 special=$special tag=77\n")?
+        b.start("changed screen nosector$special $doom1 E1M5 -warp 1 5 -skill 3 -nomonsters --script scenarios/coverage-use.script")
+    }
+    b.write("coverage/light", "${b.text("movers/cross")?}line 684 special=12\nsector 0 tag=1\n")?
+    b.start("changed screen light $doom1 E1M3 -warp 1 3 -skill 3 -nomonsters --script scenarios/movers-cross.script")
+    for rules in tools.words("coop fight") { menu(mut b, rules, "scenarios/coverage-network.script -warp 1 1") }
+    menu(mut b, "circle", "scenarios/coverage-sliders.script -nothings")
+    for script in tools.words("zoom follow") { screen(mut b, doom1, "-warp 1 1 -nothings --script scenarios/coverage-$script.script")? }
+    screen(mut b, freedoom1, "-warp 1 1 -nothings --script scenarios/coverage-episode.script")?
+    // Three starts for a deathmatch, where the reference stops before the level starts.
+    let few = ""
+    let starts: u64 = 0
+    for line in b.text("coverage/results")?.lines() {
+        if line.contains("number=11 ") { starts += 1 }
+        if !line.contains("number=11 ") || starts <= 3 { few.push("$line\n") }
+    }
+    b.edit(freedoom2, "MAP11", "coverage/few.wad", few)?
+    b.jobs.push("refused\tfew\tMAP11: Error.FewDeathmatchStarts\t-iwad\t$d/coverage/few.wad\t-playdemo\tdemo1")
+    // The bar in two halves.
+    let halves = bench_scripts.renamed(files.read(freedoom1)?, std.bytes.of_str("STBAR\0\0\0"), std.bytes.of_str("STMBARL\0"))
+    b.write("halves.wad", bench_scripts.renamed(halves, std.bytes.of_str("STCDROM\0"), std.bytes.of_str("STMBARR\0")))?
+    screen(mut b, "$d/halves.wad", "-warp 1 1 -deathmatch --script scenarios/coverage-wait.script")?
+}
+
+/// One of the notes' walks through a level.
+priv fn walk(mut b: bench.Bench, number: str, map: str, words: str) {
+    b.start("compare state -iwad ${b.dir}/bare$map.wad -warp 1 $map -skill 3 -nomonsters --script scenarios/walk$number.script -clear --records state,misc,$STAGES,sound $words")
+}
+
+priv fn items_state(mut b: bench.Bench, map: str, script: str, words: str) {
+    b.start("compare state -iwad ${b.dir}/items-$map.wad --script scenarios/$script.script $words")
+}
+
+/// The title of the map with real letters, those of its name. The original's title goes on after them, at `x`.
+priv fn title(mut b: bench.Bench, x: str, iwad: str, words: str) {
+    let rest = 320 - (std.num.parse_u64(x) ?? 0)
+    b.start("compare screen -iwad $iwad $words -nothings -nowipe --mask $x 160 $rest 7 --script ${b.dir}/map_title")
+}
+
+priv fn menu(mut b: bench.Bench, wad: str, words: str) {
+    b.start("compare screen -iwad ${b.dir}/menus-$wad.wad --script $words")
+}
+
+/// A walk during which the map is open for half of the time.
+priv fn map_walk(mut b: bench.Bench, number: str, map: str, words: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    screen(mut b, "${b.dir}/bare$map.wad", "-warp 1 $map -nomonsters --script ${b.dir}/map_walk$number $words")?
+}
+
+/// A run over several levels.
+priv fn levels(mut b: bench.Bench, run: str, words: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    screen(mut b, "${b.dir}/levels/$run.wad", "$words -nomonsters --script ${b.dir}/levels/$run.script")?
+}
+
+/// A script of a note with typed codes, on a map without changes.
+priv fn noted(mut b: bench.Bench, iwad: str, script: str, words: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    screen(mut b, iwad, "-skill 3 --script scenarios/interface-$script.script $words")?
+}
+
+/// A whole text between levels, for which the reference gets Boom's words.
+priv fn story(mut b: bench.Bench, iwad: str, tics: u64, words: str) needs { std.sys.Fs } fails { tools.Error } {
+    b.write("story$tics", "${bench.steps(1, 30, "cmd 1 50 0 0 0")}32 cmd 1 0 0 0 2\n34 cmd 1 0 0 0 2\n$tics end\n")?
+    b.start("WORDS compare screen -iwad $iwad $words -nothings --script ${b.dir}/story$tics")
+}
+
+/// Whole screens, with the red flash and the hurt face.
+priv fn damage(mut b: bench.Bench, map: str, words: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    screen(mut b, "${b.dir}/damage-$map.wad", "-warp 1 1 --script $words")?
+}
+
+priv fn weapons(mut b: bench.Bench, map: str, script: str, words: str) {
+    b.start("compare state -iwad ${b.dir}/weapons-$map.wad --script scenarios/weapons-$script.script $words")
+}
+
+priv fn monsters(mut b: bench.Bench, map: str, script: str, words: str) {
+    b.start("compare state -iwad ${b.dir}/monsters-$map.wad --script scenarios/monsters-$script.script $words")
+}
+
+/// Monsters of the registered game, on map 8 of an episode.
+priv fn registered(mut b: bench.Bench, map: str, episode: str, script: str, words: str) {
+    b.start("compare state -iwad ${b.dir}/monsters-$map.wad -warp $episode 8 --script $script $words")
+}
+
+priv fn cheats(mut b: bench.Bench, iwad: str, script: str, words: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    screen(mut b, iwad, "--script ${b.dir}/cheats/$script $words")?
+}
+
+/// The changes that a note gives for one of its cases.
+priv fn edits_of(case: str) -> str needs { std.sys.Fs } fails { tools.Error } {
+    let changes = limits.changes(case, files.read_text("docs/behaviour/limits.md")?, files.read_text("docs/behaviour/coverage.md")?)?
+    changes.push("")
+    std.text.join(changes, "\n")
+}
+
+/// Maps for cases of docs/behaviour/limits.md.
+priv fn limit(b: bench.Bench, iwad: str, map: str, cases: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    for case in tools.words(cases) { b.edit(iwad, map, "limits/$case.wad", edits_of(case)?)? }
+}
+
+/// Runs just at a limit.
+priv fn at_limit(mut b: bench.Bench, script: str, episode: str, map: str, cases: str) {
+    for case in tools.words(cases) {
+        b.start("compare state -iwad ${b.dir}/limits/$case.wad -warp $episode $map -skill 3 -nomonsters --script scenarios/limits-$script.script")
+    }
+}
+
+/// One above a limit, where both programs stop in the same tic.
+priv fn over_limit(mut b: bench.Bench, script: str, map: u64, case: str, message: str) {
+    b.start_error(message, "-iwad ${b.dir}/limits/$case.wad -warp 1 $map -skill 3 -nomonsters --script scenarios/limits-$script.script")
+}
+
+/// Whole screens of a case of docs/behaviour/coverage.md, with the IWAD, the map, the options and the script that the
+/// note gives for it. `name` is the file with the changes.
+priv fn covered(mut b: bench.Bench, start: str, name: str, case: str, words: str) needs { std.sys.Fs } fails { tools.Error } {
+    let note = files.read_text("docs/behaviour/coverage.md")?
+    let about = ""
+    let script = ""
+    for line in note.lines() {
+        if line.starts_with("# $case: ") { about = line[case.len() + 4..line.len()].clone() }
+        if line.starts_with("| `$case` | ") {
+            // Another table of the note has numbers there.
+            let word = tools.words(line)[3].clone()
+            if std.text.is_ascii_lower(word.byte(0)) { script = word }
+        }
+    }
+    let map = ""
+    for word in tools.words(about.replace(",", " ")) {
+        if word.starts_with("MAP") || (word.len() == 4 && word.starts_with("E") && word.byte(2) == 'M') { map = word.clone() }
+    }
+    if map == "" || script == "" { fail tools.Error { message: "docs/behaviour/coverage.md does not describe $case" } }
+    let iwad = if about.starts_with("Shareware") {
+        b.doom1.clone()
+    } else if about.starts_with("Freedoom 1") {
+        b.freedoom1.clone()
+    } else {
+        b.freedoom2.clone()
+    }
+    let known = std.sys.Fs.exists("scenarios/coverage-$script.script") catch { e => fail files.failure(e) }
+    let warp = if map.starts_with("MAP") { map[3..map.len()].clone() } else { "${map[1..2]} ${map[3..4]}" }
+    let run = if script == "demo" {
+        "-playdemo demo1"
+    } else {
+        "-warp $warp --script scenarios/${if known { "coverage-" } else { "" }}$script.script"
+    }
+    let comma = about.find(",") ?? about.len()
+    let options = about[std.num.min(comma + 1, about.len())..about.len()].clone()
+    b.start("$start $name $iwad $map $run $options $words")
+}
+
+/// A case again with other kinds and specials: each change is the old text and the new one, with NAME for the
+/// name. `more` comes after them.
+priv fn variant(mut b: bench.Bench, case: str, names: str, changes: [(str, str)], more: str) needs { std.sys.Fs } fails { tools.Error } {
+    for name in tools.words(names) {
+        let text = b.text("coverage/$case")?
+        for (old, new) in changes { text = text.replace(old, new.replace("NAME", name)) }
+        b.write("coverage/$case-$name", "$text$more")?
+        covered(mut b, "changed screen", "$case-$name", case, "")?
+    }
+}
+
+/// The numbers in a list like `1 26-29 42`.
+priv fn numbers(list: str) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for part in tools.words(list) {
+        let ends = part.split("-")
+        let first = std.num.parse_u64(ends[0]) ?? 0
+        let last = std.num.parse_u64(ends[ends.len() - 1]) ?? 0
+        for number in first..=last { result.push(number) }
+    }
+    result
+}

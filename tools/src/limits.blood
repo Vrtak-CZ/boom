@@ -1,0 +1,104 @@
+namespace limits
+
+pub const HELP: str = """
+Prints the changes for `edit-map` that make the map of a case in docs/behaviour/limits.md or coverage.md.
+
+    build/tools limits CASE
+
+They come from the lists under "Maps" there, without the abbreviations. Runs in the root of the repository.
+"""
+
+priv fn bad(change: str) -> tools.Error { tools.Error { message: "bad change: $change" } }
+
+/// What stands under "Maps" in a note.
+priv fn section(note: str) -> str fails { tools.Error } {
+    let parts = note.split("### Maps\n")
+    if parts.len() < 2 { fail tools.Error { message: "a note has no maps" } }
+    parts[1].split("\n## ")[0].clone()
+}
+
+/// The changes of a case, with the abbreviations.
+priv fn list(case: str, limits: str, coverage: str) -> str fails { tools.Error } {
+    let found: Vec<str> = []
+    // Each list of limits.md follows a paragraph that names its cases. Those of coverage.md start with a name.
+    let parts = section(limits)?.split("```\n")
+    for i in 0..parts.len() / 2 {
+        if parts[2 * i].contains("`$case`") { found.push(parts[2 * i + 1].clone()) }
+    }
+    let own: Option<str> = .None
+    for line in section(coverage)?.lines() {
+        if own is .Some(changes) {
+            if line == "" || line.starts_with("```") {
+                found.push(changes.clone())
+                own = .None
+            } else {
+                own = .Some("$changes$line\n")
+            }
+        } else if line.starts_with("# $case: ") {
+            own = .Some("")
+        }
+    }
+    if found.len() != 1 { fail tools.Error { message: "there are ${found.len()} lists for '$case'" } }
+    found[0].clone()
+}
+
+/// The numbers of a target such as `787-794,801`, or none if it is a word or a condition.
+priv fn numbers(target: str) -> Vec<i64> fails { tools.Error } {
+    let result: Vec<i64> = []
+    for byte in std.bytes.of_str(target) {
+        if !std.text.is_ascii_digit(byte) && byte != ',' && byte != '-' { return result }
+    }
+    for part in target.split(",") {
+        let ends = part.split("-")
+        let first = files.number(ends[0])?
+        let last = if ends.len() > 1 { files.number(ends[1])? } else { first }
+        for number in first..=last { result.push(number) }
+    }
+    result
+}
+
+/// The changes of a case, one for each line. They take the texts of the two notes.
+pub fn changes(case: str, limits: str, coverage: str) -> Vec<str> fails { tools.Error } {
+    let text = list(case, limits, coverage)?
+        .replace("clear\n", "thing all gone\nline all special=0 tag=0\nsector all special=0 tag=0\n")
+    for digit in 0..10 { text = text.replace("new $digit", "thing new number=$digit") }
+    let result: Vec<str> = []
+    for line in text.lines() {
+        let change = line.clone()
+        let times: i64 = 1
+        let parts = line.split(": ")
+        if parts.len() > 2 { fail bad(line) }
+        if parts.len() == 2 {
+            change = parts[1].clone()
+            if parts[0].ends_with(" times") {
+                times = files.number(parts[0][..parts[0].len() - 6])?
+            } else if !parts[0].split(", ").contains(case) {
+                continue
+            }
+        }
+        let words = tools.words(change)
+        if words.len() < 2 { fail bad(line) }
+        let targets = numbers(words[1])?
+        if targets.len() == 0 {
+            for _ in 0..times { result.push(change.clone()) }
+        }
+        for i in 0..targets.len() {
+            let own = "${words[0]} ${targets[i]}"
+            for field in words[2..] {
+                let parts = field.split("=")
+                if parts.len() != 2 { fail bad(line) }
+                let values = parts[1].split(",")
+                own.push(" ${parts[0]}=${values[i % values.len()]}")
+            }
+            result.push(own)
+        }
+    }
+    result
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { tools.Error } {
+    if args.len() == 0 { fail tools.usage(HELP) }
+    let limits = files.read_text("docs/behaviour/limits.md")?
+    let coverage = files.read_text("docs/behaviour/coverage.md")?
+    for change in changes(args[0], limits, coverage)? { files.print("$change\n")? }
+}

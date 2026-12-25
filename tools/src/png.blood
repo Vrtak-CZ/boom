@@ -1,0 +1,66 @@
+namespace png
+
+/// The bytes of each pixel, row by row.
+pub struct Image {
+    pub w: u64
+    pub h: u64
+    pub pixels: Vec<u8>
+}
+
+/// Reads a PNG file with 8 bits per channel that is not interlaced. It has to have as many channels as the caller
+/// wants: 1 for grey, 2 for grey and alpha, 3 for red, green and blue, 4 with alpha.
+pub fn read(file: [u8], channels: u64) -> Image fails { tools.Error } {
+    if file.len() < 33 || file[0..8] != b"\x89PNG\r\n\x1a\n" || file[12..16] != b"IHDR" { fail bad("not a PNG file") }
+    let (w, h) = (std.bytes.load_u32_be(file, 16).to_u64(), std.bytes.load_u32_be(file, 20).to_u64())
+    let kind: u8 = match channels {
+        1 => 0
+        2 => 4
+        3 => 2
+        _ => 6
+    }
+    if file[24] != 8 || file[25] != kind || file[28] != 0 || w == 0 || w > 65535 || h > 65535 {
+        fail bad("a PNG file of another kind")
+    }
+    let packed = std.bytes.Bytes.new()
+    let at: u64 = 8
+    while at + 12 <= file.len() {
+        let size = std.bytes.load_u32_be(file, at).to_u64()
+        if at + 12 + size > file.len() { fail bad("a PNG file that is cut off") }
+        if file[at + 4..at + 8] == b"IDAT" { packed.push_bytes(file[at + 8..at + 8 + size]) }
+        at += 12 + size
+    }
+    let stride = w * channels
+    let size = (stride + 1) * h
+    let rows = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: size }) catch {
+        _ => fail bad("a PNG file that is damaged")
+    }
+    if rows.len() != size { fail bad("a PNG file without all its rows") }
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..stride {
+            let left = if x >= channels { pixels[y * stride + x - channels].to_i64() } else { 0 }
+            let above = if y > 0 { pixels[(y - 1) * stride + x].to_i64() } else { 0 }
+            let corner = if x >= channels && y > 0 { pixels[(y - 1) * stride + x - channels].to_i64() } else { 0 }
+            let guess = match rows[y * (stride + 1)] {
+                0 => 0
+                1 => left
+                2 => above
+                3 => (left + above) / 2
+                _ => paeth(left, above, corner)
+            }
+            // Only the low 8 bits count.
+            pixels.push((rows[y * (stride + 1) + 1 + x].to_i64() + guess).to_u8())
+        }
+    }
+    Image { w, h, pixels }
+}
+
+/// The neighbour closest to the sum of the first two without the third.
+priv fn paeth(left: i64, above: i64, corner: i64) -> i64 {
+    let (a, b, c) = ((above - corner).abs(), (left - corner).abs(), (left + above - 2 * corner).abs())
+    if a <= b && a <= c { left } else if b <= c { above } else { corner }
+}
+
+priv fn bad(what: str) -> tools.Error {
+    tools.Error { message: "a picture is $what" }
+}

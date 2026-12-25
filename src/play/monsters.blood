@@ -1,0 +1,245 @@
+namespace play
+
+// The rules are those of docs/behaviour/monsters.md.
+
+/// What a step moves on each axis, in the order of `Direction`, for a speed of 1.
+priv const STEP_X: [i32; 8] = [UNIT, 47000, 0, -47000, -UNIT, -47000, 0, 47000]
+priv const STEP_Y: [i32; 8] = [0, 47000, UNIT, 47000, 0, -47000, -UNIT, -47000]
+/// Up to this difference on an axis, a target counts as straight ahead.
+priv const STRAIGHT: i32 = 10 * UNIT
+/// A player this near is noticed from behind too.
+priv const FELT: i32 = 64 * UNIT
+/// How far claws and teeth reach, without the radius of the target.
+priv const REACH_OF_CLAWS: i32 = 44 * UNIT
+/// However far the target is, not more than this many of 256 decisions are against a shot.
+priv const MOST_DOUBT: i32 = 200
+
+/// What a standing monster does: it wakes from a noise or from a player in front of it.
+priv fn look_around(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    g.mobjs[at].threshold = 0
+    let noise = g.level.sectors[g.mobjs[at].sector.index.to_u64()].noise
+    if noise is .Some(source) && g.mobjs[source.index.to_u64()].flags.shootable {
+        // One that waits in ambush keeps the target, but sleeps on until it sees somebody.
+        g.mobjs[at].target = noise
+        if !g.mobjs[at].flags.ambush || sees(g.level, g.mobjs[at], g.mobjs[source.index.to_u64()]) {
+            wake(mut g, id)
+            return
+        }
+    }
+    if find_player(mut g, id, false) { wake(mut g, id) }
+}
+
+/// The cry of a monster that has noticed somebody, and its first step.
+priv fn wake(mut g: Game, id: MobjId) {
+    let info: view KindInfo = KINDS[g.mobjs[id.index.to_u64()].kind.index()]
+    if info.see_sound is .Some(usual) {
+        let sound: Sound = match usual {
+            .Posit1 | .Posit2 | .Posit3 => match random(mut g) % 3 {
+                0 => .Posit1
+                1 => .Posit2
+                _ => .Posit3
+            }
+            .Bgsit1 | .Bgsit2 => if random(mut g) % 2 == 0 { .Bgsit1 } else { .Bgsit2 }
+            _ => usual
+        }
+        start_sound(mut g, sound, voice(g, id))
+    }
+    set_mobj_state(mut g, id, info.see)
+}
+
+/// Makes a living player whom a monster sees its target, and returns whether there is one. It looks for at
+/// most two, and the next search goes on where this one ends.
+priv fn find_player(mut g: Game, id: MobjId, all_around: bool) -> bool {
+    let at = id.index.to_u64()
+    let last = (g.mobjs[at].looks_for + 3) % 4
+    let tried: i32 = 0
+    loop {
+        let player = g.mobjs[at].looks_for.to_u64()
+        if g.playing[player] {
+            if tried == 2 || g.mobjs[at].looks_for == last { return false }
+            tried += 1
+            if g.players[player].health != 0 && g.players[player].mobj is .Some(body)
+                && notices(g, g.mobjs[at], g.mobjs[body.index.to_u64()], all_around) {
+                g.mobjs[at].target = .Some(body)
+                return true
+            }
+        }
+        g.mobjs[at].looks_for = (g.mobjs[at].looks_for + 1) % 4
+    }
+}
+
+@overflow(wrap)
+priv fn notices(g: Game, m: Mobj, body: Mobj, all_around: bool) -> bool {
+    if !sees(g.level, m, body) { return false }
+    let aside = math.angle(m.x, m.y, body.x, body.y) - m.angle
+    all_around || aside <= HALF_TURN / 2 || aside >= HALF_TURN / 2 * 3 || distance_between(m, body) <= FELT
+}
+
+@overflow(wrap)
+priv fn distance_between(m: Mobj, other: Mobj) -> i32 { math.distance(other.x - m.x, other.y - m.y) }
+
+/// What a monster does in each state of its walk: it attacks its target or takes a step.
+priv fn chase(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    let info: view KindInfo = KINDS[g.mobjs[at].kind.index()]
+    if g.mobjs[at].reaction != 0 { g.mobjs[at].reaction -= 1 }
+    let target: Option<MobjId> = g.mobjs[at].target
+    if g.mobjs[at].threshold != 0 {
+        let lives = target is .Some(one) && g.mobjs[one.index.to_u64()].health > 0
+        g.mobjs[at].threshold = if lives { g.mobjs[at].threshold - 1 } else { 0 }
+    }
+    turn_to_way(mut g.mobjs[at])
+
+    let prey: Option<MobjId> = if target is .Some(one) && g.mobjs[one.index.to_u64()].flags.shootable { target } else { .None }
+    let .Some(hunted) = prey else {
+        if !find_player(mut g, id, true) { set_mobj_state(mut g, id, info.spawn) }
+        return
+    }
+    if g.mobjs[at].flags.just_attacked {
+        g.mobjs[at].flags.just_attacked = false
+        if !g.fast { choose_way(mut g, id) }
+        return
+    }
+    if info.melee is .Some(_) && reaches(g, id, hunted) {
+        if info.attack_sound is .Some(sound) { start_sound(mut g, sound, .Mobj(id)) }
+        set_mobj_state(mut g, id, info.melee)
+        return
+    }
+    if info.missile is .Some(_) && (g.fast || g.mobjs[at].move_count == 0) && decides_to_shoot(mut g, id, hunted) {
+        set_mobj_state(mut g, id, info.missile)
+        g.mobjs[at].flags.just_attacked = true
+        return
+    }
+    if g.multiplayer && g.mobjs[at].threshold == 0 && !sees(g.level, g.mobjs[at], g.mobjs[hunted.index.to_u64()])
+        && find_player(mut g, id, true) {
+        return
+    }
+    // It falls far below 0 for one that is stuck, which then never shoots.
+    g.mobjs[at].move_count -= 1
+    if g.mobjs[at].move_count < 0 || !take_step(mut g, id) { choose_way(mut g, id) }
+    if info.idle_sound is .Some(sound) && random(mut g) < 3 { start_sound(mut g, sound, .Mobj(id)) }
+}
+
+/// Turns a monster by an eighth towards the direction in which it walks.
+@overflow(wrap)
+priv fn turn_to_way(mut m: Mobj) {
+    let .Some(way) = m.move_dir else { return }
+    m.angle &= 7 << 29
+    let aside = (m.angle - (way.index().to_u32() << 29)).to_i32()
+    if aside > 0 { m.angle -= HALF_TURN / 4 } else if aside < 0 { m.angle += HALF_TURN / 4 }
+}
+
+/// Whether claws or teeth reach a target, however high or low it is.
+@overflow(wrap)
+priv fn reaches(g: Game, id: MobjId, target: MobjId) -> bool {
+    let m: view Mobj = g.mobjs[id.index.to_u64()]
+    let t: view Mobj = g.mobjs[target.index.to_u64()]
+    distance_between(m, t) < REACH_OF_CLAWS + KINDS[t.kind.index()].radius && sees(g.level, m, t)
+}
+
+/// The nearer the target, the likelier. A monster that was just hurt always strikes back.
+@overflow(wrap)
+priv fn decides_to_shoot(mut g: Game, id: MobjId, target: MobjId) -> bool {
+    let at = id.index.to_u64()
+    let to = target.index.to_u64()
+    if !sees(g.level, g.mobjs[at], g.mobjs[to]) { return false }
+    if g.mobjs[at].flags.just_hit {
+        g.mobjs[at].flags.just_hit = false
+        return true
+    }
+    if g.mobjs[at].reaction != 0 { return false }
+    let far = distance_between(g.mobjs[at], g.mobjs[to]) - 64 * UNIT
+    if KINDS[g.mobjs[at].kind.index()].melee is .None { far -= 128 * UNIT }
+    let doubt = far >> 16
+    if g.mobjs[at].kind == .Archvile && doubt > 896 || g.mobjs[at].kind == .Revenant && doubt < 196 { return false }
+    if g.mobjs[at].kind is .Mastermind | .Cyberdemon | .Skull | .Revenant { doubt >>= 1 }
+    random(mut g) >= std.num.min(doubt, if g.mobjs[at].kind == .Cyberdemon { 160 } else { MOST_DOUBT })
+}
+
+/// Moves a monster a step ahead, or opens a door there instead. Returns whether it did one of them.
+@overflow(wrap)
+priv fn take_step(mut g: Game, id: MobjId) -> bool {
+    let at = id.index.to_u64()
+    let .Some(way) = g.mobjs[at].move_dir else { return false }
+    let speed = KINDS[g.mobjs[at].kind.index()].speed
+    let x = g.mobjs[at].x + speed * STEP_X[way.index()]
+    let y = g.mobjs[at].y + speed * STEP_Y[way.index()]
+    let place = try_move(mut g, id, x, y)
+    if place.free {
+        g.mobjs[at].flags.in_float = false
+        if !g.mobjs[at].flags.float { g.mobjs[at].z = g.mobjs[at].floor }
+        return true
+    }
+    if g.last_fits && g.mobjs[at].flags.float {
+        g.mobjs[at].z += if g.mobjs[at].z < g.last_floor { FLOAT_SPEED } else { -FLOAT_SPEED }
+        g.mobjs[at].flags.in_float = true
+        return true
+    }
+    if g.last_specials_spent {
+        g.refused = "a monster uses special lines that its last step has used up"
+        return false
+    }
+    if g.last_specials.is_empty() { return false }
+    g.mobjs[at].move_dir = .None
+    let used = false
+    let left = g.last_specials.len()
+    while left > 0 {
+        left -= 1
+        let line: view Line = g.level.lines[g.last_specials[left].index.to_u64()]
+        // Locked doors stay shut, but the step counts.
+        if line.flags & SECRET_LINE == 0 && line.special is 1 | 32 | 33 | 34 { used = true }
+        let tried = g.last_specials[left]
+        use_line(mut g, id, tried)
+    }
+    g.last_specials_spent = true
+    used
+}
+
+/// Finds a direction towards the target in which a monster can go, and takes the first step.
+@overflow(wrap)
+priv fn choose_way(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    // A charge that has just ended in a step can have changed it.
+    let .Some(target) = g.mobjs[at].target else { return }
+    let old: Option<Direction> = g.mobjs[at].move_dir
+    let back: Option<Direction> = if old is .Some(way) { .Some(opposite(way)) } else { .None }
+    let dx = g.mobjs[target.index.to_u64()].x - g.mobjs[at].x
+    let dy = g.mobjs[target.index.to_u64()].y - g.mobjs[at].y
+    let first: Option<Direction> = if dx > STRAIGHT { .Some(.East) } else if dx < -STRAIGHT { .Some(.West) } else { .None }
+    let second: Option<Direction> = if dy > STRAIGHT { .Some(.North) } else if dy < -STRAIGHT { .Some(.South) } else { .None }
+    if first is .Some(_) && second is .Some(_) {
+        let between: Direction = match (dx > 0, dy > 0) {
+            (true, true) => .Northeast
+            (true, false) => .Southeast
+            (false, true) => .Northwest
+            (false, false) => .Southwest
+        }
+        if back != .Some(between) && try_way(mut g, id, between) { return }
+    }
+    // The number is drawn even if it does not matter.
+    if random(mut g) > 200 || math.magnitude(dy) > math.magnitude(dx) { std.mem.swap(mut first, mut second) }
+    if first == back { first = .None }
+    if second == back { second = .None }
+    for way in [first, second, old] {
+        if way is .Some(ahead) && try_way(mut g, id, ahead) { return }
+    }
+    let counterclockwise = random(mut g) & 1 != 0
+    for i in 0u64..8 {
+        let way: Direction = std.arena.Ordinal.of(if counterclockwise { i } else { 7 - i })
+        if back != .Some(way) && try_way(mut g, id, way) { return }
+    }
+    if back is .Some(way) && try_way(mut g, id, way) { return }
+    g.mobjs[at].move_dir = .None
+}
+
+priv fn opposite(way: Direction) -> Direction { std.arena.Ordinal.of((way.index() + 4) % 8) }
+
+/// Takes a step in a direction. If it can, it stays with it for a while.
+priv fn try_way(mut g: Game, id: MobjId, way: Direction) -> bool {
+    let at = id.index.to_u64()
+    g.mobjs[at].move_dir = .Some(way)
+    if !take_step(mut g, id) { return false }
+    g.mobjs[at].move_count = random(mut g) & 15
+    true
+}

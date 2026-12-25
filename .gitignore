@@ -1,0 +1,6 @@
+.blood/
+/build/
+*.wad
+!/boom.wad
+/default.cfg
+*.dsg

@@ -1,0 +1,35 @@
+namespace find_window
+
+pub const HELP: str = """
+Waits for the window of build/boom on DISPLAY and prints its number for X.
+
+    build/tools find-window
+"""
+
+/// In nanoseconds.
+pub const PATIENCE: u64 = 60_000_000_000
+
+/// The number of the window, if it is there now.
+pub fn search(display: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    // It stops with an error if another window goes away while it searches, as SDL's first one can.
+    let found = programs.run(programs.Call {
+        words: ["xdotool", "search", "--onlyvisible", "--name", "^Boom$$"]
+        environment: ["DISPLAY=$display"]
+    })?
+    let numbers = std.text.from_utf8_lossy(found.out).lines()
+    if found.status == 0 && numbers.len() > 0 { .Some(numbers[0].clone()) } else { .None }
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 0 { fail tools.usage(HELP) }
+    let display = std.sys.Env.var("DISPLAY") ?? ""
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < PATIENCE {
+        if search(display)? is .Some(number) {
+            files.print("$number\n")?
+            return
+        }
+        programs.pause(50)
+    }
+    fail tools.Error { message: "no window" }
+}

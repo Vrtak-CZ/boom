@@ -1,0 +1,63 @@
+namespace boom
+
+/// How many KiB a recorded demo can have without `-maxdemo`.
+priv const DEMO_SIZE: u64 = 128
+/// No command begins in the last bytes of these.
+priv const DEMO_REST: u64 = 16
+
+/// The demo that `-record` makes, see "Recorded demos" in `docs/behaviour/files.md`.
+priv struct Recording {
+    /// Empty if nothing is recorded.
+    priv path: str = ""
+    /// All but the end marker.
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv size: u64 = 0
+    /// Whether it has ended, and with it the program, before a tic.
+    priv over: bool = false
+}
+
+/// Starts to record the game that has just started, if the options say so. An older demo stays in the file until the
+/// new one is over, but a file that cannot be written is refused now, so that nobody plays for nothing.
+priv fn start_recording(options: Options, g: play.Game) -> Recording needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if options.record == "" { return Recording {} }
+    let size = if options.maxdemo == "" { DEMO_SIZE } else { index(value(options.maxdemo)?, std.i32.MAX.to_u64())? }
+    let at = map_number(g.level.name)
+    let monsters = [place(options.words, "-respawn"), place(options.words, "-fast"), place(options.words, "-nomonsters")]
+    let bytes = play.demo_header(g, at.episode.to_u8(), at.map.to_u8(), monsters)
+    let recording = Recording { path: "${options.record}.lmp", bytes: move bytes, size: size * 1024 }
+    std.sys.Fs.close(std.sys.Fs.open(recording.path, .ReadWriteCreate)?)?
+    recording
+}
+
+/// The place of an option on the command line, counted from 1, or 0. v1.9 writes it where a demo says yes or no.
+priv fn place(words: Vec<str>, option: str) -> u8 {
+    for at in 0..words.len() {
+        if words[at] == option { return (at + 1).to_u8() }
+    }
+    0
+}
+
+/// Records the command of a tic, once a level that starts in it has started. The game then plays what a playback of
+/// it would. Fails if the recording ends instead, which ends the program before the tic runs.
+priv fn record(mut a: App, mut c: play.Command) fails { Error } {
+    if a.recording.path == "" { return }
+    let bytes = c.bytes()
+    let full = a.recording.bytes.len() + DEMO_REST > a.recording.size
+    if a.controls.held.contains(.Letter('q')) || full || bytes[0] == play.LAST_BYTE { fail end_recording(mut a.recording) }
+    a.recording.bytes.push_bytes(bytes)
+    c = play.command(bytes)
+}
+
+/// Ends the recording. The error ends the program.
+priv fn end_recording(mut r: Recording) -> Error {
+    r.over = true
+    Error { message: "the demo ${r.path} is recorded" }
+}
+
+/// Writes the demo as it is so far, if there is one. A link to a file stays.
+priv fn save_recording(r: Recording) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if r.path == "" { return }
+    let bytes = r.bytes.clone()
+    bytes.push_byte(play.LAST_BYTE)
+    std.sys.Fs.write(std.sys.Fs.resolve(r.path)?, bytes.into_vec())?
+}

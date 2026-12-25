@@ -1,0 +1,119 @@
+namespace play
+
+// The rules are those of docs/behaviour/movers.md.
+
+/// How a step of a moving floor or ceiling ended.
+@derive(Copy, Eq)
+priv enum Step { Moved, Blocked, Arrived }
+
+/// Whether a mover hurts what is in its way, and whether that stops it.
+@derive(Copy, Eq, play.Kept)
+pub enum Crush {
+    Never
+    /// It hurts and goes on.
+    Through
+    /// It hurts and goes back.
+    Back
+}
+
+/// How often a mover hurts what is in its way, and how much.
+priv const CRUSH_TICS: i32 = 4
+priv const CRUSH_DAMAGE: i32 = 10
+
+/// Moves a floor towards a goal. If that lies behind it, the floor jumps there. It goes back if an object
+/// is in the way, so it can arrive without reaching the goal.
+@overflow(wrap)
+priv fn move_floor(mut g: Game, sector: SectorId, up: bool, speed: i32, goal: i32, crush: Crush) -> Step {
+    let at = sector.index.to_u64()
+    let before = g.level.sectors[at].floor
+    let next = if up { before + speed } else { before - speed }
+    let arrives = if up { next > goal } else { next < goal }
+    g.level.sectors[at].floor = if arrives { goal } else { next }
+    let blocked = fit_objects(mut g, at, crush)
+    if blocked && (arrives || !up || crush != .Through) {
+        g.level.sectors[at].floor = before
+        fit_objects(mut g, at, crush)
+    }
+    if arrives { .Arrived } else if blocked { .Blocked } else { .Moved }
+}
+
+/// Moves a ceiling towards a goal. If that lies behind it, the ceiling jumps there. It goes back if an
+/// object is in the way, so it can arrive without reaching the goal.
+@overflow(wrap)
+priv fn move_ceiling(mut g: Game, sector: SectorId, up: bool, speed: i32, goal: i32, crush: Crush) -> Step {
+    let at = sector.index.to_u64()
+    let before = g.level.sectors[at].ceiling
+    let next = if up { before + speed } else { before - speed }
+    let arrives = if up { next > goal } else { next < goal }
+    g.level.sectors[at].ceiling = if arrives { goal } else { next }
+    let blocked = fit_objects(mut g, at, crush)
+    if blocked && (arrives || !up && crush != .Through) {
+        g.level.sectors[at].ceiling = before
+        fit_objects(mut g, at, crush)
+    }
+    if arrives { .Arrived } else if blocked && !up { .Blocked } else { .Moved }
+}
+
+/// Fits all objects in the blocks around a sector to its new height. Returns whether one is in the way.
+priv fn fit_objects(mut g: Game, sector: u64, crush: Crush) -> bool {
+    g.hurts = crush != .Never
+    g.blocked = false
+    for column in g.level.sectors[sector].blocks.left..=g.level.sectors[sector].blocks.right {
+        for row in g.level.sectors[sector].blocks.bottom..=g.level.sectors[sector].blocks.top {
+            let objects = search_block(mut g, column, row)
+            while next_object(mut g, mut objects) is .Some(id) {
+                if !fit_object(mut g, id) { g.blocked = true }
+            }
+        }
+    }
+    g.blocked
+}
+
+/// Gives an object the floor and ceiling around it. Returns false if it is in the way.
+@overflow(wrap)
+priv fn fit_object(mut g: Game, id: MobjId) -> bool {
+    let at = id.index.to_u64()
+    let stood = g.mobjs[at].z == g.mobjs[at].floor
+    let x = g.mobjs[at].x
+    let y = g.mobjs[at].y
+    // Not what the test returns: it can end a charge, and then the object has stepped already.
+    let _ = test_place(mut g, id, x, y)
+    g.mobjs[at].floor = g.last_floor
+    g.mobjs[at].ceiling = g.last_ceiling
+    if stood {
+        g.mobjs[at].z = g.last_floor
+    } else if g.mobjs[at].z + g.mobjs[at].height > g.last_ceiling {
+        g.mobjs[at].z = g.last_ceiling - g.mobjs[at].height
+    }
+    if g.last_ceiling - g.last_floor >= g.mobjs[at].height { return true }
+
+    if g.mobjs[at].health <= 0 {
+        set_mobj_state(mut g, id, .Some(.Gibs))
+        g.mobjs[at].flags.solid = false
+        g.mobjs[at].height = 0
+        g.mobjs[at].radius = 0
+        return true
+    }
+    if g.mobjs[at].flags.dropped {
+        remove_mobj(mut g, id)
+        return true
+    }
+    if !g.mobjs[at].flags.shootable { return true }
+    if g.hurts && g.level.time % CRUSH_TICS == 0 { crush_object(mut g, id) }
+    false
+}
+
+/// Hurts an object, which then bleeds, whatever it is.
+@overflow(wrap)
+priv fn crush_object(mut g: Game, id: MobjId) {
+    damage_mobj(mut g, id, .None, .None, CRUSH_DAMAGE)
+    let at = id.index.to_u64()
+    let blood = spawn_mobj(mut g, g.mobjs[at].x, g.mobjs[at].y, .Blood).index.to_u64()
+    g.mobjs[blood].z = g.mobjs[at].z + g.mobjs[at].height / 2
+    let east = random(mut g)
+    let west = random(mut g)
+    let north = random(mut g)
+    let south = random(mut g)
+    g.mobjs[blood].momx = (east - west) << 12
+    g.mobjs[blood].momy = (north - south) << 12
+}

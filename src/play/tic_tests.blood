@@ -1,0 +1,182 @@
+namespace play
+
+// The numbers are those of the examples in docs/behaviour/tic.md.
+
+/// A new game in the room of the level tests, with some of its things.
+priv fn new_game(things: Vec<Vec<u16>>) -> Game fails { Error } {
+    let g = Game {}
+    start(mut g, things, 0)?
+    g
+}
+
+/// Tics in which the first player's buttons are held and nothing else happens.
+priv fn hold(mut g: Game, buttons: u8, tics: i32) {
+    for _ in 0..tics {
+        tic(mut g, [Command { buttons }, Command {}, Command {}, Command {}])
+    }
+}
+
+test "powers count down and blink before they end" {
+    let g = new_game([thing(1)])?
+    // After tic 25.
+    g.players[0].invulnerable = 1044
+    g.players[0].berserk = 6
+    g.players[0].invisible = 2096
+    g.players[0].suit = 2098
+    g.players[0].goggles = 4197
+    g.players[0].damage_count = 2
+    g.mobjs[0].flags.shadow = true
+    hold(mut g, 0, 1)
+    assert g.players[0].damage_count == 1 && g.players[0].fixed_colormap == 32
+    hold(mut g, 0, 1004)
+    assert g.players[0].invulnerable == 39 && g.players[0].berserk == 1011
+    assert g.players[0].invisible == 1091 && g.players[0].suit == 1093 && g.players[0].goggles == 3192
+    assert g.players[0].damage_count == 0 && g.players[0].fixed_colormap == 0
+    hold(mut g, 0, 8)
+    assert g.players[0].invulnerable == 31 && g.players[0].fixed_colormap == 32
+    hold(mut g, 0, 32)
+    assert g.players[0].invulnerable == 0 && g.players[0].fixed_colormap == 1
+    hold(mut g, 0, 1050)
+    assert g.players[0].invisible == 1 && g.mobjs[0].flags.shadow
+    hold(mut g, 0, 1)
+    assert g.players[0].invisible == 0 && !g.mobjs[0].flags.shadow
+}
+
+test "the weapon bobs by the level time before the tic" {
+    let g = new_game([thing(1)])?
+    hold(mut g, 0, 15)
+    g.level.time = 1299
+    g.mobjs[0].momx = 200002
+    g.mobjs[0].momy = 243193
+    hold(mut g, 0, 1)
+    assert g.players[0].bob == 378202
+    assert g.players[0].sprites[WEAPON].x == -44389 && g.players[0].sprites[WEAPON].y == 2459022
+    assert g.players[0].sprites[FLASH].x == -44389 && g.players[0].sprites[FLASH].y == 2459022
+}
+
+test "a flash ends with the state that takes no time" {
+    let g = new_game([thing(1)])?
+    set_sprite_state(mut g, 0, FLASH, .Some(.Pistolflash))
+    hold(mut g, 0, 6)
+    assert g.players[0].sprites[FLASH].tics == 1 && g.players[0].extra_light == 1
+    hold(mut g, 0, 1)
+    assert g.players[0].sprites[FLASH].state is .None && g.players[0].extra_light == 0
+}
+
+/// The weapon that is noted for a button when the player has all of them.
+priv fn noted(weapon: Weapon, button: u8, berserk: i32, doom2: bool, shareware: bool) -> Option<Weapon> fails { Error } {
+    let g = new_game([thing(1)])?
+    g.players[0].weapons = [true; 9]
+    g.players[0].weapon = weapon
+    g.players[0].berserk = berserk
+    g.doom2 = doom2
+    g.shareware = shareware
+    g.players[0].command.buttons = CHANGE | button << 3
+    change_weapon(mut g, 0)
+    g.players[0].next_weapon
+}
+
+test "some buttons stand for two weapons" {
+    assert noted(.Pistol, 0, 0, false, false)? == .Some(.Chainsaw)
+    assert noted(.Chainsaw, 0, 0, false, false)? is .None
+    assert noted(.Chainsaw, 0, 1, false, false)? == .Some(.Fist)
+    assert noted(.Pistol, 2, 0, true, false)? == .Some(.Supershotgun)
+    assert noted(.Supershotgun, 2, 0, true, false)? == .Some(.Shotgun)
+    assert noted(.Pistol, 2, 0, false, false)? == .Some(.Shotgun)
+    assert noted(.Pistol, 5, 0, false, false)? == .Some(.Plasma)
+    assert noted(.Pistol, 5, 0, false, true)? is .None
+    assert noted(.Pistol, 6, 0, false, true)? is .None
+}
+
+test "an object without a next state leaves every list in that tic" {
+    let g = new_game([thing(1), thing(2035), thing(2035), thing(2035)])?
+    // The lists run from the newest to the oldest.
+    g.mobjs[2].state = .Some(.Puff4)
+    g.mobjs[2].tics = 2
+    hold(mut g, 0, 1)
+    assert !g.mobjs[2].removed && g.order.len() == 4
+    hold(mut g, 0, 1)
+    assert g.mobjs[2].removed && g.order.len() == 3
+    assert g.mobjs[3].block_next == .Some(MobjId { index: 1 })
+    assert g.mobjs[3].sector_next == .Some(MobjId { index: 1 })
+    g.mobjs[3].state = .Some(.Puff4)
+    g.mobjs[3].tics = 1
+    hold(mut g, 0, 1)
+    assert g.level.sectors[0].mobjs == .Some(MobjId { index: 1 })
+    let block = block_at(mut g, g.mobjs[1].x, g.mobjs[1].y)
+    assert block is .Some(at) && g.level.blockmap.mobjs[at] == .Some(MobjId { index: 1 })
+}
+
+test "an object created in a tic also runs in it" {
+    let g = new_game([thing(1), thing(2035)])?
+    run_order(mut g, { (mut g: Game, id: MobjId) -> () =>
+        if id.index == 1 { spawn_mobj(mut g, 32 << 16, 32 << 16, .Barrel) }
+        mobj_turn(mut g, id)
+    })
+    assert g.mobjs.len() == 3 && g.mobjs[2].tics == 5
+}
+
+test "a rocket launcher needs a fresh press" {
+    let g = new_game([thing(1)])?
+    g.players[0].weapon = .Missile
+    g.players[0].ammo = [0, 0, 1, 0]
+    hold(mut g, ATTACK, 20)
+    assert g.players[0].sprites[WEAPON].state == .Some(.Missile)
+    hold(mut g, 0, 1)
+    hold(mut g, ATTACK, 1)
+    assert g.players[0].sprites[WEAPON].state == .Some(.Missile1)
+}
+
+test "a chainsaw sounds when it comes up, then every eighth tic" {
+    let g = new_game([thing(1)])?
+    g.players[0].weapons[Weapon.Chainsaw.index()] = true
+    hold(mut g, 0, 24)
+    hold(mut g, CHANGE, 1)
+    let heard: Vec<(u64, Sound)> = []
+    for tic in 26u64..=71 {
+        g.sounds.clear()
+        hold(mut g, 0, 1)
+        for event in g.sounds {
+            if event is .Start { sound, source, path } {
+                assert source == .Mobj(MobjId { index: 0 }) && path is .None
+                heard.push((tic, sound))
+            }
+        }
+    }
+    assert heard == [(40, .Sawup), (55, .Sawidl), (63, .Sawidl), (71, .Sawidl)]
+}
+
+test "sounds end with their object and at a level start" {
+    let g = new_game([thing(1), thing(2035)])?
+    assert g.sounds == [.StopAll]
+    g.sounds.clear()
+    g.mobjs[1].state = .Some(.Puff4)
+    g.mobjs[1].tics = 1
+    hold(mut g, 0, 1)
+    assert g.sounds == [.Stop(MobjId { index: 1 })]
+}
+
+// The table of "The ammo check" in docs/behaviour/weapons.md, from the first weapon to the last.
+test "a player out of ammunition gets the first weapon that fits" {
+    let g = new_game([thing(1)])?
+    g.doom2 = true
+    g.players[0].weapons = [true; 9]
+    for (ammo, weapon) in [
+        ([1i32, 3, 1, 1], Weapon.Plasma), ([1, 3, 1, 0], .Supershotgun), ([1, 2, 1, 0], .Chaingun)
+        ([0, 2, 1, 0], .Shotgun), ([0, 0, 1, 0], .Chainsaw)
+    ] {
+        g.players[0].ammo = ammo
+        assert best_weapon(g, 0) == weapon
+    }
+    // Without the chainsaw and the plasma rifle. The pistol counts even if it is missing.
+    g.players[0].weapons = [true, false, false, false, true, false, true, false, false]
+    for (ammo, weapon) in [
+        ([1i32, 9, 1, 41], Weapon.Pistol), ([0, 9, 1, 41], .Missile), ([0, 9, 0, 41], .Bfg), ([0, 9, 0, 40], .Fist)
+    ] {
+        g.players[0].ammo = ammo
+        assert best_weapon(g, 0) == weapon
+    }
+    g.shareware = true
+    g.players[0].ammo = [0, 0, 0, 300]
+    assert best_weapon(g, 0) == .Fist
+}

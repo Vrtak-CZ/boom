@@ -1,0 +1,32 @@
+namespace play
+
+// The rules are those of "Noise" in docs/behaviour/weapons.md.
+
+/// Set in the flags of a line that stops a noise which has passed another one before.
+priv const MUFFLES: i32 = 64
+
+/// Alerts every sector that a noise reaches from an object.
+priv fn make_noise(mut g: Game, source: MobjId) {
+    let heard: Vec<u8> = [0 for _ in 0..g.level.sectors.len()]
+    spread_noise(mut g, mut heard, source, g.mobjs[source.index.to_u64()].sector, 1)
+}
+
+/// `heard` has the lowest `level` at which the noise came to each sector so far. It is 1, or 2 behind a
+/// line that muffles, and 0 stands for none. The order counts, because each opening is remembered.
+priv fn spread_noise(mut g: Game, mut heard: Vec<u8>, source: MobjId, sector: SectorId, level: u8) {
+    let at = sector.index.to_u64()
+    if heard[at] != 0 && heard[at] <= level { return }
+    heard[at] = level
+    g.level.sectors[at].noise = .Some(source)
+    for line in g.level.sectors[at].lines.clone() {
+        let .Some(next) = neighbour(g.level, line, sector) else { continue }
+        let .Some(gap) = opening(mut g, line) else { continue }
+        // As in v1.9, the height of a very high opening wraps and counts as closed.
+        if gap.top.wrapping_sub(gap.bottom) <= 0 { continue }
+        if g.level.lines[line.index.to_u64()].flags & MUFFLES == 0 {
+            spread_noise(mut g, mut heard, source, next, level)
+        } else if level == 1 {
+            spread_noise(mut g, mut heard, source, next, 2)
+        }
+    }
+}

@@ -1,0 +1,89 @@
+namespace ui
+
+/// Letters of one row, of the colour of their character. They are 100 pixels wide, but `!` has 5, `A` 10 and `B` 315.
+priv fn font() -> wad.Wad {
+    let data = std.bytes.Bytes.new()
+    let entries = std.bytes.Bytes.new()
+    let start: u64 = 12
+    for c in 33u32..=95 {
+        let width: u64 = if c == 33 { 5 } else if c == 65 { 10 } else if c == 66 { 315 } else { 100 }
+        let size = 8 + width * 4 + 6
+        entries.push_u32_le((start + data.len()).to_u32())
+        entries.push_u32_le(size.to_u32())
+        entries.push_str("STCFN0$c")
+        data.push_u16_le(width.to_u16())
+        data.push_u16_le(1)
+        data.push_u32_le(0)
+        for _ in 0..width { data.push_u32_le((8 + width * 4).to_u32()) }
+        data.push_bytes([0, 1, 0, c.to_u8(), 0, 255])
+    }
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(b"PWAD")
+    file.push_u32_le(63)
+    file.push_u32_le((start + data.len()).to_u32())
+    file.push_bytes(data.view_of())
+    file.push_bytes(entries.view_of())
+    let w = wad.Wad.new()
+    w.add(file.into_vec()) catch { _ => assert false }
+    w
+}
+
+/// The colours in the first row of the screen, each with the number of its pixels.
+priv fn drawn(text: str) -> Vec<(u8, u64)> fails { Error } {
+    let w = font()
+    let screen = draw.blank_screen()
+    draw_text(Letters.new(w)?, mut screen, w, text, 0, 0)?
+    let runs: Vec<(u8, u64)> = []
+    let from: u64 = 0
+    for x in 1..=draw.WIDTH {
+        if x < draw.WIDTH && screen[x] == screen[from] { continue }
+        runs.push((screen[from], x - from))
+        from = x
+    }
+    runs
+}
+
+test "small letters are capitals, and a character without a picture is a gap of 4" {
+    assert drawn("a a")? == [('A', 10), (0, 4), ('A', 10), (0, 296)]
+    assert drawn("!~\n!")? == [('!', 5), (0, 8), ('!', 5), (0, 302)]
+}
+
+test "a letter may end at the edge of the screen, and one beyond it ends the line" {
+    assert drawn("!B!")? == [('!', 5), ('B', 315)]
+    assert drawn("a!B!")? == [('A', 10), ('!', 5), (0, 305)]
+}
+
+/// Whether the line shows in each of the next tics.
+priv fn shows(mut l: Line, tics: u64) -> Vec<bool> {
+    let shown: Vec<bool> = []
+    for _ in 0..tics {
+        l.update()
+        shown.push(l.time > 0)
+    }
+    shown
+}
+
+test "a start of the player drops everything, and the lock too" {
+    let l = Line.new()
+    l.toggle()
+    l.toggle()
+    l.update()
+    l.tell(.MarksCleared)
+    l.start()
+    assert shows(mut l, 2) == [false, false]
+    l.repeat()
+    l.update()
+    assert l.time == 139 && l.text == ""
+    l.tell(.MarksCleared)
+    l.update()
+    assert l.text == words(.MarksCleared)
+}
+
+test "a locked line names the key and what it works" {
+    assert words(.Game(.Locked { key: .Blue, door: true })) == "Door locked: blue key"
+    assert words(.Game(.Locked { key: .Red, door: false })) == "Switch locked: red key"
+}
+
+test "a place is told in hexadecimal, negative numbers as unsigned and without leading zeros" {
+    assert words(.Position { angle: 0x40000000, x: 0, y: -1 }) == "Angle 40000000 x 0 y ffffffff"
+}

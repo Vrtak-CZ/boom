@@ -1,0 +1,375 @@
+namespace odd_walls
+
+pub const HELP: str = """
+Writes a PWAD with maps for the limits of drawing. The first six have a single subsector, no
+nodes, and walls 512 units north of the origin.
+
+    build/tools odd-walls >FILE
+
+E1M1  300 two-sided segs, of which v1.9 draws 256
+E1M2  16 times two pillars and one between them, then a wall over four of these ranges. v1.9 counts
+      two for each time and takes two away, which gives 32 with the edges of the view
+E1M3  the same with a wall over three ranges. That counts 33, and v1.9 stops
+E1M4  a line marked as two-sided without a second side
+E1M5  a line with one side for both of its sides, seen from both, and one wall right through the eye
+E1M6  a subsector with walls of two sectors, of which the first counts
+E1M7  a ledge so high and near that a column's bottom limit wraps at 16 bits. The wall behind it is
+      drawn, and reaches below the view
+E1M8  the same for the top limit, under a sky far below the eye
+E1M9  a wall 30,000 units away under a high ceiling, whose distance wraps in the row above the middle
+E2M1  64 windows behind each other, each with a row more of floor and ceiling. That takes 128 areas,
+      as many as v1.9 can draw
+E2M2  the same with one window more, of which only the floor differs. v1.9 stops
+E2M3  windows so near and high that rows of a ceiling wrap at 8 bits, and end in the view's last row
+E2M4  the same, ending one row lower. v1.9 stops
+E2M5  three sectors under a sky, which is below the eye in the second and still lower in the third
+E2M6  see-through walls near, far and aslant, one of them in another sector than its subsector, with steps
+      and a low doorway between them. Things stand before, in and behind all of these, right at the eye,
+      and at the edges of the view
+E2M7  see-through walls that store 20,480 numbers for the sprites, as many as v1.9 has room for
+E2M8  the same with one number more. v1.9 overwrites other memory
+E2M9  a see-through wall aslant, with a pillar behind its near end. Only the exact scale of the wall's
+      last column says that the pillar is behind
+E3M1  a low opening aslant, with a thing right behind it that is exactly as high
+E3M2  two skies of different height, with a pillar behind the lower one
+E3M3  130 things in view. v1.9 leaves out the first two, which are the nearest
+E3M4  a shadow so high and near that it reaches the first row
+E3M5  two monsters that show the two views of `TROOA2A8`
+"""
+
+@derive(Copy)
+priv struct Line {
+    priv x1: i64
+    priv y1: i64
+    priv x2: i64
+    priv y2: i64
+    priv flags: i64
+    priv front: i64
+    priv back: i64
+}
+
+/// A wall with one side.
+priv fn wall(x1: i64, y1: i64, x2: i64, y2: i64, front: i64 = 0) -> Line {
+    Line { x1, y1, x2, y2, flags: 1, front, back: maps.NONE }
+}
+
+/// A line with a side on its back.
+priv fn gap(x1: i64, y1: i64, x2: i64, y2: i64, front: i64, back: i64, flags: i64 = 4) -> Line {
+    Line { x1, y1, x2, y2, flags, front, back }
+}
+
+@derive(Copy)
+priv struct Thing {
+    priv x: i64
+    priv y: i64
+    priv angle: i64 = 0
+    priv number: i64
+}
+
+/// Each line has a seg on its front, and one on its back if it runs west.
+priv struct Level {
+    priv lines: Vec<Line>
+    /// How many times all segs are there.
+    priv repeat: u64 = 1
+    priv sides: Vec<maps.Side> = [
+        maps.Side { x: 3, y: 5, upper: "BROWN1", lower: "STARTAN3", middle: "BROWN96", sector: 0 }
+        maps.Side { upper: "BROWN1", lower: "STARTAN3", sector: 1 }
+    ]
+    priv sectors: Vec<maps.Sector> = [maps.Sector {}, maps.Sector { floor: 24, ceiling: 72, light: 96 }]
+    /// The y of nodes from south to north, with one seg in each part, or as many as `parts` says.
+    priv cuts: Vec<i64> = []
+    priv parts: Vec<i64> = []
+    /// The player's y.
+    priv start: i64 = 0
+    priv things: Vec<Thing> = []
+}
+
+priv fn Level.lumps(level: Level) -> Vec<Vec<u8>> {
+    let points: Vec<i64> = []
+    let lines: Vec<i64> = []
+    let once: Vec<i64> = []
+    for i in 0..level.lines.len() {
+        let line = level.lines[i]
+        let at = i.to_i64()
+        points.append_move([line.x1, line.y1, line.x2, line.y2])
+        lines.append_move([at * 2, at * 2 + 1, line.flags, 0, 0, line.front, line.back])
+        if line.x2 < line.x1 {
+            once.append_move([at * 2 + 1, at * 2, 0, at, 1, 0])
+        } else {
+            let angle = std.f64.atan2((line.y2 - line.y1).to_f64(), (line.x2 - line.x1).to_f64())
+            let turned = (angle / std.f64.PI * 32768.0).round_ties_even().to_i64()
+            once.append_move([at * 2, at * 2 + 1, turned, at, 0, 0])
+        }
+    }
+    let segs: Vec<i64> = []
+    for _ in 0..level.repeat { segs.append_cloned(once) }
+    let count = level.lines.len() * level.repeat
+    let parts: Vec<i64> = if level.cuts.is_empty() {
+        [count.to_i64()]
+    } else if level.parts.is_empty() {
+        Vec.filled(count, 1)
+    } else {
+        level.parts.clone()
+    }
+    let subsectors: Vec<i64> = []
+    let first = 0
+    for part in parts {
+        subsectors.append_move([part, first])
+        first += part
+    }
+    let nodes: Vec<i64> = []
+    let last = level.cuts.len()
+    for i in 0..last {
+        let part = (last - 1 - i).to_i64()
+        let y = level.cuts[last - 1 - i]
+        let north = if i == 0 { 0x8000 | part + 1 } else { i.to_i64() - 1 }
+        nodes.append_move([0, y, 1, 0, y, -100, -100, 100, 100, y, -100, 100, 0x8000 | part, north])
+    }
+    // The reference wants a player.
+    let things: Vec<i64> = [0, level.start, 90, 1, 7]
+    for thing in level.things { things.append_move([thing.x, thing.y, thing.angle, thing.number, 7]) }
+    [
+        []
+        maps.words(things)
+        maps.words(lines)
+        maps.sides(level.sides)
+        maps.words(points)
+        maps.words(segs)
+        maps.words(subsectors)
+        maps.words(nodes)
+        maps.sectors(level.sectors)
+        [0]
+        maps.words([-64, -64, 1, 1, 5, 0, maps.NONE])
+    ]
+}
+
+/// The gaps between the ranges are 20 units wide.
+priv fn pillars(joined: i64) -> Level {
+    let lines: Vec<Line> = []
+    for i in 0..16i64 {
+        let start = 62 * i - 496
+        for (left, right) in [(0i64, 12i64), (30, 42), (12, 30)] { lines.push(wall(start + left, 512, start + right, 512)) }
+    }
+    lines.push(wall(-496, 512, -496 + 62 * joined - 20, 512))
+    Level { lines }
+}
+
+/// A side without textures for each sector.
+priv fn bare(count: i64) -> Vec<maps.Side> {
+    [maps.Side { sector } for sector in 0..count]
+}
+
+/// At size 11 their edges are 81, 80, 79 ... rows above and below the middle.
+priv fn windows(count: i64) -> Level {
+    let lines: Vec<Line> = []
+    for i in 0..count {
+        let y = (6560.0 / (81.5 - i.to_f64())).round_ties_even().to_i64()
+        lines.push(gap(-20, y, 20, y, 0, if i < 64 { 1 } else { 2 }))
+    }
+    Level {
+        lines
+        sides: bare(3)
+        sectors: [maps.Sector { ceiling: 82 }, maps.Sector { floor: 8, ceiling: 74 }, maps.Sector { floor: 8, ceiling: 82 }]
+    }
+}
+
+priv fn tall(heights: [(i64, i64)]) -> Level {
+    Level {
+        lines: [gap(-300, 1, 300, 1, 0, 1), gap(-300, 2, 300, 2, 0, 2), wall(-600, 600, 600, 600)]
+        sides: bare(3)
+        sectors: [maps.Sector { floor, ceiling } for (floor, ceiling) in heights]
+    }
+}
+
+priv fn grate(sector: i64, y: i64 = 0) -> maps.Side {
+    maps.Side { y, upper: "BROWN1", lower: "BROWN96", middle: "MIDGRATE", sector }
+}
+
+priv fn grates() -> Level {
+    let kinds: Vec<i64> = [2035, 35, 34, 2028, 48, 15, 2014, 2018, 10]
+    let places: Vec<(i64, i64)> = [
+        (-2, 4), (1, 3), (30, 60), (-90, 90), (90, 90), (60, 99), (-60, 100), (40, 101), (-80, 160), (-60, 190), (0, 170)
+        // Two in one place, of which the first is on top.
+        (-30, 80), (-30, 80), (30, 140), (30, 140)
+    ]
+    for y in [249i64, 251, 330, 350, 353, 400, 449, 451, 590, 600, 603, 690] {
+        let x = 20 - y
+        while x < y {
+            places.push((x, y))
+            x += 97
+        }
+    }
+    let things = [Thing { x: places[i].0, y: places[i].1, number: kinds[i % kinds.len()] } for i in 0..places.len()]
+    // The last pillar is too near, the one before it just not, and nearly too far to the side.
+    things.push(Thing { x: 12, y: 5, number: 48 })
+    things.push(Thing { x: -17, y: 4, number: 48 })
+    Level {
+        lines: [
+            gap(-500, 100, -20, 100, 0, 1)
+            gap(-20, 100, 40, 100, 5, 1, 4 | 16)
+            gap(40, 100, 500, 100, 5, 1)
+            gap(-200, 120, 60, 230, 6, 1)
+            gap(-500, 250, 500, 250, 7, 2)
+            gap(-500, 350, 500, 350, 2, 3)
+            gap(-500, 450, 500, 450, 8, 4)
+            gap(-100, 600, 100, 600, 4, 4, 4 | 16)
+            wall(-900, 700, 900, 700, 9)
+        ]
+        sides: [
+            grate(0), maps.Side { sector: 1 }, grate(2), maps.Side { sector: 3 }, grate(4, 9), grate(5, -5), grate(1)
+            maps.Side { upper: "BROWN1", lower: "BROWN96", sector: 1 }
+            maps.Side { upper: "BROWN1", lower: "BROWN96", sector: 3 }
+            maps.Side { middle: "BROWN96", sector: 4 }
+        ]
+        sectors: [
+            maps.Sector {}
+            maps.Sector { light: 96 }
+            maps.Sector { floor: 24, ceiling: 160, light: 128 }
+            maps.Sector { floor: 24, ceiling: 88, light: 200 }
+            maps.Sector { floor: 56, ceiling: 120, light: 144 }
+            maps.Sector { floor: 8, ceiling: 100, light: 255 }
+        ]
+        cuts: [100, 250, 350, 450]
+        parts: [3, 2, 1, 1, 2]
+        things
+    }
+}
+
+/// 23 see-through walls across the view, which store three numbers for each of 288 columns at size 9,
+/// then two windows and a part of one, which store one.
+priv fn columns(width: i64) -> Level {
+    let lines = [gap(-900, 100 + i, 900, 100 + i, 0, 1) for i in 0..23i64]
+    for y in [130i64, 131] { lines.push(gap(-900, y, 900, y, 2, 1)) }
+    lines.push(gap(-width, 400, width, 400, 2, 1))
+    Level {
+        lines
+        sides: [grate(0), maps.Side { sector: 1 }, maps.Side { sector: 0 }]
+        sectors: [maps.Sector { floor: 8 }, maps.Sector {}]
+    }
+}
+
+priv fn levels() -> Vec<Level> {
+    let sky: str = "F_SKY1"
+    [
+        Level { lines: [gap(-20, 512, 20, 512, 0, 1)], repeat: 300 }
+        pillars(4)
+        pillars(3)
+        Level { lines: [gap(-400, 512, 400, 512, 0, maps.NONE)] }
+        Level { lines: [gap(-400, 512, 0, 512, 0, 0), gap(400, 512, 0, 512, 0, 0), wall(0, -100, 0, 400)] }
+        Level { lines: [wall(-400, 512, 0, 512), wall(0, 512, 400, 512, 1)] }
+        Level {
+            lines: [gap(-8, 1, 8, 1, 0, 1), gap(-8, 2, 8, 2, 1, 2), wall(-90, 60, 90, 60, 3)]
+            sides: [
+                maps.Side { sector: 0 }
+                maps.Side { lower: "BROWN1", sector: 1 }
+                maps.Side { sector: 2 }
+                maps.Side { middle: "BROWN96", sector: 3 }
+            ]
+            sectors: [
+                maps.Sector { ceiling: 2000 }
+                maps.Sector { floor: 650, ceiling: 2000 }
+                maps.Sector { floor: 750, ceiling: 2000 }
+                maps.Sector {}
+            ]
+            cuts: [1, 2]
+        }
+        Level {
+            lines: [gap(-8, 1, 8, 1, 0, 1), wall(-90, 60, 90, 60, 2)]
+            sides: [maps.Side { sector: 0 }, maps.Side { sector: 1 }, maps.Side { middle: "BROWN96", sector: 2 }]
+            sectors: [
+                maps.Sector { ceiling: 800, above: sky.clone() }
+                maps.Sector { ceiling: 800, above: sky.clone(), light: 96 }
+                maps.Sector { floor: 1480, ceiling: 1520 }
+            ]
+            cuts: [1]
+        }
+        Level {
+            lines: [wall(-9000, 14000, 9000, 14000)]
+            sides: bare(1)
+            sectors: [maps.Sector { ceiling: 191 }]
+            start: -16000
+        }
+        windows(64)
+        windows(65)
+        tall([(0, 28040), (0, 13914), (-19975, 11719)])
+        tall([(0, 9348), (0, 4735), (-5940, 5634)])
+        Level {
+            lines: [gap(-90, 50, 90, 50, 0, 1), gap(-90, 90, 90, 90, 1, 2), wall(-90, 200, 90, 200, 2)]
+            sides: bare(3)
+            sectors: [
+                maps.Sector { ceiling: 100, above: sky.clone() }
+                maps.Sector { floor: -100, ceiling: 30, above: sky.clone(), light: 96 }
+                maps.Sector { floor: -100, ceiling: -20, above: sky.clone() }
+            ]
+            cuts: [50, 90]
+        }
+        grates()
+        columns(44)
+        columns(45)
+        Level {
+            lines: [gap(-401, 821, 205, 350, 0, 1)]
+            sides: [grate(0), maps.Side { sector: 1 }]
+            sectors: [maps.Sector {}, maps.Sector { floor: 24, ceiling: 100 }]
+            things: [Thing { x: 216, y: 351, number: 48 }]
+        }
+        Level {
+            lines: [gap(-52, 150, 111, 351, 0, 1)]
+            sides: bare(2)
+            sectors: [maps.Sector { ceiling: 61 }, maps.Sector { light: 96 }]
+            things: [Thing { x: 70, y: 303, number: 35 }]
+        }
+        Level {
+            lines: [gap(-300, 300, 300, 300, 0, 1)]
+            sides: bare(2)
+            sectors: [
+                maps.Sector { ceiling: 60, above: sky.clone() }
+                maps.Sector { ceiling: 100, above: sky.clone(), light: 96 }
+            ]
+            things: [Thing { x: 0, y: 310, number: 48 }]
+        }
+        Level {
+            lines: [wall(-500, 500, 500, 500)]
+            sides: [maps.Side { middle: "BROWN96", sector: 0 }]
+            sectors: [maps.Sector {}]
+            things: [Thing { x: i % 13 * 14 - 84, y: 110 + i / 13 * 30, number: 35 } for i in 0..130i64]
+        }
+        // The pillars draw random numbers, so that the monsters after them do not act in the first tic.
+        Level {
+            lines: [gap(-500, 40, 500, 40, 0, 1), wall(-500, 500, 500, 500, 2)]
+            sides: [
+                maps.Side { middle: "BROWN96", sector: 0 }
+                maps.Side { sector: 1 }
+                maps.Side { middle: "BROWN96", sector: 1 }
+            ]
+            sectors: [maps.Sector { ceiling: 200 }, maps.Sector { floor: 60, ceiling: 200 }]
+            cuts: [40]
+            things: [Thing { x: 200, y: 300, number: 48 }, Thing { x: 0, y: 72, number: 58 }]
+        }
+        Level {
+            lines: [wall(-500, 500, 500, 500)]
+            sides: [maps.Side { middle: "BROWN96", sector: 0 }]
+            sectors: [maps.Sector {}]
+            things: [
+                Thing { x: 200, y: 300, number: 48 }
+                Thing { x: -40, y: 150, angle: 225, number: 3001 }
+                Thing { x: 40, y: 150, angle: 315, number: 3001 }
+            ]
+        }
+    ]
+}
+
+pub fn make() -> Vec<u8> {
+    let w = wad.Writer.new("PWAD")
+    let all = levels()
+    for i in 0..all.len() {
+        let lumps = all[i].lumps()
+        w.add("E${i / 9 + 1}M${i % 9 + 1}", lumps[0])
+        for lump in lumps.view_of()[1..] { w.add("ODD", lump) }
+    }
+    w.finish()
+}
+
+pub fn run(args: [str]) needs { std.sys.Stdio } fails { tools.Error } {
+    if args.len() != 0 { fail tools.usage(HELP) }
+    files.print(make())?
+}

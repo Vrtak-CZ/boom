@@ -1,0 +1,145 @@
+namespace boom
+
+// The rules are those of docs/behaviour/cheats.md.
+
+/// What a typed code asks for.
+@derive(Copy, Eq)
+priv enum Code {
+    Player(play.Cheat)
+    /// The letters that `idbehold` takes.
+    Powers
+    Position
+    /// The next step of the automap's cheat.
+    MapStep
+    /// These take two more characters.
+    Track
+    Level
+}
+
+priv const CODES: [(str, Code); 17] = [
+    ("iddqd", .Player(.God))
+    ("idfa", .Player(.Weapons))
+    ("idkfa", .Player(.WeaponsAndKeys))
+    ("idmus", .Track)
+    ("idspispopd", .Player(.NoClip))
+    ("idclip", .Player(.NoClip))
+    ("idbeholdv", .Player(.Invulnerable))
+    ("idbeholds", .Player(.Berserk))
+    ("idbeholdi", .Player(.Invisible))
+    ("idbeholdr", .Player(.Suit))
+    ("idbeholda", .Player(.Map))
+    ("idbeholdl", .Player(.Goggles))
+    ("idbehold", .Powers)
+    ("idchoppers", .Player(.Chainsaw))
+    ("idmypos", .Position)
+    ("idclev", .Level)
+    ("iddt", .MapStep)
+]
+
+/// How much of a code has been typed.
+@derive(Copy)
+priv struct Typed {
+    /// Letters and further characters.
+    priv count: u64 = 0
+    /// The last of them.
+    priv last: i32 = 0
+}
+
+/// What has been typed, for each of the `CODES`. It stays over levels and games.
+priv struct Cheats {
+    priv typed: [Typed; 17] = [Typed {}; 17]
+}
+
+/// Shows a pressed key to the codes, and asks for what a finished one does. The key still does its other work.
+priv fn type_key(mut a: App, g: play.Game, key: Key) {
+    // The line of messages and the view of the next player take these.
+    if key == .Enter || key == .Function(12) { return }
+    show_codes(mut a, g, character(key))
+}
+
+/// Shows a character to the codes. One can finish two of them, because some do not see the keys at skill 5.
+priv fn show_codes(mut a: App, g: play.Game, character: i32) {
+    for (code, first, second) in a.cheats.press(g, a.map.open, character) { finish_code(mut a, g, code, first, second) }
+}
+
+/// Asks for what a code does. The last two characters are those that `idmus` and `idclev` take.
+priv fn finish_code(mut a: App, g: play.Game, code: Code, first: i32, second: i32) {
+    // As in v1.9, whatever the characters are.
+    let number = 10 * (first - '0') + second - '0'
+    match code {
+        .Player(cheat) => a.menu.wishes.push(.Cheat(cheat))
+        .Powers => a.menu.wishes.push(.Tell(.Powers))
+        .Position => {
+            // In the first tic of the title sequence there is no player yet, and v1.9 crashes.
+            let .Some(id) = g.players[g.viewpoint].mobj else { return }
+            let body: view play.Mobj = g.mobjs[id.index.to_u64()]
+            a.menu.wishes.push(.Tell(.Position { angle: body.angle, x: body.x, y: body.y }))
+        }
+        .MapStep => a.map.next_step()
+        .Track => a.menu.wishes.push(.Track(number))
+        .Level => {
+            let episode = first - '0'
+            let map = second - '0'
+            if g.doom2 {
+                if number < 1 || number > 40 { return }
+                episode = 1
+                map = number
+            } else if episode < 1 || episode > 3 || map < 1 || map > 9 { return }
+            a.menu.wishes.push(.NewGame { episode: episode.to_u64(), map: map.to_u64(), skill: g.skill })
+        }
+    }
+}
+
+/// Moves each code on, or back to its start. Returns the finished ones with their last two characters.
+priv fn Cheats.press(mut c: Cheats, g: play.Game, map_open: bool, character: i32) -> Vec<(Code, i32, i32)> {
+    let finished: Vec<(Code, i32, i32)> = []
+    for at in 0..CODES.len() {
+        let (letters, code) = CODES[at]
+        if !listens(g, code, map_open) || letters == (if g.doom2 { "idspispopd" } else { "idclip" }) { continue }
+        // v1.9 does not show it the second character of `idmus`.
+        if code == .Player(.NoClip) && !finished.is_empty() { continue }
+        let count = c.typed[at].count
+        if count < letters.len() && letters.byte(count).to_i32() != character {
+            c.typed[at].count = 0
+            continue
+        }
+        let length = letters.len() + if code == .Track || code == .Level { 2 } else { 0 }
+        if count + 1 == length {
+            finished.push((code, c.typed[at].last, character))
+            c.typed[at].count = 0
+        } else {
+            c.typed[at] = Typed { count: count + 1, last: character }
+        }
+    }
+    finished
+}
+
+/// Whether a code sees the keys now. The others stay where they are.
+priv fn listens(g: play.Game, code: Code, map_open: bool) -> bool {
+    match code {
+        .MapStep => map_open && g.rules == .Cooperative
+        .Level => !ui.is_shared(g)
+        _ => !ui.is_shared(g) && g.skill != 5
+    }
+}
+
+/// The number of a key. The reference takes those above 127 for negative ones, which `idmus` shows.
+priv fn character(key: Key) -> i32 {
+    match key {
+        .Letter(c) => c.to_i32()
+        .Function(11) => -41
+        .Function(number) => number.to_i32() - 70
+        .Up => -83
+        .Down => -81
+        .Left => -84
+        .Right => -82
+        .Ctrl => -99
+        .Shift => -74
+        .Alt => -72
+        .Pause => -1
+        .Tab => 9
+        .Backspace => 127
+        .Backquote => '`'
+        _ => if menu_key(key) is .Character(c) { c.to_i32() } else { 0 }
+    }
+}

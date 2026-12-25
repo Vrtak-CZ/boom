@@ -1,0 +1,293 @@
+namespace startup
+
+pub const HELP: str = """
+Checks how build/boom starts and ends: files that are missing, empty, cut, wrong, unreadable or a folder for each
+option that takes one, the search for an IWAD, options from a file, a demo in the window, and the end screen in a
+pseudo terminal.
+
+    build/tools startup doom1.wad freedoom1.wad freedoom2.wad
+
+Needs another user than root, who can read every file.
+"""
+
+/// The names of IWADs, of which the last one there counts.
+priv const NAMES: [str; 6] = ["freedoom1", "freedoom2", "doom1", "doom", "doom2", "boom"]
+priv const INSTALLED: str = "/usr/share/games/doom"
+/// What a demo of version 1.9 on E1M2 with `-fast -respawn -nomonsters` starts with.
+priv const HEADER: [u8; 13] = b"\x6d\x02\x01\x02\x00\x09\x06\x0a\x00\x01\x00\x00\x00"
+
+/// Runs in a folder of its own, in which all other files are.
+priv struct Startup {
+    dir: str
+    boom: str
+    failures: Vec<str> = []
+}
+
+priv fn failed(mut s: Startup, message: str) {
+    s.failures.push(message.clone())
+}
+
+priv fn call(s: Startup, args: [str], environment: [str]) -> programs.Call {
+    programs.Call {
+        words: programs.words([s.boom.clone()], args)
+        folder: s.dir.clone()
+        environment: programs.words(["DOOMWADDIR"], environment)
+        limit: 20
+    }
+}
+
+priv fn write(s: Startup, name: str, bytes: [u8]) needs { std.sys.Fs } fails { tools.Error } {
+    files.write("${s.dir}/$name", bytes)?
+}
+
+priv fn make(s: Startup, name: str) needs { std.sys.Fs } fails { tools.Error } {
+    std.sys.Fs.make_dir_all("${s.dir}/$name") catch { e => fail files.failure(e) }
+}
+
+/// Changes who may do what with a file or a folder.
+priv fn allow(s: Startup, mode: str, name: str) needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let _ = programs.output(programs.Call { words: ["chmod", mode.clone(), "${s.dir}/$name"] })?
+}
+
+/// Writes the shareware game with one lump in place of another.
+priv fn with_lump(s: Startup, iwad: str, lump: str, bytes: [u8], name: str) needs { std.os.Libc, std.sys.Host } fails { tools.Error } {
+    let editor = edit_map.Editor.new(files.read(iwad)?, "E1M1")?
+    editor.lump(lump, bytes)?
+    files.keep("${s.dir}/$name", editor.finish())?
+}
+
+/// Boom has to stop with status 1 and one line with this text on standard error, and nothing else.
+priv fn says(mut s: Startup, text: str, line: str) needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    says_with(mut s, text, tools.words(line), [])?
+}
+
+priv fn says_with(mut s: Startup, text: str, args: [str], environment: [str]) needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let ended = programs.run(call(s, args, environment))?
+    if ended.status != 1 || ended.err.lines().len() != 1 || !ended.err.contains(text) || ended.out.len() > 0 {
+        failed(mut s, "${std.text.join(args.to_vec(), " ")}: status ${ended.status}, '${ended.err.trim()}' in place of '$text'")
+    }
+}
+
+/// The bad files of a kind, made from a good one.
+priv fn bad(s: Startup, kind: str, good: [u8], ending: str, cut: u64) needs { std.sys.Host } fails { tools.Error } {
+    make(s, "$kind/folder$ending")?
+    write(s, "$kind/empty$ending", [])?
+    write(s, "$kind/cut$ending", good[..cut])?
+    write(s, "$kind/wrong$ending", b"This is a text.\n")?
+    write(s, "$kind/unreadable$ending", good)?
+    allow(s, "0", "$kind/unreadable$ending")?
+}
+
+/// What the system says about files that cannot be read.
+priv fn system(mut s: Startup, kind: str, line: str) needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    says(mut s, "$kind/missing: No such file or directory", "$line $kind/missing")?
+    says(mut s, "$kind/unreadable: Permission denied", "$line $kind/unreadable")?
+    says(mut s, "$kind/folder: Is a directory", "$line $kind/folder")?
+}
+
+priv fn check_files(mut s: Startup, shareware: str, full: str) needs { std.sys.Host } fails { tools.Error } {
+    let idle = "--script idle --trace trace"
+    for wad in ["-iwad", "-iwad $full -file"] {
+        system(mut s, "wads", "$idle $wad")?
+        for file in ["empty", "wrong"] { says(mut s, "wads/$file: not a WAD file", "$idle $wad wads/$file")? }
+        says(mut s, "wads/cut: a broken WAD file", "$idle $wad wads/cut")?
+    }
+    // Whatever plays a demo gives the same reasons, also the window.
+    for output in ["--trace trace", "--commands trace", "-nosound -config settings"] {
+        let demo = "-iwad $shareware $output -playdemo"
+        says(mut s, "demos/missing: no file demos/missing.lmp, and no demo in the WAD files", "$demo demos/missing")?
+        says(mut s, "demos/unreadable.lmp: Permission denied", "$demo demos/unreadable")?
+        says(mut s, "demos/folder.lmp: Is a directory", "$demo demos/folder")?
+        says(mut s, "demos/empty: too short for a demo", "$demo demos/empty")?
+        says(mut s, "demos/cut: the demo has no end", "$demo demos/cut")?
+        says(mut s, "demos/wrong: a demo of version 84, not 109", "$demo demos/wrong")?
+    }
+    let level = "-iwad $shareware -warp 1 1"
+    for option in [
+        "$level --trace trace --script", "-iwad $shareware --spans spans --poses", "-iwad $shareware --samples samples --mix"
+        "-iwad $shareware --sounds", "--probe", "--samples samples --opl",
+    ] {
+        system(mut s, "texts", option)?
+        if option.ends_with("--opl") { continue }
+        for file in ["cut", "wrong"] { says(mut s, "texts/$file", "$option texts/$file")? }
+    }
+    says(mut s, "texts/empty: no line feed at the end", "$level --trace trace --script texts/empty")?
+    says(mut s, "none/x.lmp: No such file or directory", "$level $idle -record none/x")?
+    // A file is written anew and then takes the old one's place, so the folder has to allow it.
+    make(s, "locked")?
+    allow(s, "555", "locked")?
+    says(mut s, "locked/x.lmp: Permission denied", "$level $idle -record locked/x")?
+    says(mut s, "demos/folder.lmp: Is a directory", "$level $idle -record demos/folder")?
+    says(mut s, "the shareware game takes no other WAD files", "$level $idle -file $full")?
+}
+
+priv fn check_options(mut s: Startup, shareware: str, doom2: str) needs { std.os.Libc, std.sys.Host } fails { tools.Error } {
+    let idle = "--script idle --trace trace"
+    let level = "-iwad $shareware -warp 1 1"
+    says(mut s, "no option '-foo'", "-foo")?
+    says(mut s, "no option 'doom.wad'", "doom.wad")?
+    says(mut s, "-skill needs one value, not 0", "-iwad $shareware -skill")?
+    says(mut s, "-iwad needs one value, not 2", "-iwad a b")?
+    says(mut s, "-fast has no value, but 'x' follows it", "-fast x")?
+    says(mut s, "-warp: 'x' is not a number", "-iwad $shareware -warp 1 x")?
+    says(mut s, "-warp: '+1' is not a number", "-iwad $shareware -warp +1 1")?
+    says(mut s, "-warp needs a value", "-iwad $shareware -warp")?
+    says_with(mut s, "-iwad has an empty value", ["-iwad", ""], [])?
+    says_with(mut s, "-record has an empty value", programs.words(tools.words("$level $idle -record"), [""]), [])?
+    says(mut s, "MAP33: the game has no such map", "-iwad $doom2 -warp 33 $idle")?
+    says(mut s, "-warp needs an episode and a map", "-iwad $shareware -warp 1")?
+    says(mut s, "-episode: 'x' is not a number", "$idle -iwad $shareware -episode x")?
+    says(mut s, "-warp needs an episode and a map, not 3", "-iwad $shareware -warp 1 1 1")?
+    says(mut s, "the skill is 0 to 5, not '6'", "$level $idle -skill 6")?
+    says(mut s, "these options do not go together", "-iwad $shareware -playdemo good -warp 1 1")?
+    let help = programs.run(call(s, ["-help"], []))?
+    if help.status != 0 || help.err != "" || !std.text.from_utf8_lossy(help.out).contains("\n  -playdemo NAME  ") { failed(mut s, "-help") }
+
+    // An added file in place of the game. Its picture and its palette are checked before there is a window.
+    write(s, "added.wad", b"PWAD\x00\x00\x00\x00\x0c\x00\x00\x00")?
+    says(mut s, "added.wad: not the data of a whole game", "$idle -iwad added.wad")?
+    for lump in ["TITLEPIC", "PLAYPAL"] {
+        with_lump(s, shareware, lump, b"1 end\n", "broken.wad")?
+        says_with(mut s, lump, tools.words("-iwad broken.wad -nosound -config quiet"), ["SDL_VIDEODRIVER=none"])?
+    }
+
+    // Options from a file, in the place of its name. Everything but the characters from `!` to `z` lies between words, so
+    // `z` belongs to one. The second file is only a word.
+    write(s, "list", b" -warp 1 2\n\t-fast~-record\x01maze{-respawn")?
+    let listed = programs.run(call(s, tools.words("-iwad $shareware @list -nomonsters --script made --trace trace"), []))?
+    if !((std.sys.Fs.read("${s.dir}/maze.lmp") ?? []).view_of().starts_with(HEADER)) { failed(mut s, "options from a file: ${listed.err}") }
+    says(mut s, "missing: No such file or directory", "@missing")?
+    says(mut s, "texts/unreadable: Permission denied", "@texts/unreadable")?
+    says(mut s, "texts/folder: Is a directory", "@texts/folder")?
+    says(mut s, "no option 'This'", "@texts/wrong")?
+    says(mut s, "no option '@list'", "@texts/empty @list")?
+}
+
+/// Boom has to find this file, with these variables.
+priv fn finds(mut s: Startup, file: str, environment: [str]) needs { std.sys.Env, std.sys.Process } fails { tools.Error } {
+    let ended = programs.run(call(s, ["--lumps", "lumps"], environment))?
+    if ended.status != 0 {
+        failed(mut s, "no game data found: ${ended.err}")
+    } else if ended.err != "boom: the game data is $file\n" {
+        failed(mut s, "${ended.err.trim()}, not $file")
+    }
+}
+
+priv fn link(target: str, file: str) needs { std.sys.Fs } fails { tools.Error } {
+    std.sys.Fs.symlink(target, file) catch { e => fail files.failure(e) }
+}
+
+/// The first of the names counts, and the folder that DOOMWADDIR names before the current one.
+priv fn check_search(mut s: Startup, shareware: str) needs { std.sys.Host } fails { tools.Error } {
+    make(s, "several")?
+    make(s, "empty")?
+    let several = "DOOMWADDIR=${s.dir}/several"
+    let empty = "DOOMWADDIR=${s.dir}/empty"
+    for name in NAMES {
+        let file = "${s.dir}/several/$name.wad"
+        link(shareware, file)?
+        finds(mut s, file, [several.clone()])?
+    }
+    let here = "${s.dir}/freedoom1.wad"
+    link(shareware, here)?
+    finds(mut s, "${s.dir}/several/boom.wad", [several.clone()])?
+    finds(mut s, "./freedoom1.wad", [empty.clone()])?
+    finds(mut s, "./freedoom1.wad", ["DOOMWADDIR="])?
+    finds(mut s, "./freedoom1.wad", [])?
+    std.sys.Fs.remove(here) catch { e => fail files.failure(e) }
+    let installed: Option<str> = .None
+    for name in NAMES { if std.sys.Fs.exists("$INSTALLED/$name.wad") ?? false { installed = .Some("$INSTALLED/$name.wad") } }
+    if installed is .Some(file) {
+        finds(mut s, file, [])?
+        return
+    }
+    let ended = programs.run(call(s, [], [empty]))?
+    let reasons = ended.err.contains("boom: no game data: none of boom.wad, ") && ended.err.contains(" in ${s.dir}/empty, ., $INSTALLED.")
+    if ended.status != 1 || !reasons || !ended.err.contains("\n  -playdemo NAME  ") { failed(mut s, "no reason without game data") }
+}
+
+/// Runs a command in a pseudo terminal, which has to show the end screen of a WAD file. The command runs below another
+/// tool, so it has to end with that.
+priv fn ends(s: Startup, wad: str, command: [str]) -> programs.Call needs { std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    let result = call(s, [], [])
+    result.words = programs.tool("end-screen", programs.words(programs.words([wad.clone()], programs.TIED), command))?
+    result
+}
+
+/// The window plays a demo to its end, keeps the settings, and says the game's last words in a terminal only.
+priv fn check_ends(mut s: Startup, shareware: str, doom2: str) needs { std.os.Libc, std.sys.Host } fails { tools.Error } {
+    let demo = "-playdemo good -nowipe"
+    // A demon that sees the player.
+    let editor = edit_map.Editor.new(files.read(shareware)?, "E1M1")?
+    editor.edit("thing new x=1056 y=-3400 angle=270 number=3002")?
+    files.keep("${s.dir}/demon.wad", editor.finish())?
+    // A file counts before a lump with its name.
+    write(s, "demo1.lmp", files.read("${s.dir}/good.lmp")?)?
+    for args in ["-iwad $shareware $demo --trace trace", "-iwad demon.wad $demo --trace demon", "-iwad $shareware -playdemo demo1 -nowipe --trace first"] {
+        let _ = programs.output(call(s, tools.words(args), []))?
+    }
+    if files.read("${s.dir}/first")? != files.read("${s.dir}/trace")? { failed(mut s, "a lump is played in place of a file") }
+
+    let games: Vec<programs.Call> = []
+    for (name, wad) in [("shareware", shareware.clone()), ("doom2", doom2.clone())] {
+        let command = tools.words("${s.boom} -iwad $wad $demo -nosound -config $name.settings")
+        games.push(ends(s, wad, command)?)
+    }
+    // The options for monsters do not change the demo there.
+    for (name, options) in [("nobody", "-nomonsters"), ("fast", "-fast -respawn")] {
+        games.push(call(s, tools.words("-iwad demon.wad $demo $options -nosound -config $name.settings --record-script $name.script"), []))
+    }
+    let shown = programs.run_all(games)?
+    let trace = files.read_text("${s.dir}/demon")?.lines()
+    if trace.len() < 2 { fail tools.Error { message: "the demo has no states" } }
+    for (at, name) in [(0u64, "shareware"), (1, "doom2")] {
+        if shown[at].status != 0 { failed(mut s, "the end screen of $name: ${shown[at].err.trim()}") }
+        let settings = std.text.from_utf8_lossy(std.sys.Fs.read("${s.dir}/$name.settings") ?? [])
+        if !settings.starts_with("screenblocks") && !settings.contains("\nscreenblocks") { failed(mut s, "a demo keeps no settings") }
+    }
+    for at in 2..4 {
+        if shown[at].status != 0 || std.text.from_utf8_lossy(shown[at].out) != "${trace[trace.len() - 2]}\n" {
+            failed(mut s, "the window plays another demo, or shows its last words without a terminal")
+        }
+    }
+
+    // None after an error or a script, and none if the lump has another size.
+    with_lump(s, shareware, "ENDOOM", files.read(shareware)?[..3999], "short.wad")?
+    let short = tools.words("${s.boom} -iwad short.wad $demo -nosound -config quiet")
+    if programs.run(ends(s, "short.wad", short)?)?.status != 0 { failed(mut s, "a short ENDOOM") }
+    for more in ["-config quiet -playdemo gone", "--script idle --trace trace", "--script made --trace trace -record again"] {
+        // Such a run may fail. The end screen of this WAD file is empty.
+        let quiet: Vec<str> = ["sh", "-c", "\"$$@\" 2>/dev/null || true", "sh"]
+        let command = programs.words(programs.words(quiet, programs.TIED), tools.words("${s.boom} -iwad $shareware $more"))
+        if programs.run(ends(s, "short.wad", command)?)?.status != 0 { failed(mut s, "last words after an error or a script: $more") }
+    }
+}
+
+priv fn check(args: [str], dir: str) needs { std.os.Libc, std.sys.Host } fails { tools.Error } {
+    let shareware = programs.absolute(args[0])?
+    let full = programs.absolute(args[1])?
+    let doom2 = programs.absolute(args[2])?
+    let s = Startup { dir: dir.clone(), boom: programs.boom()? }
+    write(s, "idle", b"1 end\n")?
+    write(s, "made", b"3 down up\n10 down left\n30 down q\n31 end\n")?
+    let _ = programs.run(call(s, tools.words("-iwad $shareware -skill 4 -record good --script made --trace trace"), []))?
+    let good = files.read("$dir/good.lmp")?
+    if good.len() < 60 { fail tools.Error { message: "a demo of ${good.len()} bytes" } }
+    bad(s, "wads", files.read(shareware)?, "", 5000)?
+    bad(s, "demos", good, ".lmp", 60)?
+    bad(s, "texts", files.read("$dir/made")?, "", 5)?
+    if (try std.sys.Fs.read("$dir/wads/unreadable")).is_ok() { failed(mut s, "root can read every file") }
+    check_files(mut s, shareware, full)?
+    check_options(mut s, shareware, doom2)?
+    check_search(mut s, shareware)?
+    check_ends(mut s, shareware, doom2)?
+    if s.failures.len() > 0 { fail tools.Error { message: std.text.join(s.failures, "\nFAIL startup: ") } }
+}
+
+pub fn run(args: [str]) needs { std.os.Libc, std.sys.Host } fails { tools.Error } {
+    if args.len() != 3 { fail tools.usage(HELP) }
+    let folder = programs.folder()?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    check(args, folder.path()) catch { e => fail programs.failure("startup", e, folder.path(), []) }
+    files.print("ok   startup\n")?
+}

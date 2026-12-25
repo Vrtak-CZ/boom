@@ -1,0 +1,27 @@
+namespace draw
+
+test "an object that is in a sector twice stops the picture, and a sound list does not" {
+    let textures = wad.texture_list([SKY], 1)
+    let lumps: Vec<([u8; 8], Vec<u8>)> = [
+        (b"PICTURE\0", thin_picture()), (b"E1M1\0\0\0\0", []), (b"PNAMES\0\0", wad.picture_names()), (b"TEXTURE1", move textures)
+        (b"COLORMAP", []), (b"S_START\0", []), (b"S_END\0\0\0", []), (b"F_START\0", []), (SKY_FLOOR, []), (b"F_END\0\0\0", [])
+        (b"SWATER4\0", [])
+    ]
+    let art = art(wad.wad_of(lumps))?
+    let flat = play.FlatId { lump: 0 }
+    let room = play.SectorId { index: 0 }
+    let g = play.Game {}
+    g.level.sectors.push(play.Sector { floor: 0, ceiling: 0, floor_flat: flat, ceiling_flat: flat, light: 0, special: 0, tag: 0 })
+    g.level.subsectors.push(play.Subsector { first: 0, count: 0, sector: room })
+    let first = play.spawn_mobj(mut g, 0, 0, .Barrel)
+    play.spawn_mobj(mut g, 0, 0, .Barrel)
+    // Without a state there is nothing to draw.
+    for m in mut g.mobjs { m.state = .None }
+    let r = Renderer.new(9, false)
+    r.enter(g.level)
+    let eye = Eye { x: 0, y: 0, z: 0, angle: 0 }
+    collect_sprites(mut r, g, art, eye, room)?
+    g.mobjs[first.index.to_u64()].sector_next = .Some(play.MobjId { index: 1 })
+    r.enter(g.level)
+    assert (try collect_sprites(mut r, g, art, eye, room)).err() == .Some(.EndlessSector)
+}

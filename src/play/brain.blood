@@ -1,0 +1,114 @@
+namespace play
+
+// The rules are those of "The brain" in docs/behaviour/monsters-later.md.
+
+/// What a cube turns into, for a random number below each of these.
+priv const CUBE_KINDS: [(i32, Kind); 11] = [
+    (50, .Troop), (90, .Sergeant), (120, .Shadows), (130, .PainElemental), (160, .Head), (162, .Archvile)
+    (172, .Revenant), (192, .Arachnotron), (222, .Mancubus), (246, .HellKnight), (256, .Bruiser)
+]
+
+/// Covers the wall in front of the dying brain with explosions.
+@overflow(wrap)
+priv fn burn_brain(mut g: Game, id: MobjId) {
+    let x = g.mobjs[id.index.to_u64()].x
+    let y = g.mobjs[id.index.to_u64()].y - 320 * UNIT
+    for i in 0i32..65 { add_fireball(mut g, x + (i * 8 - 196) * UNIT, y) }
+    start_sound(mut g, .Bosdth, .None)
+}
+
+@overflow(wrap)
+priv fn add_fireball(mut g: Game, x: i32, y: i32) {
+    let height = 128 + random(mut g) * 2 * UNIT
+    let ball = spawn_mobj(mut g, x, y, .Rocket)
+    let at = ball.index.to_u64()
+    g.mobjs[at].z = height
+    g.mobjs[at].momz = random(mut g) * 512
+    set_mobj_state(mut g, ball, .Some(.IconOfSinBlast1))
+    g.mobjs[at].tics = std.num.max(g.mobjs[at].tics - (random(mut g) & 7), 1)
+}
+
+priv fn wake_brain(mut g: Game) {
+    find_cube_targets(mut g)
+    g.leftovers.brain_woke = true
+    g.leftovers.next_cube = 0
+    start_sound(mut g, .Bossit, .None)
+}
+
+priv fn find_cube_targets(mut g: Game) {
+    let targets: Vec<MobjId> = []
+    for thinker in g.order {
+        let .Mobj(id) = thinker else { continue }
+        let m: view Mobj = g.mobjs[id.index.to_u64()]
+        if m.kind == .CubeTarget && !m.removed { targets.push(id) }
+    }
+    g.level.cube_targets = targets
+}
+
+/// Sends a cube to the next place.
+@overflow(wrap)
+priv fn spit_cube(mut g: Game, id: MobjId) {
+    g.leftovers.spat_cube = !g.leftovers.spat_cube
+    if g.skill <= 2 && !g.leftovers.spat_cube { return }
+    // A save does not keep the places. v1.9 then goes on with those that it remembers, which are other objects by now,
+    // and crashes if it does not remember any.
+    if g.level.cube_targets.is_empty() && g.leftovers.brain_woke { find_cube_targets(mut g) }
+    if g.level.cube_targets.is_empty() {
+        g.refused = "a cube has no place to fly to"
+        return
+    }
+    // The number can be that of an earlier level with more of them.
+    let goal = g.level.cube_targets[g.leftovers.next_cube % g.level.cube_targets.len()]
+    g.leftovers.next_cube = (g.leftovers.next_cube + 1) % g.level.cube_targets.len()
+    let cube = throw_missile(mut g, id, .Some(goal), .FlyingCube).index.to_u64()
+    g.mobjs[cube].target = .Some(goal)
+
+    let way = g.mobjs[goal.index.to_u64()].y - g.mobjs[id.index.to_u64()].y
+    // It counts the states of the cube, which last 3 tics each.
+    g.mobjs[cube].reaction = way / g.mobjs[cube].momy / 3
+    start_sound(mut g, .Bospit, .None)
+}
+
+/// Turns a cube that has arrived into a monster, which kills whoever stands there. One that a loaded game has made
+/// forget its place takes the middle of the map.
+priv fn fly_cube(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    g.mobjs[at].reaction -= 1
+    if g.mobjs[at].reaction != 0 { return }
+    let x: i32 = 0
+    let y: i32 = 0
+    let z: i32 = 0
+    if g.mobjs[at].target is .Some(goal) {
+        let place: view Mobj = g.mobjs[goal.index.to_u64()]
+        x = place.x
+        y = place.y
+        z = place.z
+    }
+    let flame = spawn_mobj(mut g, x, y, .CubeFlame)
+    g.mobjs[flame.index.to_u64()].z = z
+    start_sound(mut g, .Telept, .Mobj(flame))
+
+    let drawn = random(mut g)
+    let kind: Kind = .Bruiser
+    for (below, one) in CUBE_KINDS {
+        if drawn < below {
+            kind = one
+            break
+        }
+    }
+    let monster = spawn_mobj(mut g, x, y, kind)
+    let new = monster.index.to_u64()
+    g.mobjs[new].z = z
+    if find_player(mut g, monster, true) { set_mobj_state(mut g, monster, KINDS[kind.index()].see) }
+    let at_x = g.mobjs[new].x
+    let at_y = g.mobjs[new].y
+    if clear_destination(mut g, monster, at_x, at_y) {
+        // It arrives where it stands, which puts it in front in its lists.
+        unlink(mut g, monster)
+        let sector = g.mobjs[new].sector.index.to_u64()
+        g.mobjs[new].floor = g.level.sectors[sector].floor
+        g.mobjs[new].ceiling = g.level.sectors[sector].ceiling
+        link(mut g, monster)
+    }
+    remove_mobj(mut g, id)
+}

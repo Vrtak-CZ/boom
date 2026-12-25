@@ -1,0 +1,168 @@
+namespace play
+
+// The rules are those of docs/behaviour/damage.md.
+
+/// What a point pushes, for a mass of 1.
+priv const PUSH: i32 = 819200
+/// Nothing but armour helps against this many points.
+priv const CERTAIN_DEATH: i32 = 1000
+/// The strongest red flash.
+priv const MOST_RED: i32 = 100
+/// For how many of its decisions a monster stays with whoever hurt it.
+priv const GRUDGE: i32 = 100
+
+/// Takes health from an object. `by` is what hit it, and `source` is who is to blame.
+priv fn damage_mobj(mut g: Game, id: MobjId, by: Option<MobjId>, source: Option<MobjId>, damage: i32) {
+    let at = id.index.to_u64()
+    if !g.mobjs[at].flags.shootable || g.mobjs[at].health <= 0 { return }
+    let info: view KindInfo = KINDS[g.mobjs[at].kind.index()]
+    if g.mobjs[at].flags.skull_fly {
+        g.mobjs[at].momx = 0
+        g.mobjs[at].momy = 0
+        g.mobjs[at].momz = 0
+    }
+    let owner = g.mobjs[at].player
+    let points = if owner is .Some(_) && g.skill == 1 { damage / 2 } else { damage }
+    if by is .Some(cause) && !g.mobjs[at].flags.no_clip && !holds_chainsaw(g, source) {
+        push_away(mut g, id, cause, points)
+    }
+    if owner is .Some(player) {
+        let p = player.to_u64()
+        let sector = g.mobjs[at].sector.index.to_u64()
+        if g.level.sectors[sector].special == LAST_FLOOR && points >= g.mobjs[at].health {
+            points = g.mobjs[at].health - 1
+        }
+        if points < CERTAIN_DEATH && (g.players[p].god || g.players[p].invulnerable != 0) { return }
+        points -= absorb(mut g.players[p], points)
+        g.players[p].health = std.num.max(g.players[p].health - points, 0)
+        g.players[p].attacker = source
+        g.players[p].damage_count = std.num.min(g.players[p].damage_count + points, MOST_RED)
+    }
+    g.mobjs[at].health -= points
+    if g.mobjs[at].health <= 0 {
+        kill_mobj(mut g, id, source)
+        return
+    }
+
+    if random(mut g) < info.pain_chance && !g.mobjs[at].flags.skull_fly {
+        g.mobjs[at].flags.just_hit = true
+        set_mobj_state(mut g, id, info.pain)
+    }
+    g.mobjs[at].reaction = 0
+    let .Some(culprit) = source else { return }
+    // An arch-vile always turns to the last one who hurt it, and nobody turns to an arch-vile.
+    if g.mobjs[at].threshold != 0 && g.mobjs[at].kind != .Archvile { return }
+    if culprit == id || g.mobjs[culprit.index.to_u64()].kind == .Archvile { return }
+    g.mobjs[at].target = source
+    g.mobjs[at].threshold = GRUDGE
+    // A monster that stands in its second state sleeps on.
+    if g.mobjs[at].state == info.spawn && info.see is .Some(_) { set_mobj_state(mut g, id, info.see) }
+}
+
+priv fn holds_chainsaw(g: Game, source: Option<MobjId>) -> bool {
+    let .Some(id) = source else { return false }
+    let .Some(player) = g.mobjs[id.index.to_u64()].player else { return false }
+    g.players[player.to_u64()].weapon == .Chainsaw
+}
+
+/// Pushes an object away from what hit it. One that falls from high above can fall forwards.
+@overflow(wrap)
+priv fn push_away(mut g: Game, id: MobjId, by: MobjId, points: i32) {
+    let at = id.index.to_u64()
+    let cause: view Mobj = g.mobjs[by.index.to_u64()]
+    let angle = math.angle(cause.x, cause.y, g.mobjs[at].x, g.mobjs[at].y)
+    let is_above = g.mobjs[at].z - cause.z > 64 << 16
+    let strength = points * PUSH / KINDS[g.mobjs[at].kind.index()].mass
+    if points < 40 && points > g.mobjs[at].health && is_above && random(mut g) & 1 != 0 {
+        angle += HALF_TURN
+        strength *= 4
+    }
+    g.mobjs[at].momx += math.multiply(strength, math.cosine(table_index(angle)))
+    g.mobjs[at].momy += math.multiply(strength, math.SINE[table_index(angle)])
+}
+
+/// What a player's armour takes of a damage. It is gone with its last point.
+priv fn absorb(mut p: Player, points: i32) -> i32 {
+    if p.armor_class == 0 { return 0 }
+    let saved = points / (if p.armor_class == 1 { 3 } else { 2 })
+    if p.armor <= saved {
+        saved = p.armor
+        p.armor_class = 0
+    }
+    p.armor -= saved
+    saved
+}
+
+/// Turns an object into a corpse. A monster counts, and may leave something.
+priv fn kill_mobj(mut g: Game, id: MobjId, source: Option<MobjId>) {
+    let at = id.index.to_u64()
+    let kind = g.mobjs[at].kind
+    g.mobjs[at].flags.shootable = false
+    g.mobjs[at].flags.float = false
+    g.mobjs[at].flags.skull_fly = false
+    if kind != .Skull { g.mobjs[at].flags.no_gravity = false }
+    g.mobjs[at].flags.corpse = true
+    g.mobjs[at].flags.dropoff = true
+    g.mobjs[at].height >>= 2
+    if g.mobjs[at].flags.count_kill { count_kill(mut g, source) }
+    if g.mobjs[at].player is .Some(player) {
+        let p = player.to_u64()
+        let killer: Option<u8> = if source is .Some(culprit) { g.mobjs[culprit.index.to_u64()].player } else { .Some(player) }
+        if killer is .Some(scorer) { g.players[scorer.to_u64()].frags[p] += 1 }
+        g.mobjs[at].flags.solid = false
+        g.players[p].state = .Dead
+        if p == g.viewpoint { g.local_death = true }
+        set_sprite_state(mut g, p, WEAPON, .Some(WEAPONS[g.players[p].weapon.index()].down))
+    }
+
+    let info: view KindInfo = KINDS[kind.index()]
+    let falls_apart = info.xdeath is .Some(_) && g.mobjs[at].health < -info.health
+    set_mobj_state(mut g, id, if falls_apart { info.xdeath } else { info.death })
+    vary_tics(mut g, id)
+
+    let left: Kind = match kind {
+        .Possessed | .SsGuard => .Clip
+        .Chaingunner => .Chaingun
+        .Shotguy => .Shotgun
+        _ => return
+    }
+    let item = spawn_mobj(mut g, g.mobjs[at].x, g.mobjs[at].y, left)
+    g.mobjs[item.index.to_u64()].flags.dropped = true
+}
+
+/// A single player also gets the kills that nobody or a monster made.
+priv fn count_kill(mut g: Game, source: Option<MobjId>) {
+    if source is .Some(culprit) && g.mobjs[culprit.index.to_u64()].player is .Some(killer) {
+        g.players[killer.to_u64()].kills += 1
+    } else if !g.multiplayer {
+        g.players[0].kills += 1
+    }
+}
+
+/// Hurts everything around an object that can see it, whether or not it is as high or as low.
+@overflow(wrap)
+priv fn blast(mut g: Game, center: MobjId, source: Option<MobjId>, damage: i32) {
+    let x = g.mobjs[center.index.to_u64()].x
+    let y = g.mobjs[center.index.to_u64()].y
+    let near = blocks_around(Bounds { top: y, bottom: y, left: x, right: x }, g.level.blockmap, damage << 16)
+    // Row by row, unlike the test of a place.
+    for row in near.bottom..=near.top {
+        for column in near.left..=near.right {
+            let objects = search_block(mut g, column, row)
+            while next_object(mut g, mut objects) is .Some(other) {
+                blast_mobj(mut g, other, center, source, damage)
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn blast_mobj(mut g: Game, id: MobjId, center: MobjId, source: Option<MobjId>, damage: i32) {
+    let m: view Mobj = g.mobjs[id.index.to_u64()]
+    let from: view Mobj = g.mobjs[center.index.to_u64()]
+    if !m.flags.shootable || is_huge(m.kind) { return }
+    let away = std.num.max(math.magnitude(m.x - from.x), math.magnitude(m.y - from.y))
+    let distance = std.num.max((away - m.radius) >> 16, 0)
+    if distance >= damage || !sees(g.level, m, from) { return }
+    damage_mobj(mut g, id, .Some(center), source, damage - distance)
+}

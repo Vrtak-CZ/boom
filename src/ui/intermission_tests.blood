@@ -1,0 +1,54 @@
+namespace ui
+
+/// Runs tics without a press until the first part of the results is over. Gives how many it takes and the number.
+priv fn first_part(kills: i32, total: i32) -> (u64, i32) {
+    let g = play.Game {}
+    g.players[0].kills = kills
+    g.level.kills = total
+    let i = Intermission.new()
+    i.start(g, 1, 1, 2)
+    while i.part == 0 { i.turn(mut g, [play.Command {}; 4]) }
+    (i.tic - PART_PAUSE, i.parts[0].numbers[0])
+}
+
+test "a number takes two more in each tic, up to a goal that can be above 100" {
+    assert first_part(0, 0) == (1, 0)
+    assert first_part(1, 100) == (1, 1)
+    assert first_part(1, 50) == (2, 2)
+    assert first_part(7, 7) == (51, 100)
+    assert first_part(3, 2) == (76, 150)
+}
+
+/// The colours of the row in which a time that ends at column 40 is drawn. The digits are 0 to 9, two columns wide.
+priv fn time_pixels(time: i32) -> Vec<u8> fails { Error } {
+    let names: Vec<str> = ["WINUM$i" for i in 0u64..10]
+    names.push("WICOLON")
+    names.push("WISUCKS")
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"PWAD")
+    data.push_u32_le(names.len().to_u32())
+    data.push_u32_le(12 + names.len().to_u32() * 27)
+    // Two columns with the same post.
+    for i in 0..names.len() {
+        data.push_bytes([2, 0, 1, 0, 0, 0, 0, 0, 16, 0, 0, 0, 16, 0, 0, 0, 0, 1, 0, i.to_u8() + 20, 0, 255, 0, 0, 0, 0, 0])
+    }
+    for i in 0..names.len() {
+        data.push_u32_le(12 + i.to_u32() * 27)
+        data.push_u32_le(27)
+        data.push_bytes(std.bytes.of_str(names[i]))
+        for _ in names[i].len()..8 { data.push_byte(0) }
+    }
+    let w = wad.Wad.new()
+    w.add(data.into_vec()) catch { _ => assert false }
+    let screen = draw.blank_screen()
+    draw_time(mut screen, w, 40, 0, time)?
+    screen[28..42].to_vec()
+}
+
+test "a time has minutes from 60 seconds on, and is only a word after 59:59" {
+    assert time_pixels(-1)? == [0u8; 14].to_vec()
+    assert time_pixels(5)? == [0, 0, 0, 0, 0, 0, 30, 30, 20, 20, 25, 25, 0, 0]
+    assert time_pixels(60)? == [0, 0, 20, 20, 21, 21, 30, 30, 20, 20, 20, 20, 0, 0]
+    assert time_pixels(3599)? == [0, 0, 25, 25, 29, 29, 30, 30, 25, 25, 29, 29, 0, 0]
+    assert time_pixels(3600)? == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31, 31, 0, 0]
+}

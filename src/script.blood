@@ -1,0 +1,137 @@
+namespace boom
+
+/// In one tic, including `end`.
+priv const MOST_EVENTS: u64 = 60
+
+/// An input script, see `docs/trace.md`.
+priv struct Script {
+    priv events: Vec<Timed> = []
+    /// The tic of the `end` line.
+    priv tics: i32 = 0
+}
+
+@derive(Copy)
+priv struct Timed {
+    priv tic: i32
+    priv event: Event
+}
+
+@derive(Copy, Eq, Show)
+priv enum Event {
+    Down(Key)
+    Up(Key)
+    Mouse { x: i32, y: i32 }
+    /// Players count from 1.
+    Command { player: i32, command: play.Command }
+}
+
+priv fn read_script(text: str) -> Script fails { Error } {
+    if !text.ends_with("\n") { fail Error { message: "no line feed at the end" } }
+    let script = Script {}
+    let lines = text.split("\n")
+    let last = lines.len() - 2
+    for at in 0..=last {
+        read_line(mut script, lines[at], at == last) catch {
+            Error { message } => fail Error { message: "line ${at + 1}: $message" }
+        }
+    }
+    script
+}
+
+priv fn read_line(mut script: Script, line: str, last: bool) fails { Error } {
+    let words = line.split(" ")
+    let tic = ranged(words[0], 1, std.i32.MAX)?
+    if tic < script.tics { fail Error { message: "the tic falls" } }
+    script.tics = tic
+    let first = script.events.len()
+    while first > 0 && script.events[first - 1].tic == tic { first -= 1 }
+    let earlier = script.events.len() - first
+    if earlier >= MOST_EVENTS { fail Error { message: "more than $MOST_EVENTS events in a tic" } }
+
+    let name = if words.len() > 1 { words[1] } else { "" }
+    let count: u64 = match name {
+        "end" => 2
+        "down" | "up" => 3
+        "mouse" => 4
+        "cmd" => 7
+        _ => fail Error { message: "unknown event" }
+    }
+    if words.len() != count { fail Error { message: "wrong number of words" } }
+    if (name == "end") != last { fail Error { message: "`end` must be the last line, once" } }
+    if last { return }
+    let event: Event = match name {
+        "down" => .Down(key(words[2])?)
+        "up" => .Up(key(words[2])?)
+        "mouse" => .Mouse {
+            x: ranged(words[2], -32768, 32767)?
+            y: ranged(words[3], -32768, 32767)?
+        }
+        _ => .Command {
+            player: ranged(words[2], 1, 4)?
+            command: play.Command {
+                forward: ranged(words[3], -128, 127)?.to_i8()
+                side: ranged(words[4], -128, 127)?.to_i8()
+                turn: ranged(words[5], -32768, 32767)?.to_i16()
+                buttons: ranged(words[6], 0, 255)?.to_u8()
+            }
+        }
+    }
+    for at in first..script.events.len() {
+        let twice = match (script.events[at].event, event) {
+            (.Mouse { .. }, .Mouse { .. }) => true
+            (.Command { player: a, .. }, .Command { player: b, .. }) => a == b
+            _ => false
+        }
+        if twice { fail Error { message: "a second `$name` in this tic" } }
+    }
+    script.events.push(Timed { tic: tic, event: event })
+}
+
+priv fn ranged(word: str, low: i32, high: i32) -> i32 fails { Error } {
+    let number = value(word)?
+    if number < low || number > high { fail Error { message: "$number is out of range" } }
+    number
+}
+
+priv fn key(name: str) -> Key fails { Error } {
+    if name.len() == 1 {
+        let c = name.byte(0)
+        if c >= 'a' && c <= 'z' { return .Letter(c) }
+        if c >= '0' && c <= '9' { return .Digit(c - '0') }
+    }
+    match name {
+        "up" => .Up
+        "down" => .Down
+        "left" => .Left
+        "right" => .Right
+        "ctrl" => .Ctrl
+        "shift" => .Shift
+        "alt" => .Alt
+        "space" => .Space
+        "enter" => .Enter
+        "escape" => .Escape
+        "tab" => .Tab
+        "backspace" => .Backspace
+        "pause" => .Pause
+        "minus" => .Minus
+        "equals" => .Equals
+        "comma" => .Comma
+        "period" => .Period
+        "slash" => .Slash
+        "semicolon" => .Semicolon
+        "quote" => .Quote
+        "leftbracket" => .LeftBracket
+        "rightbracket" => .RightBracket
+        "backslash" => .Backslash
+        "backquote" => .Backquote
+        "mouse1" => .Mouse(1)
+        "mouse2" => .Mouse(2)
+        "mouse3" => .Mouse(3)
+        _ => {
+            for number in 1u8..=12 {
+                if name == "f$number" { return .Function(number) }
+            }
+            fail Error { message: "unknown key '$name'" }
+        }
+    }
+}

@@ -1,0 +1,26 @@
+[tools]
+"github:anomalyco/blood" = "0.0.23"
+
+[tasks.start]
+description = "Build Boom and start the game"
+run = ["blood build -o build/boom", "build/boom"]
+
+[tasks.tools]
+description = "Build the tools that check Boom"
+dir = "tools"
+run = ["blood pkg fetch", "blood build -o ../build/tools"]
+
+[tasks.check]
+description = "Check the sources, and run the unit tests"
+depends = "tools"
+run = "build/tools check"
+
+[tasks.scenarios]
+description = "Compare Boom with the reference on every scenario"
+depends = "tools"
+run = "build/tools scenarios"
+
+[tasks.test-tools]
+description = "Test the comparison itself"
+depends = "tools"
+run = "build/tools test-tools"

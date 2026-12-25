@@ -1,0 +1,172 @@
+namespace play
+
+/// How many deathmatch starts and scrolling lines v1.9 has room for.
+priv const MOST_STARTS: u64 = 10
+priv const MOST_SCROLLERS: u64 = 64
+
+/// The special of a line whose front texture moves.
+priv const SCROLLING: i32 = 48
+
+/// Starts a level with the players as they are. See `docs/behaviour/level-start.md`.
+///
+/// `play_sounds` has to run before it, because it changes what the sounds of the last tic look at.
+pub fn setup_level(mut g: Game, w: wad.Wad, map: str) fails { Error } {
+    g.last_listener = listener(g)
+    for player in mut g.players {
+        if player.state is .Dead { player.state = .Reborn }
+        player.mobj = .None
+        player.frags = [0, 0, 0, 0]
+        player.kills = 0
+        player.items = 0
+        player.secrets = 0
+        if player.attacker is .Some(_) { player.attacker = .Some(GONE) }
+    }
+    g.players[g.viewpoint].view_z = 1
+    // Between two levels a pause stops nothing.
+    g.paused = false
+    g.sounds.push(.StopAll)
+    clear_order(mut g)
+    for player in 0u64..4 {
+        if g.level.player_starts[player] is .Some(start) { g.last_starts[player] = .Some(start) }
+    }
+    let animated = g.level.animated
+    g.level = level(w, g.textures, map)?
+    g.level.animated = animated
+    g.level.time_left = g.time_limit
+    let .Some(start) = w.find(std.bytes.of_str(map)) else { fail .MissingMap }
+    spawn_things(mut g, things(bytes(w, start + 1)?))?
+    spawn_specials(mut g)?
+}
+
+/// Forgets all objects and movers.
+priv fn clear_order(mut g: Game) {
+    g.mobjs.clear()
+    g.order.clear()
+    g.doors.clear()
+    g.floors.clear()
+    g.lifts.clear()
+    g.ceilings.clear()
+    g.blinks.clear()
+    g.strobes.clear()
+    g.glows.clear()
+    g.fires.clear()
+}
+
+priv fn spawn_things(mut g: Game, things: Vec<Thing>) fails { Error } {
+    for i in 0..things.len() {
+        // v1.9 leaves out the rest of the map too.
+        if !g.doom2 && is_doom2_only(things[i].number) { break }
+        spawn_map_thing(mut g, things[i], i)?
+    }
+    for player in 0u64..4 {
+        if !g.playing[player] { continue }
+        if g.rules != .Cooperative {
+            spawn_in_deathmatch(mut g, player)?
+        } else if g.level.player_starts[player] is .None {
+            fail .MissingStart(player + 1)
+        }
+    }
+}
+
+priv fn is_doom2_only(number: i32) -> bool {
+    number >= 64 && number <= 69 || number == 71 || number == 84 || number == 88 || number == 89
+}
+
+priv fn spawn_map_thing(mut g: Game, thing: Thing, index: u64) fails { Error } {
+    if thing.number == 11 {
+        if g.level.deathmatch_starts.len() < MOST_STARTS { g.level.deathmatch_starts.push(thing) }
+        return
+    }
+    if thing.number <= 0 { return }
+    if thing.number <= 4 {
+        let player = (thing.number - 1).to_u64()
+        g.level.player_starts[player] = .Some(thing)
+        if g.rules == .Cooperative && g.playing[player] { spawn_player(mut g, player, thing) }
+        return
+    }
+    if g.nothings { return }
+    // v1.9 asks only for the second player.
+    if thing.options & 16 != 0 && !g.multiplayer { return }
+    // Nothing has a bit for skill 0, which only `-skill` can choose.
+    let skill_bit = if g.skill == 0 { 0 } else if g.skill <= 2 { 1 } else if g.skill == 3 { 2 } else { 4 }
+    if thing.options & skill_bit == 0 { return }
+    let .Some(row) = KINDS.find_index({ info => info.number == .Some(thing.number) }) else {
+        fail .UnknownThing(index)
+    }
+    let kind: Kind = std.arena.Ordinal.of(row)
+    let flags = KINDS[row].flags
+    if g.rules != .Cooperative && flags.nodeathmatch { return }
+    if g.nomonsters && (flags.count_kill || kind == .Skull) { return }
+
+    let at = spawn_mobj(mut g, thing.x << 16, thing.y << 16, kind).index.to_u64()
+    let length = g.mobjs[at].tics
+    if length > 0 { g.mobjs[at].tics = 1 + random(mut g) % length }
+    if flags.count_kill { g.level.kills += 1 }
+    if flags.count_item { g.level.items += 1 }
+    g.mobjs[at].angle = thing_angle(thing)
+    g.mobjs[at].flags.ambush = thing.options & 8 != 0
+    g.mobjs[at].spot = thing
+}
+
+/// Whole eighths of a turn, rounded towards 0.
+priv fn thing_angle(thing: Thing) -> u32 { (thing.angle / 45).to_u32() << 29 }
+
+/// Tries random starts until one is free, or the player's own after 20.
+priv fn spawn_in_deathmatch(mut g: Game, player: u64) fails { Error } {
+    let count = g.level.deathmatch_starts.len()
+    if count < 4 { fail .FewDeathmatchStarts }
+    for _ in 0..20 {
+        let pick = random(mut g).to_u64() % count
+        if is_free(g, player, g.level.deathmatch_starts[pick])? {
+            spawn_player(mut g, player, g.level.deathmatch_starts[pick])
+            return
+        }
+    }
+    let .Some(thing) = known_start(mut g, player) else { fail .MissingStart(player + 1) }
+    spawn_player(mut g, player, thing)
+}
+
+/// Whether no player before this one starts here. v1.9 reads other memory if one of them is not in
+/// the game.
+priv fn is_free(g: Game, player: u64, thing: Thing) -> bool fails { Error } {
+    for other in 0..player {
+        let .Some(id) = g.players[other].mobj else { fail .MissingPlayer(other + 1) }
+        let body: view Mobj = g.mobjs[id.index.to_u64()]
+        if body.x == thing.x << 16 && body.y == thing.y << 16 { return false }
+    }
+    true
+}
+
+/// Starts the lights and timed doors, and finds the scrolling lines.
+priv fn spawn_specials(mut g: Game) fails { Error } {
+    for i in 0..g.level.sectors.len() {
+        let id = SectorId { index: i.to_u32() }
+        let special = g.level.sectors[i].special
+        match special {
+            1 => spawn_blink(mut g, id)
+            2 | 4 => {
+                let left = 1 + (random(mut g) & 7)
+                spawn_strobe(mut g, id, FAST_DARK, left)
+            }
+            3 => {
+                let left = 1 + (random(mut g) & 7)
+                spawn_strobe(mut g, id, SLOW_DARK, left)
+            }
+            8 => spawn_glow(mut g, id)
+            9 => g.level.secrets += 1
+            10 => spawn_closing_door(mut g, id)
+            12 => spawn_strobe(mut g, id, SLOW_DARK, 1)
+            13 => spawn_strobe(mut g, id, FAST_DARK, 1)
+            14 => spawn_delayed_door(mut g, id)
+            17 => add_fire(mut g, id)
+            _ => continue
+        }
+        // These two act on players who stand there.
+        if special != 4 && special != 9 { g.level.sectors[i].special = 0 }
+    }
+    for i in 0..g.level.lines.len() {
+        if g.level.lines[i].special != SCROLLING { continue }
+        if g.level.scrollers.len() == MOST_SCROLLERS { fail .ManyScrollers }
+        g.level.scrollers.push(LineId { index: i.to_u32() })
+    }
+}

@@ -1,0 +1,144 @@
+namespace play
+
+/// The lumps of a square room, in their order after the map's name, by the place of each.
+priv const LINES: u64 = 2
+priv const SIDES: u64 = 3
+priv const VERTICES: u64 = 4
+priv const SEGS: u64 = 5
+priv const SUBSECTORS: u64 = 6
+priv const NODES: u64 = 7
+priv const SECTORS: u64 = 8
+priv const REJECT: u64 = 9
+priv const BLOCKMAP: u64 = 10
+
+priv fn words(numbers: [u16]) -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    for number in numbers { data.push_u16_le(number) }
+    data.into_vec()
+}
+
+priv fn room() -> Vec<Vec<u8>> {
+    let side = std.bytes.Bytes.new()
+    side.push_bytes(b"\0\0\0\0-\0\0\0\0\0\0\0-\0\0\0\0\0\0\0WALL\0\0\0\0\0\0")
+    let sector = std.bytes.Bytes.new()
+    sector.push_bytes(b"\0\0\x80\0FLOOR\0\0\0FLOOR\0\0\0\0\0\0\0\0\0")
+    let none: u16 = 0xffff
+    [
+        []
+        []
+        words([0, 1, 1, 0, 0, 0, none, 1, 2, 1, 0, 0, 0, none])
+        side.into_vec()
+        words([0, 0, 0, 64, 64, 64])
+        words([0, 1, 0x4000, 0, 0, 0, 1, 2, 0, 1, 0, 0])
+        words([2, 0])
+        words([0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0x8000, 0x8000])
+        sector.into_vec()
+        [0]
+        words([0, 0, 1, 1, 5, 0, 1, none])
+    ]
+}
+
+/// A WAD file with these lumps, of which only the first has a name that matters.
+priv fn wad_of(name: [u8; 8], lumps: Vec<Vec<u8>>) -> wad.Wad {
+    let data = std.bytes.Bytes.new()
+    let directory = std.bytes.Bytes.new()
+    data.push_bytes(b"PWAD")
+    data.push_u32_le(lumps.len().to_u32() + 1)
+    let size: u64 = 12
+    for lump in lumps { size += lump.len() }
+    data.push_u32_le(size.to_u32())
+    directory.push_bytes(b"\0\0\0\0\0\0\0\0FLOOR\0\0\0")
+    for i in 0..lumps.len() {
+        directory.push_u32_le(data.len().to_u32())
+        directory.push_u32_le(lumps[i].len().to_u32())
+        directory.push_bytes(if i == 0 { name } else { b"ANYNAME\0" })
+        data.push_bytes(lumps[i])
+    }
+    data.push_bytes(directory)
+    let w = wad.Wad.new()
+    w.add(data.into_vec()) catch { _ => assert false }
+    w
+}
+
+priv fn load(lumps: Vec<Vec<u8>>) -> Level fails { Error } {
+    level(wad_of(b"MAP01\0\0\0", lumps), [b"FIRST\0\0\0", b"WALL\0\0\0\0", b"WALL\0\0\0\0"], "MAP01")?
+}
+
+/// The error after one 16-bit number of a lump is changed.
+priv fn error_with(lump: u64, at: u64, value: u16) -> Option<Error> {
+    let lumps = room()
+    lumps[lump][at * 2] = value.to_u8()
+    lumps[lump][at * 2 + 1] = (value >> 8).to_u8()
+    (try load(lumps)).err()
+}
+
+test "a room loads, and the first texture with a name counts" {
+    let l = load(room())?
+    assert l.lines.len() == 2
+    assert l.sides[0].middle.index == 1
+    assert l.sides[0].upper.index == 0
+}
+
+test "a number that points past its list is a named error" {
+    assert error_with(LINES, 7, 3) == .Some(.BadLine(1))
+    assert error_with(LINES, 8, 0x8000) == .Some(.BadLine(1))
+    assert error_with(LINES, 5, 1) == .Some(.BadLine(0))
+    assert error_with(LINES, 5, 0xffff) == .Some(.BadLine(0))
+    assert error_with(LINES, 6, 1) == .Some(.BadLine(0))
+    assert error_with(LINES, 6, 0xfffe) == .Some(.BadLine(0))
+    assert error_with(SIDES, 14, 1) == .Some(.BadSide(0))
+    assert error_with(SIDES, 10, 0x41) == .Some(.UnknownTexture(0))
+    assert error_with(SECTORS, 2, 0x41) == .Some(.UnknownFlat(0))
+    assert error_with(SECTORS, 6, 0x41) == .Some(.UnknownFlat(0))
+    assert error_with(SEGS, 6, 3) == .Some(.BadSeg(1))
+    assert error_with(SEGS, 7, 3) == .Some(.BadSeg(1))
+    assert error_with(SEGS, 9, 2) == .Some(.BadSeg(1))
+    assert error_with(SEGS, 10, 2) == .Some(.BadSeg(1))
+    assert error_with(SEGS, 10, 1) == .Some(.BadSeg(1))
+    assert error_with(SUBSECTORS, 0, 3) == .Some(.BadSubsector(0))
+    assert error_with(SUBSECTORS, 1, 2) == .Some(.BadSubsector(0))
+    assert error_with(SUBSECTORS, 1, 1) == .Some(.BadSubsector(0))
+    assert error_with(NODES, 12, 1) == .Some(.BadNode(0))
+    assert error_with(NODES, 13, 0x8001) == .Some(.BadNode(0))
+    assert error_with(BLOCKMAP, 2, 0xffff) == .Some(.BadBlockmap)
+    assert error_with(BLOCKMAP, 3, 0xffff) == .Some(.BadBlockmap)
+    assert error_with(BLOCKMAP, 2, 5) == .Some(.BadBlockmap)
+    assert error_with(BLOCKMAP, 4, 8) == .Some(.BadBlock(0))
+    assert error_with(BLOCKMAP, 6, 2) == .Some(.BadBlock(0))
+    assert error_with(BLOCKMAP, 7, 0) == .Some(.BadBlock(0))
+}
+
+test "the number of a record is signed, so those past 32,767 cannot be named" {
+    let lumps = room()
+    while lumps[VERTICES].len() < 40000 * 4 { lumps[VERTICES].push(0) }
+    lumps[LINES][0] = 0xff
+    lumps[LINES][1] = 0x7f
+    assert load(lumps)?.lines[0].from.index == 0x7fff
+    lumps[LINES][0] = 0
+    lumps[LINES][1] = 0x80
+    assert (try load(lumps)).err() == .Some(.BadLine(0))
+}
+
+test "a reject table that is too long is cut" {
+    let lumps = room()
+    lumps[REJECT] = [1, 2]
+    assert load(lumps)?.reject == [1]
+}
+
+test "a lump cut at any byte never traps" {
+    for lump in LINES..BLOCKMAP + 1 {
+        for size in 0..room()[lump].len() {
+            let lumps = room()
+            lumps[lump].truncate(size)
+            // A short reject table is filled up, and a map with one subsector needs no nodes.
+            assert (try load(lumps)).is_err() == (lump != REJECT && lump != NODES)
+        }
+    }
+}
+
+test "a missing map and one at the end of the directory are named errors" {
+    let lumps = room()
+    assert (try level(wad_of(b"MAP01\0\0\0", lumps), [], "MAP02")).err() == .Some(.MissingMap)
+    lumps.truncate(BLOCKMAP)
+    assert (try load(lumps)).err() == .Some(.MissingLump)
+}

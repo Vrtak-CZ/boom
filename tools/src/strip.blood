@@ -1,0 +1,34 @@
+namespace strip
+
+pub const HELP: str = """
+Prints the hash of docs/trace.md for a screen of 320 x 200 bytes where only one rectangle counts.
+
+    build/tools strip SCREEN X Y WIDTH HEIGHT
+"""
+
+/// The hash with 0 for all pixels outside the rectangle.
+pub fn hash(screen: [u8], left: i64, top: i64, width: i64, height: i64) -> str {
+    let kept: Vec<u8> = Vec.with_capacity(screen.len())
+    for at in 0..screen.len() {
+        let x = (at % 320).to_i64()
+        let y = (at / 320).to_i64()
+        kept.push(if x >= left && x - left < width && y >= top && y - top < height { screen[at] } else { 0 })
+    }
+    fnv(kept)
+}
+
+/// The hash of docs/trace.md.
+@overflow(wrap)
+pub fn fnv(data: [u8]) -> str {
+    let value: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in data { value = (value ^ byte.to_u64()) * 0x100_0000_01b3 }
+    std.text.fmt_hex_u64(value, 16)
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 5 { fail tools.usage(HELP) }
+    let screen = files.read(args[0])?
+    let place: Vec<i64> = []
+    for text in args[1..] { place.push(std.num.parse_i64(text) catch { _ => fail tools.usage(HELP) }) }
+    files.print("${hash(screen, place[0], place[1], place[2], place[3])}\n")?
+}

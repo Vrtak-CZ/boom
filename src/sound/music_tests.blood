@@ -1,0 +1,72 @@
+namespace sound
+
+priv fn error_of(data: [u8]) -> Option<Error> {
+    (try music(data)).err()
+}
+
+priv fn mus_error(score: [u8]) -> Option<Error> {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"MUS\x1a\0\0\x10\0\0\0\0\0\0\0\0\0")
+    data.push_bytes(score)
+    error_of(data)
+}
+
+/// A MIDI file whose only track has these events.
+priv fn midi_file(size: u32, format: u16, tracks: u16, events: [u8]) -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"MThd")
+    data.push_u32_be(size)
+    for number in [format, tracks, 96] { data.push_u16_be(number) }
+    data.push_bytes(b"MTrk\0\0\0\0")
+    data.push_bytes(events)
+    data.into_vec()
+}
+
+priv fn midi_error(events: [u8]) -> Option<Error> {
+    error_of(midi_file(6, 1, 1, events))
+}
+
+priv const NOTE_AND_END: [u8; 8] = [0, 0x90, 40, 64, 0, 0xff, 0x2f, 0]
+
+test "a lump that is neither MUS nor MIDI, or has a broken header, is a named error" {
+    assert error_of([]) == .Some(.Truncated)
+    assert error_of(b"MUS\x1a\0\0\x08\0\x60\0\0\0\0\0\0") == .Some(.Truncated)
+    assert error_of(b"MUS\x1b\0\0\x08\0\x60\0\0\0\0\0\0\0") == .Some(.BadMagic)
+    assert error_of(b"MUS\x1a\0\0\xff\xff\0\0\0\0\0\0\0\0") == .Some(.MissingEnd)
+    assert error_of(midi_file(5, 1, 1, NOTE_AND_END)) == .Some(.BadHeader)
+    assert error_of(midi_file(7, 1, 1, NOTE_AND_END)) == .Some(.BadHeader)
+    assert error_of(midi_file(6, 2, 1, NOTE_AND_END)) == .Some(.BadHeader)
+    assert error_of(midi_file(6, 1, 0, NOTE_AND_END)) == .Some(.BadHeader)
+    assert error_of(midi_file(6, 1, 2, NOTE_AND_END)) == .Some(.Truncated)
+}
+
+test "a broken MUS score is a named error" {
+    assert mus_error([0x90, 40, 5, 0x00, 40, 0x60]) == .None
+    assert mus_error([]) == .Some(.MissingEnd)
+    assert mus_error([0x90, 40, 5]) == .Some(.MissingEnd)
+    assert mus_error([0x10]) == .Some(.EventPastEnd)
+    assert mus_error([0x10, 0xa8]) == .Some(.EventPastEnd)
+    assert mus_error([0x40, 3]) == .Some(.EventPastEnd)
+    assert mus_error([0x90, 40, 0x81]) == .Some(.EventPastEnd)
+    assert mus_error([0x50, 0x60]) == .Some(.BadEvent)
+    assert mus_error([0x70, 0x60]) == .Some(.BadEvent)
+    assert mus_error([0x30, 15, 0x60]) == .Some(.BadEvent)
+    assert mus_error([0x40, 15, 0, 0x60]) == .Some(.BadEvent)
+}
+
+test "a broken MIDI track is a named error" {
+    assert midi_error(NOTE_AND_END) == .None
+    assert midi_error([]) == .Some(.MissingEnd)
+    assert midi_error([0, 0x90, 40, 64]) == .Some(.MissingEnd)
+    assert midi_error([0]) == .Some(.EventPastEnd)
+    assert midi_error([0, 0x90, 40]) == .Some(.EventPastEnd)
+    assert midi_error([0, 0xff, 0x01, 100, 0, 0xff, 0x2f, 0]) == .Some(.EventPastEnd)
+    assert midi_error([0, 40, 64, 0]) == .Some(.BadEvent)
+    assert midi_error([0, 0xf4, 0, 0]) == .Some(.BadEvent)
+    assert midi_error([0x81, 0x80, 0x80, 0x80, 0, 0xff, 0x2f, 0]) == .Some(.BadEvent)
+    // A byte between the end event and the next track, which the declared size cannot excuse.
+    let data = std.bytes.Bytes.from_vec(midi_file(6, 1, 2, NOTE_AND_END))
+    data.push_bytes(b"\0MTrk\0\0\0\0")
+    data.push_bytes(NOTE_AND_END)
+    assert error_of(data) == .Some(.BadMagic)
+}

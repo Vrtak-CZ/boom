@@ -1,0 +1,276 @@
+3 cmd 1 50 0 -400 0
+4 cmd 1 50 0 -400 0
+5 cmd 1 50 0 -400 0
+6 cmd 1 50 0 -400 0
+7 cmd 1 50 0 -400 0
+8 cmd 1 50 0 -400 0
+9 cmd 1 50 0 -400 0
+10 cmd 1 50 0 -400 0
+11 cmd 1 50 0 -400 0
+12 cmd 1 50 0 -400 0
+13 cmd 1 50 0 -400 0
+14 cmd 1 50 0 -400 0
+15 cmd 1 50 0 -400 0
+16 cmd 1 50 0 -400 0
+17 cmd 1 50 0 -400 0
+18 cmd 1 50 0 -400 0
+19 cmd 1 50 0 -400 0
+20 cmd 1 50 0 700 0
+21 cmd 1 50 0 700 0
+22 cmd 1 50 0 700 0
+23 cmd 1 50 0 700 0
+24 cmd 1 50 0 700 0
+25 cmd 1 50 0 700 0
+26 cmd 1 50 0 700 0
+27 cmd 1 50 0 700 0
+28 cmd 1 50 0 700 0
+29 cmd 1 50 0 700 0
+30 cmd 1 50 0 700 0
+31 cmd 1 50 0 700 0
+32 cmd 1 50 0 700 0
+33 cmd 1 50 0 700 0
+34 cmd 1 50 0 700 0
+35 cmd 1 50 0 700 0
+36 cmd 1 50 0 700 0
+37 cmd 1 50 0 700 0
+38 cmd 1 50 0 700 0
+39 cmd 1 50 0 700 0
+41 down tab
+43 down minus
+52 up minus
+54 down equals
+60 down minus
+66 up equals
+68 down equals
+190 up equals
+192 down g
+196 down minus
+200 cmd 1 50 20 300 0
+201 cmd 1 50 20 300 0
+202 cmd 1 50 20 300 0
+203 cmd 1 50 20 300 0
+204 cmd 1 50 20 300 0
+205 cmd 1 50 20 300 0
+206 cmd 1 50 20 300 0
+207 cmd 1 50 20 300 0
+208 cmd 1 50 20 300 0
+209 cmd 1 50 20 300 0
+210 cmd 1 50 20 300 0
+211 cmd 1 50 20 300 0
+212 cmd 1 50 20 300 0
+213 cmd 1 50 20 300 0
+214 cmd 1 50 20 300 0
+215 up minus
+215 cmd 1 50 20 300 0
+216 cmd 1 50 20 300 0
+217 cmd 1 50 20 300 0
+218 cmd 1 50 20 300 0
+219 cmd 1 50 20 300 0
+220 cmd 1 50 20 300 0
+221 cmd 1 50 20 300 0
+222 cmd 1 50 20 300 0
+223 cmd 1 50 20 300 0
+224 cmd 1 50 20 300 0
+225 cmd 1 50 20 300 0
+226 cmd 1 50 20 300 0
+227 cmd 1 50 20 300 0
+228 cmd 1 50 20 300 0
+229 cmd 1 50 20 300 0
+230 cmd 1 50 20 300 0
+231 cmd 1 50 20 300 0
+232 cmd 1 50 20 300 0
+233 cmd 1 50 20 300 0
+234 cmd 1 50 20 300 0
+235 cmd 1 50 20 300 0
+236 cmd 1 50 20 300 0
+237 cmd 1 50 20 300 0
+238 cmd 1 50 20 300 0
+239 cmd 1 50 20 300 0
+242 down f
+244 down right
+262 down left
+280 up right
+282 down m
+282 down left
+282 down up
+300 up left
+310 down m
+310 up up
+312 down down
+312 down right
+316 down minus
+330 down m
+335 up minus
+340 down right
+345 down m
+352 down m
+359 down m
+366 down m
+373 down m
+380 down m
+387 down m
+394 down m
+401 down m
+420 up right
+420 up down
+422 down 0
+425 down m
+427 down 0
+430 down 0
+433 down equals
+440 up equals
+442 down 0
+444 down f
+446 down 0
+448 down 0
+450 down 0
+452 down tab
+454 down tab
+456 down 0
+459 down tab
+462 down tab
+464 down f
+466 down left
+470 down f
+472 up left
+474 down left
+476 down f
+476 up left
+484 up left
+486 down f
+488 down c
+490 down m
+500 down i
+500 up i
+501 down d
+501 up d
+502 down d
+502 up d
+503 down t
+503 up t
+505 down equals
+506 cmd 1 25 0 -900 0
+507 cmd 1 25 0 -900 0
+508 cmd 1 25 0 -900 0
+509 cmd 1 25 0 -900 0
+510 cmd 1 25 0 -900 0
+511 cmd 1 25 0 -900 0
+512 cmd 1 25 0 -900 0
+513 cmd 1 25 0 -900 0
+514 cmd 1 25 0 -900 0
+515 cmd 1 25 0 -900 0
+516 cmd 1 25 0 -900 0
+517 cmd 1 25 0 -900 0
+518 cmd 1 25 0 -900 0
+519 cmd 1 25 0 -900 0
+520 cmd 1 25 0 -900 0
+521 cmd 1 25 0 -900 0
+522 cmd 1 25 0 -900 0
+523 cmd 1 25 0 -900 0
+524 cmd 1 25 0 -900 0
+525 cmd 1 25 0 -900 0
+526 cmd 1 25 0 -900 0
+527 cmd 1 25 0 -900 0
+528 cmd 1 25 0 -900 0
+529 cmd 1 25 0 -900 0
+530 up equals
+532 down i
+532 down d
+532 down d
+532 down t
+534 down minus
+560 up minus
+565 down i
+565 down d
+565 down i
+565 down d
+565 down d
+565 down t
+568 down i
+568 down d
+568 down d
+568 down t
+570 down escape
+572 down equals
+580 up equals
+581 down escape
+583 down pause
+585 down minus
+592 up minus
+594 down pause
+600 down i
+600 down d
+600 down b
+600 down e
+600 down h
+600 down o
+600 down l
+600 down d
+600 down a
+606 down tab
+607 down g
+608 down tab
+610 cmd 1 50 -40 200 2
+611 cmd 1 50 -40 200 2
+612 cmd 1 50 -40 200 2
+613 cmd 1 50 -40 200 2
+614 cmd 1 50 -40 200 2
+615 cmd 1 50 -40 200 2
+616 cmd 1 50 -40 200 2
+617 cmd 1 50 -40 200 2
+618 cmd 1 50 -40 200 2
+619 cmd 1 50 -40 200 2
+620 cmd 1 50 -40 200 2
+621 cmd 1 50 -40 200 2
+622 cmd 1 50 -40 200 2
+623 cmd 1 50 -40 200 2
+624 cmd 1 50 -40 200 2
+625 cmd 1 50 -40 200 2
+626 cmd 1 50 -40 200 2
+627 cmd 1 50 -40 200 2
+628 cmd 1 50 -40 200 2
+629 cmd 1 50 -40 200 2
+630 cmd 1 50 -40 200 2
+631 cmd 1 50 -40 200 2
+632 cmd 1 50 -40 200 2
+633 cmd 1 50 -40 200 2
+634 cmd 1 50 -40 200 2
+635 cmd 1 50 -40 200 2
+636 cmd 1 50 -40 200 2
+637 cmd 1 50 -40 200 2
+638 cmd 1 50 -40 200 2
+639 cmd 1 50 -40 200 2
+645 down i
+645 down d
+645 down c
+645 down l
+645 down e
+645 down v
+645 down 1
+645 down 2
+650 down tab
+655 down m
+660 down minus
+690 up minus
+692 down g
+695 down i
+695 down d
+695 down c
+695 down l
+695 down e
+695 down v
+695 down 1
+695 down 2
+700 down tab
+705 down 0
+708 down 0
+710 down i
+710 down d
+710 down c
+710 down l
+710 down e
+710 down v
+710 down 1
+710 down 1
+715 down tab
+740 end

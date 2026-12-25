@@ -1,0 +1,253 @@
+namespace cheats
+
+pub const HELP: str = """
+Writes the input scripts for docs/behaviour/cheats.md that no note has.
+
+    build/tools cheats DIR
+
+A text such as `id<up>dqd` is typed one key per tic, or all in one tic if the tic is negative. Scripts for DOOM work
+on Freedoom 1 too, unless they say so.
+"""
+
+/// A tic and a text to type, or an event of docs/trace.md after `!`.
+priv struct Part {
+    priv tic: i64
+    priv text: str
+}
+
+priv fn at(tic: i64, text: str) -> Part { Part { tic, text: text.clone() } }
+
+/// The same text in all tics from `from` to before `to`.
+priv fn held(from: i64, to: i64, text: str) -> Vec<Part> { [at(tic, text) for tic in from..to] }
+
+/// The names of the keys of a text.
+priv fn keys(text: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let to = from + 1
+        if text.byte(from) == '<' {
+            to = text.find_from(">", from) ?? from
+            result.push(text[from + 1..to].clone())
+            to += 1
+        } else {
+            let key = match text[from..to] {
+                " " => "space"
+                "," => "comma"
+                "." => "period"
+                "/" => "slash"
+                "'" => "quote"
+                ";" => "semicolon"
+                "\\" => "backslash"
+                key => key
+            }
+            result.push(key.clone())
+        }
+        from = to
+    }
+    result
+}
+
+priv fn script(mut out: Vec<files.File>, name: str, end: i64, parts: [Part]) {
+    let events: Vec<Part> = []
+    for part in parts {
+        if part.text.starts_with("!") {
+            events.push(at(part.tic, part.text[1..].clone()))
+            continue
+        }
+        let now = part.tic.abs()
+        for key in keys(part.text) {
+            // Let go in the next tic, so that digits, commas and the like do not go on.
+            let next = if part.tic < 0 { now } else { now + 1 }
+            events.push(at(now, "down $key"))
+            events.push(at(next, "up $key"))
+            now = next
+        }
+    }
+    events.sort_by_key { event => event.tic }
+    let lines: Vec<str> = ["${event.tic} ${event.text}" for event in events if event.tic < end]
+    lines.push("$end end")
+    out.push(files.lines(name, lines))
+}
+
+/// The texts from tic `start` on, with a gap of 2 tics between them, and the tic after them.
+priv fn one_after_another(start: i64, texts: [str]) -> (Vec<Part>, i64) {
+    let parts: Vec<Part> = []
+    let tic = start
+    for text in texts {
+        parts.push(at(tic, text))
+        tic += keys(text).len().to_i64() + 2
+    }
+    (parts, tic)
+}
+
+/// Wrong ways to type, and what does not break a code. Some of them end with a right one, whose effect also depends on
+/// those before it.
+priv const WRONG: [str; 55] = [
+    "iiddqd", "ididdqd", "iddiddqd", "iddqdqd", "iddqqd", "idddqd", "idqd", "iddq d", "idd<up>qd", "idd<shift>qd", "idd<tab>qd",
+    "idd<tab>qd", "idd<pause>qd", "idd<pause>qd", "idd<backspace>qd", "idd<backquote>qd", "idd9qd", "iddqd", "idd<enter>qd",
+    "idd<f11>qd", "idd<f12>qd", "idd<minus>qd", "idd<equals>qd", "idd<f4>qd<escape>", "idd<f4><f1>qd<escape>",
+    "idd<f4><up><enter>qd<escape>", "idd<f4><minus>qd<escape>", "<tab>idd<minus>qd<tab>", "<tab>idd<f12>qd<tab>", "idkkfa", "idkfaidfa",
+    "idfa", "idfidfa", "idbeholdiddqd", "idbeholdidfa", "idbeholdidbeholdr", "idbeholdx", "idbeholdv", "idbeholdv", "idbbeholdr",
+    "idclip", "idmus0idspispopd", "idspispopd", "idspisspopd", "idmus0iddqd", "idmus0idbeholdl", "idclev0idkfa", "idclevxidspispopd",
+    "idclev1<up>", "idclev4iddqd", "idmusi1iddqd", "idmyppos", "idmypos", "idchhoppers", "idchoppers",
+]
+priv const USE: str = "!cmd 1 0 0 0 2"
+// What is typed at random.
+priv const CODES: str = "iddqd idfa idkfa idbehold idbeholdv idbeholds idbeholdi idbeholdr idbeholda idbeholdl idchoppers idmypos iddt"
+priv const OTHERS: str = "<up> <shift> <ctrl> <tab> <pause> <enter> <f11> <f12> <minus> <equals> <mouse1> 1 2 7 9 , . d i x"
+priv const NUMBERS: str = "36 99 3z a1 zz"
+
+/// Typed at random, but for tracks and maps that would stop the program.
+priv fn typed(mut out: Vec<files.File>, name: str, clip: str, tracks: [str], levels: str) {
+    let rng = random.Random.of_text(name)
+    let codes = CODES.split(" ")
+    let others = OTHERS.split(" ")
+    let all_tracks = edits.flat<str>([tracks.to_vec(), NUMBERS.split(" ")])
+    let maps = levels.split(" ")
+    let text: str = ""
+    while keys(text).len() < 1500 {
+        let roll = rng.fraction()
+        let track = "idmus${rng.choice(all_tracks)}"
+        let map = "idclev${rng.choice(maps)}"
+        let code = rng.choice(edits.flat<str>([codes.clone(), codes.clone(), [clip.clone(), track, map]]))
+        if roll < 0.55 {
+            text.push(code)
+        } else if roll < 0.7 {
+            text.push(code[..1 + rng.below(4)])
+        } else if roll < 0.8 {
+            let place = 1 + rng.below(3)
+            let keys: Vec<str> = [code[place..place + 1].clone()]
+            keys.append_cloned(others)
+            let between = rng.choice(keys)
+            text.push("${code[..place]}$between${code[place..]}")
+        } else if roll < 0.85 {
+            text.push("<f4>${rng.choice(codes)}<escape>")
+        } else {
+            text.push(rng.choice(others))
+        }
+    }
+    script(mut out, name, 1500, [at(3, text)])
+}
+
+pub fn scripts() -> Vec<files.File> {
+    let out: Vec<files.File> = []
+    let (wrong, end) = one_after_another(3, WRONG)
+    // With mouse buttons between, all in one tic, and twice in one, which switches it on and off.
+    let buttons: Vec<Part> = [
+        at(end, "idd"), at(end + 3, "!down mouse1"), at(end + 4, "!up mouse1"), at(end + 5, "qd"), at(-end - 10, "iddqd")
+        at(-end - 12, "iddqdiddqd")
+    ]
+    // A held key repeats: once too often, and as the next letter.
+    let repeated: str = "iddddqdidfaaaiddqddd"
+    let repeats: Vec<Part> = [at(end + 14 + i.to_i64(), "!down ${repeated[i..i + 1]}") for i in 0..repeated.len()]
+    script(mut out, "wrong", end + 60, edits.flat<Part>([wrong, buttons, repeats]))
+
+    // In a pause, in which nothing runs out. Berserk, the chainsaw and the map end there or not. At the end two keys whose
+    // numbers are negative choose a track, one of them as it starts another pause.
+    let (pause, end) = one_after_another(3, [
+        "<pause>", "iddqd", "idbeholdv", "idbeholdi", "idbeholds", "idbeholdr", "idbeholda", "idbeholdl", "idchoppers", "idkfa", "idmypos",
+        "<tab>", "iddt", "<pause>", "iddtiddt", "<pause>", "idbeholdi", "idbeholda", "idspispopd", "<tab>", "<pause>",
+        "idmus2<pause>", "<pause>", "idmus9<alt>",
+    ])
+    script(mut out, "pause", end + 20, pause)
+
+    // All things on the map, but not the spots that teleports lead to.
+    script(mut out, "things", 16, [at(2, "<tab>iddtiddt")])
+
+    // At skill 5 all but two do nothing, and stay where they were in the game before.
+    let (nightmare, end) = one_after_another(3, [
+        "iddqd", "idkfa", "idspispopd", "idbeholdv", "idbehold", "idchoppers", "idmypos", "idmus0/", "<tab>", "iddt", "iddt", "<tab>",
+        "idclev19", "iddqd", "<tab>", "iddt",
+    ])
+    script(mut out, "nightmare", end + 10, nightmare)
+
+    // On the floor that kills in tic 129 of a level. Whatever a dead player types, they stay dead. The first restart comes in
+    // the tic that ends `iddqd`, the second one in that of `idclev11`, which is lost.
+    let (dead, end) = one_after_another(132, [
+        "idbeholds", "iddqd", "idkfa", "idbeholdi", "idspispopd", "idchoppers", "idbeholds", "idmypos", "idmus0/", "<tab>", "iddt", "<tab>",
+    ])
+    script(mut out, "dead", 670, edits.flat<Part>([dead, [
+        at(end + 2, "iddq"), at(end + 5, USE), at(end + 6, "d"), at(end + 136, "iddqd"), at(end + 144, "idclev1")
+        at(end + 150, USE), at(end + 151, "1"), at(end + 286, "idclev11")
+    ]]))
+    exits(mut out)
+    maps(mut out)
+
+    // On DOOM II, by the menu to skill 5 and back. `iddqd` waits there, and the last key finishes it and `idclev1d`.
+    script(mut out, "two_codes", 20, [
+        at(-1, "iddq<escape><enter>n<enter>y"), at(-2, "idclev1<escape><enter>u<enter>"), at(-3, "d"), at(10, "iddt")
+    ])
+
+    // Through the walls to the north, far out of the map, and back. In a wall the player cannot move.
+    script(mut out, "outside", 520, edits.flat<Part>([
+        [at(3, "idspispopd")], held(14, 260, "!cmd 1 50 0 0 0"), [at(180, "<tab>"), at(190, "<tab>")]
+        held(300, 304, "!cmd 1 0 0 8192 0"), held(304, 390, "!cmd 1 50 40 0 3"), [at(400, "idspispopd")]
+        held(412, 440, "!cmd 1 50 0 900 0"), [at(442, "idspispopd")], held(455, 510, "!cmd 1 50 0 0 1")
+    ]))
+
+    // Over the line of a teleporter with `noclip`, back over it, and without it.
+    script(mut out, "teleport", 200, edits.flat<Part>([
+        [at(-2, "idspispopd")], held(3, 45, "!cmd 1 25 0 0 0"), held(60, 102, "!cmd 1 -25 0 0 0"), [at(-110, "idspispopd")]
+        held(112, 150, "!cmd 1 25 0 0 0")
+    ]))
+
+    // All keys that a turbo changes, with the mouse, then running on through the tics in which being too fast is told.
+    script(mut out, "turbo", 280, [
+        at(3, "!down up"), at(10, "!down shift"), at(18, "!down comma"), at(26, "!up shift"), at(34, "!up up"), at(36, "!up comma")
+        at(40, "!down period"), at(44, "!down alt"), at(46, "!down right"), at(52, "!down shift"), at(56, "!mouse 30 0")
+        at(57, "!mouse 300 0"), at(58, "!mouse -300 0"), at(60, "!up right"), at(61, "!up alt"), at(62, "!up period")
+        at(66, "!mouse 0 30"), at(67, "!mouse 0 500"), at(68, "!mouse 0 -500"), at(70, "!up shift"), at(72, "!down down")
+        at(76, "!down shift"), at(80, "!up down"), at(82, "!down mouse3"), at(88, "!down up"), at(100, "!up mouse3")
+        at(150, "!down left"), at(160, "!up left")
+    ])
+
+    typed(mut out, "random1", "idspispopd", ["00", "0/", "0.", "0'", "0 ", "2<pause>", "9<alt>"], "13 24 35 19 11 40 10 1i 0<up>")
+    typed(mut out, "random2", "idclip", ["01", "10", "18", "32", "34", "35", ",z"], "02 11 31 0; 00 41 99 zz ;,")
+    out
+}
+
+/// An exit in tic 30. The codes of the first level go on, and so does what is half typed. What is typed between the
+/// levels does not count. In the second run a code starts a new game in the tic after the exit.
+priv fn exits(mut out: Vec<files.File>) {
+    let walk: Vec<Part> = [at(30, USE)]
+    for i in 0i64..8 { walk.push(at(37 + 2 * i, USE)) }
+    let kit: Vec<Part> = [at(-20, "iddqdidspispopdidkfa"), at(-21, "idbeholdvidbeholdiidbeholda")]
+    script(mut out, "exit", 120, edits.flat<Part>([walk.clone(), kit.clone(), [
+        at(29, "i"), at(30, "d"), at(36, "xiddq"), at(60, "dqd"), at(70, "idspispopd"), at(85, "iddqd")
+    ]]))
+    script(mut out, "exit_game", 60, edits.flat<Part>([[at(30, USE)], kit, [at(-31, "idclev14"), at(40, "iddqd")]]))
+    // The map closes at the exit.
+    script(mut out, "map_exit", 120, edits.flat<Part>([walk, [at(5, "<tab>"), at(8, "idd"), at(80, "qd"), at(90, "<tab>")]]))
+    // The track that the exit finishes plays before that of the intermission, in the same tic.
+    script(mut out, "exit_track", 60, [at(30, USE), at(5, "<tab>"), at(-10, "idmus2")])
+}
+
+priv fn maps(mut out: Vec<files.File>) {
+    // The map closes at the death in tic 129, which breaks `iddqd` and is the second digit of `idmus2`. `iddt` goes on when the
+    // map is open again.
+    script(mut out, "map_death", 230, [
+        at(90, "<tab>"), at(95, "iddt"), at(100, "idd"), at(-128, "idmus2"), at(140, "qd"), at(145, "iddqd"), at(155, "<tab>iddt")
+    ])
+    script(mut out, "map_death_step", 230, [at(100, "<tab>idd"), at(140, "qd"), at(150, "<tab>"), at(155, "t")])
+    // It closes by a new game from the menu, which breaks nothing.
+    script(mut out, "map_game", 60, [
+        at(10, "<tab>"), at(12, "idd"), at(20, "<escape>"), at(22, "<enter>"), at(24, "<enter>"), at(26, "<enter>"), at(40, "<tab>")
+        at(43, "t")
+    ])
+
+    // In the title sequence with a demo of 200 tics. Only the first tic and the one after the demo let the codes see keys,
+    // as tracks and the rest of `iddqd` in a new game show. A whole code in the first tic crashes the reference. The
+    // letters `0/` choose `D_VICTOR`.
+    let new_game: Vec<Part> = [at(380, "<escape>"), at(382, "<enter>"), at(384, "<enter>"), at(386, "<enter>"), at(390, "qd")]
+    script(mut out, "title_first", 420, edits.flat<Part>([[at(-1, "idd")], new_game.clone()]))
+    script(mut out, "title", 460, edits.flat<Part>([
+        [at(180, "idfa"), at(190, "<escape>"), at(-373, "idmus0/idclev12idfaidd")], new_game
+        [at(410, "<f7>"), at(-412, "yidmus0/idclev12idfa")]
+    ]))
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs } fails { tools.Error } {
+    if args.len() == 0 { fail tools.usage(HELP) }
+    files.write_all(args[0], scripts())?
+}

@@ -1,0 +1,82 @@
+namespace play
+
+/// One line of a map's `THINGS`, at every skill.
+priv fn thing(number: u16) -> Vec<u16> { [32, 32, 90, number, 7] }
+
+/// Starts a level in a room with these things and some scrolling lines more.
+priv fn start(mut g: Game, things: Vec<Vec<u16>>, scrollers: u64) fails { Error } {
+    let lumps = room()
+    let numbers: Vec<u16> = []
+    for one in things {
+        for number in one { numbers.push(number) }
+    }
+    lumps[1] = words(numbers)
+    for _ in 0..scrollers {
+        for byte in words([0, 1, 1, 48, 0, 0, 0xffff]) { lumps[LINES].push(byte) }
+    }
+    g.textures = [b"FIRST\0\0\0", b"WALL\0\0\0\0"]
+    setup_level(mut g, wad_of(b"MAP01\0\0\0", lumps), "MAP01")?
+}
+
+priv fn start_error(mut g: Game, things: Vec<Vec<u16>>) -> Option<Error> {
+    (try start(mut g, things, 0)).err()
+}
+
+// The numbers are those of the examples in docs/behaviour/level-start.md, "Players".
+test "the next level keeps a living player and a restart resets a dead one" {
+    let g = Game {}
+    start(mut g, [thing(1), thing(2035)], 0)?
+    g.players[0].health = 72
+    g.players[0].attack_down = false
+    g.players[0].attacker = .Some(MobjId { index: 1 })
+    g.players[0].sprites[WEAPON].x = 65536
+    g.players[0].sprites[WEAPON].y = 2097152
+    let random = g.random
+    start(mut g, [thing(1), thing(2035)], 0)?
+    assert g.random == random + 3
+    assert g.mobjs.len() == 2 && g.order.len() == 2
+    assert g.mobjs[0].health == 72
+    assert g.players[0].view_z == 1
+    assert !g.players[0].attack_down
+    assert g.players[0].attacker == .Some(GONE)
+    assert g.players[0].sprites[WEAPON].x == 65536
+    assert g.players[0].sprites[WEAPON].y == 7995392
+
+    g.players[0].state = .Dead
+    g.players[0].health = 0
+    start(mut g, [thing(1)], 0)?
+    assert g.mobjs[0].health == 100
+    assert g.players[0].view_z == 0
+    assert g.players[0].attack_down
+    assert g.players[0].attacker is .None
+    assert g.players[0].sprites[WEAPON].x == 0
+    assert g.players[0].sprites[WEAPON].y == 7995392
+}
+
+test "at skill 0 only the players are there" {
+    let g = Game { skill: 0 }
+    start(mut g, [thing(1), thing(2035), thing(3004)], 0)?
+    assert g.mobjs.len() == 1 && g.mobjs[0].kind == .Player && g.level.kills == 0
+}
+
+test "a level that v1.9 cannot start is a named error" {
+    let g = Game {}
+    assert start_error(mut g, [thing(1), thing(4000)]) == .Some(.UnknownThing(1))
+    // Not at a skill where the thing is absent.
+    assert start_error(mut g, [thing(1), [32, 32, 90, 4000, 0]]) is .None
+    assert start_error(mut g, [thing(2)]) == .Some(.MissingStart(1))
+    g.rules = .Deathmatch
+    assert start_error(mut g, [thing(1), thing(11), thing(11), thing(11)]) == .Some(.FewDeathmatchStarts)
+    // All starts coincide, so the second player needs an own one, if only of an earlier level.
+    let starts: Vec<Vec<u16>> = [thing(11), thing(11), thing(11), thing(11)]
+    let crowded = Game { rules: .Deathmatch, playing: [true, true, false, false] }
+    assert start_error(mut crowded, starts) == .Some(.MissingStart(2))
+    crowded.last_starts[1] = .Some(Thing { x: 1, y: 2, angle: 90, number: 2, options: 7 })
+    assert start_error(mut crowded, starts) is .None && crowded.mobjs[1].x == 1 << 16
+    let absent = Game { rules: .Deathmatch, playing: [false, true, false, false] }
+    assert start_error(mut absent, starts) == .Some(.MissingPlayer(1))
+    let scrolling = Game {}
+    start(mut scrolling, [thing(1)], 64)?
+    assert scrolling.level.scrollers.len() == 64
+    assert (try start(mut scrolling, [thing(1)], 65)).err() == .Some(.ManyScrollers)
+}

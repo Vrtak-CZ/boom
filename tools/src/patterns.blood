@@ -1,0 +1,13 @@
+namespace patterns
+
+pub fn compile(pattern: str) -> regex.Matcher fails { tools.Error } {
+    regex.Matcher.compile(pattern, budget: .Runtime) catch {
+        regex.Refused { why, .. } => fail tools.Error { message: "bad pattern: $why" }
+    }
+}
+
+/// The groups of each match, like Python's `re.findall`. Group 0 is the whole match, and one that took no
+/// part is empty.
+pub fn groups(pattern: str, text: str) -> Vec<Vec<str>> fails { tools.Error } {
+    [[found.text(text, i) ?? "" for i in 0..found.len()] for found in compile(pattern)?.captures_all(text)]
+}

@@ -1,0 +1,63 @@
+namespace sound
+
+/// Plays samples from the middle, as if they came from a lump with the channel's number. The examples in
+/// `docs/behaviour/sound.md` have 255, 192 and 0 at volume 64.
+priv fn play_samples(mut m: Mixer, channel: u64, rate: u64, samples: Vec<u8>, volume: i32) fails { wad.Error } {
+    m.effects.insert(channel, Effect { rate, samples: samples.clone() })
+    m.start(wad.Wad.new(), channel, channel, volume, 128)?
+}
+
+/// The next pairs, without music.
+priv fn pairs(mut m: Mixer, count: u64) -> Vec<(i16, i16)> {
+    let sums = Vec.filled(2 * count, 0i32)
+    let bytes = m.mix(mut sums)
+    let out: Vec<(i16, i16)> = []
+    for i in 0..count {
+        out.push((std.bytes.load_i16_le(bytes, 4 * i), std.bytes.load_i16_le(bytes, 4 * i + 2)))
+    }
+    out
+}
+
+test "a sound at 11025 repeats each sample four times, then falls silent" {
+    let m = Mixer.new(8, 8)
+    play_samples(mut m, 0, 11025, [255, 192, 0], 64)?
+    let made = pairs(mut m, 14)
+    for i in 0..4 {
+        assert made[i] == (8001, 8128)
+        assert made[4 + i] == (4032, 4096)
+        assert made[8 + i] == (-8064, -8192)
+    }
+    assert made[12] == (0, 0)
+    assert made[13] == (0, 0)
+}
+
+test "a sound at 16000 changes its sample every third pair here" {
+    let m = Mixer.new(8, 8)
+    play_samples(mut m, 0, 16000, [255, 192, 0], 64)?
+    let made = pairs(mut m, 10)
+    for i in 0..3 {
+        assert made[i] == (8001, 8128)
+        assert made[3 + i] == (4032, 4096)
+        assert made[6 + i] == (-8064, -8192)
+    }
+    assert made[9] == (0, 0)
+}
+
+test "several sounds are added, and only the sum is cut off" {
+    let m = Mixer.new(8, 8)
+    for (channel, expected) in [(0u64, (15113i16, 15240i16)), (1, (30226, 30480)), (2, (32767, 32767))] {
+        play_samples(mut m, channel, 11025, [255, 255], 120)?
+        assert pairs(mut m, 1)[0] == expected
+    }
+    // Music of the other sign takes part before the cut.
+    let sums: Vec<i32> = [-20000, -100000]
+    let bytes = m.mix(mut sums)
+    assert std.bytes.load_i16_le(bytes, 0) == 25339
+    assert std.bytes.load_i16_le(bytes, 2) == -32768
+}
+
+test "a lump with a negative size is silent" {
+    let w = wad.Wad.new()
+    w.add(b"PWAD\x01\0\0\0\x0c\0\0\0\x0c\0\0\0\xff\xff\xff\xffDSPISTOL")?
+    assert effect(w, 0)?.samples.is_empty()
+}

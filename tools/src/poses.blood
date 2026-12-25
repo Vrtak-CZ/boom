@@ -1,0 +1,175 @@
+namespace poses
+
+pub const HELP: str = """
+Prints places to look from, for `--spans`: the start of player 1 on every map of a WAD, then
+COUNT more close to walls. docs/behaviour/drawing-probes.md describes them.
+
+    build/tools poses WAD [COUNT]
+"""
+
+priv const EYE_HEIGHT: i64 = 41
+
+/// A lump of a map: its place after the map's name and the size of its records.
+@derive(Copy)
+priv struct Lump {
+    priv place: u64
+    priv size: i64
+}
+
+priv const THINGS: Lump = Lump { place: 1, size: 10 }
+priv const LINES: Lump = Lump { place: 2, size: 14 }
+priv const SIDES: Lump = Lump { place: 3, size: 30 }
+priv const VERTICES: Lump = Lump { place: 4, size: 4 }
+priv const SEGS: Lump = Lump { place: 5, size: 12 }
+priv const SUBSECTORS: Lump = Lump { place: 6, size: 4 }
+priv const NODES: Lump = Lump { place: 7, size: 28 }
+priv const SECTORS: Lump = Lump { place: 8, size: 26 }
+
+priv struct Level {
+    priv name: str
+    /// The entry of the name.
+    priv at: u64
+}
+
+priv struct Wad {
+    priv data: Vec<u8>
+    priv entries: Vec<wad.Entry>
+}
+
+priv fn damaged() -> tools.Error {
+    tools.Error { message: "a map is damaged" }
+}
+
+priv fn Wad.count(w: Wad, level: Level, lump: Lump) -> i64 fails { tools.Error } {
+    if level.at + lump.place >= w.entries.len() { fail damaged() }
+    let entry = w.entries[level.at + lump.place]
+    wad.part(w.data, entry.start.to_i64(), entry.size.to_i64())?.len().to_i64() / lump.size
+}
+
+priv fn Wad.record(w: Wad, level: Level, lump: Lump, index: i64) -> [u8] from { w } fails { tools.Error } {
+    if index >= w.count(level, lump)? { fail damaged() }
+    wad.part(w.data, w.entries[level.at + lump.place].start.to_i64() + index * lump.size, lump.size)?
+}
+
+/// A number of a record with a sign, by its place among numbers of 16 bits.
+priv fn signed(record: [u8], place: u64) -> i64 {
+    std.bytes.load_i16_le(record, 2 * place).to_i64()
+}
+
+priv fn unsigned(record: [u8], place: u64) -> i64 {
+    std.bytes.load_u16_le(record, 2 * place).to_i64()
+}
+
+/// The maps in the order of the file. Of two with the same name the last one counts, in the place of the first.
+priv fn Wad.levels(w: Wad) -> Vec<Level> fails { tools.Error } {
+    let levels: Vec<Level> = []
+    for at in 0..w.entries.len() {
+        let whole = std.text.from_utf8_slice(w.entries[at].name) catch { std.Malformed { .. } => fail damaged() }
+        let name = whole.replace("\0", "")
+        if !names_map(name) || w.entries[at].name != wad.name(name) { continue }
+        if levels.find_index({ level => level.name == name }) is .Some(known) {
+            levels[known].at = at
+        } else {
+            levels.push(Level { name, at })
+        }
+    }
+    levels
+}
+
+/// `E1M1` or `MAP01`.
+priv fn names_map(name: str) -> bool {
+    let pattern = if name.len() == 4 { "E0M0" } else { "MAP00" }
+    if name.len() != pattern.len() { return false }
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if pattern.byte(i) == '0' {
+            if byte < '0' || byte > '9' { return false }
+        } else if byte != pattern.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// The floor under a point, found through the map's nodes.
+priv fn Wad.floor_at(w: Wad, level: Level, x: i64, y: i64) -> i64 fails { tools.Error } {
+    let nodes = w.count(level, NODES)?
+    let child = std.num.max(nodes - 1, 0)
+    if nodes > 0 {
+        while child < 0x8000 {
+            let node = w.record(level, NODES, child)?
+            let right = (y - signed(node, 1)) * signed(node, 2) < (x - signed(node, 0)) * signed(node, 3)
+            child = unsigned(node, if right { 12 } else { 13 })
+        }
+    }
+    let seg = w.record(level, SEGS, unsigned(w.record(level, SUBSECTORS, child & 0x7FFF)?, 1))?
+    let line = w.record(level, LINES, unsigned(seg, 3))?
+    let back = unsigned(seg, 4)
+    if back > 1 { fail damaged() }
+    signed(w.sector(level, unsigned(line, 5 + back.to_u64()))?, 0)
+}
+
+/// The sector of a side.
+priv fn Wad.sector(w: Wad, level: Level, side: i64) -> [u8] from { w } fails { tools.Error } {
+    w.record(level, SECTORS, unsigned(w.record(level, SIDES, side)?, 14))?
+}
+
+/// The place and the height are fixed-point numbers.
+priv fn pose(level: Level, x: i64, y: i64, angle: i64, height: i64) -> str {
+    "${level.name} $x $y $angle $height\n"
+}
+
+priv fn fixed(value: f64) -> i64 {
+    (value * 65536.0).to_i64()
+}
+
+pub fn make(move data: Vec<u8>, count: u64) -> str fails { tools.Error } {
+    let entries = wad.open(data)?
+    let w = Wad { data, entries }
+    let levels = w.levels()?
+    let text: str = ""
+    for level in levels {
+        for i in 0..w.count(level, THINGS)? {
+            let thing = w.record(level, THINGS, i)?
+            if signed(thing, 3) != 1 { continue }
+            let x = signed(thing, 0)
+            let y = signed(thing, 1)
+            // Whole eighths of a turn, also of a negative angle.
+            let angle = signed(thing, 2).div_floor(45) << 29 & 0xFFFF_FFFF
+            text.push(pose(level, x << 16, y << 16, angle, w.floor_at(level, x, y)? + EYE_HEIGHT << 16))
+            break
+        }
+    }
+    if count > 0 && levels.is_empty() { fail tools.Error { message: "there is no map" } }
+    let draw = random.Random.of_number(9)
+    for i in 0..count {
+        // Those of a map stay together, because each change of map loads one.
+        let level = levels[i * levels.len() / count]
+        let lines = w.count(level, LINES)?
+        if lines <= 0 { fail damaged() }
+        let line = w.record(level, LINES, draw.within(0, lines - 1))?
+        let from = w.record(level, VERTICES, unsigned(line, 0))?
+        let to = w.record(level, VERTICES, unsigned(line, 1))?
+        let x = signed(from, 0).to_f64()
+        let y = signed(from, 1).to_f64()
+        let dx = signed(to, 0).to_f64() - x
+        let dy = signed(to, 1).to_f64() - y
+        let sector = w.sector(level, unsigned(line, 5))?
+        let floor = signed(sector, 0).to_f64()
+        let length = std.num.max((dx * dx + dy * dy).sqrt(), 1.0)
+        // In front of the line, from a hair to 256 units away. The lowest eye is that of a dead player.
+        let along = draw.fraction()
+        let away = draw.uniform(-8.0, 8.0).exp2() / length
+        let highest = std.num.max(floor + EYE_HEIGHT.to_f64(), signed(sector, 1).to_f64())
+        let height = draw.uniform(floor + 6.0, highest)
+        let angle = draw.bits(32).to_i64()
+        text.push(pose(level, fixed(x + dx * along + dy * away), fixed(y + dy * along - dx * away), angle, fixed(height)))
+    }
+    text
+}
+
+pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { tools.Error } {
+    if args.len() != 1 && args.len() != 2 { fail tools.usage(HELP) }
+    let count = if args.len() == 2 { std.num.parse_u64(args[1]) catch { _ => fail tools.usage(HELP) } } else { 0 }
+    files.print(std.bytes.of_str(make(files.read(args[0])?, count)?))?
+}

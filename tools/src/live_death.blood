@@ -1,0 +1,98 @@
+namespace live_death
+
+pub const HELP: str = """
+Dies in the window of build/boom under Xvfb and starts the level again with a double click while a key is
+held. The key repeats, so it counts again soon after. The recorded script, played again, must end in the same
+state, also in the reference, and make the same sound, which SDL's disk driver takes as in `live`.
+
+    build/tools live-death doom1.wad DIR
+
+In E1M1 of the WAD file every floor has to kill, and nothing may move or blink. DIR is an empty directory.
+It gets, besides other files, the pictures dead.miff and again.miff. Needs Xvfb, xdotool and ImageMagick.
+"""
+
+/// Above the weapon, the first picture shows as long as the player stands still.
+priv const ABOVE_WEAPON: u64 = 110
+/// 40 units to the east of where the player starts, in fixed point.
+priv const FAR: i64 = (1424 + 40) << 16
+
+/// Waits until the window shows one of some pictures, in this many rows.
+priv fn shows(w: display.Window, shot: str, pictures: [Vec<u8>], rows: u64) -> bool
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process }
+    fails { tools.Error }
+{
+    for _ in 0..150 {
+        let shown = w.picture(shot)?
+        for picture in pictures { if display.same(shown, picture, 0, rows) { return true } }
+        programs.pause(50)
+    }
+    false
+}
+
+/// Writes the screen after a number of tics in which nobody does anything.
+priv fn idle(scripted: [str], tics: u64, dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { tools.Error } {
+    files.write("$dir/script", std.bytes.of_str("$tics end\n"))?
+    let _ = replay.boom(programs.words(scripted, ["--script", "$dir/script", "--trace", "$dir/trace", "--screen", "$dir/screen"]))?
+}
+
+priv fn check(iwad: str, dir: str) needs { std.sys.Host } fails { tools.Error } {
+    let shot = "$dir/shot.miff"
+    let level: Vec<str> = ["-iwad", iwad.clone(), "-warp", "1", "1"]
+    let scripted = programs.words(level, ["-config", "$dir/settings"])
+    for name in ["settings", "kept"] { files.write("$dir/$name", b"snd_channels 8\n")? }
+    // The first picture, also through the red flashes.
+    idle(scripted, 1, dir)?
+    let first: Vec<Vec<u8>> = []
+    for red in 0..9 { first.push(replay.colours(iwad, "$dir/screen", red)?) }
+    // Once the eyes are down and the red is gone, the whole picture of a dead player stays the same.
+    idle(scripted, 170, dir)?
+    let dead: Vec<Vec<u8>> = [replay.colours(iwad, "$dir/screen", 0)?]
+
+    let screen = display.Display.open()?
+    defer screen.close()
+    let boom = screen.boom(
+        programs.words(level, ["-config", "$dir/kept", "--record-script", "$dir/script"])
+        replay.to_disk("$dir/played"), .File { path: "$dir/state", append: false }, "$dir/err",
+    )?
+    defer programs.stop(move boom)
+    let w = screen.window(mut boom)?
+    if !shows(w, shot, first, ABOVE_WEAPON)? { fail tools.Error { message: "no first picture" } }
+    w.drive("windowfocus ${w.number}")?
+    if !shows(w, shot, dead, display.HEIGHT)? { fail tools.Error { message: "nobody dies" } }
+    w.shoot("$dir/dead.miff")?
+    w.drive("keydown Up sleep 0.3")?
+    if w.picture(shot)? != dead[0] { fail tools.Error { message: "a dead player moves" } }
+    let lives = false
+    for _ in 0..150 {
+        // A press counts as a double click only if it is not too long or too short, which a busy machine can spoil.
+        w.drive("mousedown 3 sleep 0.12 mouseup 3 sleep 0.12 mousedown 3 sleep 0.12 mouseup 3 sleep 0.42")?
+        lives = w.picture(shot)? != dead[0]
+        if lives { break }
+        programs.pause(50)
+    }
+    if !lives { fail tools.Error { message: "the level does not start again" } }
+    programs.pause(1500)
+    if w.picture(shot)? == dead[0] { fail tools.Error { message: "nothing has changed" } }
+    w.shoot("$dir/again.miff")?
+    w.drive("keyup Up")?
+    w.close()?
+    let status = programs.wait(mut boom, programs.limit()?)?
+    if status != 0 { fail tools.Error { message: "status $status" } }
+    replay.silent("$dir/err")?
+
+    let again = programs.words(scripted, ["--script", "$dir/script", "--trace", "$dir/trace", "--samples", "$dir/mixed"])
+    let _ = replay.boom(again)?
+    if replay.starts("$dir/trace")? < 2 { fail tools.Error { message: "the script starts no level again" } }
+    if !replay.same_end("$dir/trace", "$dir/state")? { fail tools.Error { message: "the script ends in another state" } }
+    // From the step of the first tic alone the player would come less than 20 units far.
+    let dump = replay.boom(programs.words(scripted, ["--script", "$dir/script", "--dump", "${replay.tics("$dir/script")?}"]))?
+    if replay.field(dump, " kind=PLAY ", "x")? <= FAR { fail tools.Error { message: "the held key does not come back" } }
+    heard.check(files.read("$dir/mixed")?, files.read("$dir/played")?)?
+    replay.same_reference("screen", programs.words(level, ["--script", "$dir/script"]))?
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 2 { fail tools.usage(HELP) }
+    check(args[0], args[1]) catch { e => fail programs.failure("live death ${args[0]}", e, args[1], ["err", "script"]) }
+    files.print("ok   live death ${args[0]}\n")?
+}

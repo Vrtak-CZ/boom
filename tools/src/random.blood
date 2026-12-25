@@ -1,0 +1,167 @@
+namespace random
+
+priv const SIZE: u64 = 624
+priv const SHIFT: u64 = 397
+
+/// Python's `random.Random`: the same seed gives the same numbers, so the maps and scripts stay
+/// what they were when Python made them.
+pub struct Random {
+    priv state: Vec<u32>
+    priv next: u64
+}
+
+/// `random.Random(seed)` for a whole number that is not negative.
+pub fn Random.of_number(seed: u64) -> Random {
+    let words: Vec<u32> = [seed.to_u32()]
+    if seed >> 32 != 0 { words.push((seed >> 32).to_u32()) }
+    seeded(words)
+}
+
+/// `random.Random(seed)` for a text: the text and its SHA-512 are the digits of one large number.
+pub fn Random.of_text(seed: str) -> Random {
+    let digits = std.bytes.of_str(seed)
+    let hash = std.crypto.Sha512.new()
+    hash.update(digits)
+    for byte in hash.finish() { digits.push(byte) }
+    let words: Vec<u32> = []
+    let end = digits.len()
+    while end > 0 {
+        let word: u32 = 0
+        for at in end - std.num.min(end, 4)..end { word = word << 8 | digits[at].to_u32() }
+        words.push(word)
+        end -= std.num.min(end, 4)
+    }
+    while words.len() > 1 && words[words.len() - 1] == 0 { let _ = words.pop() ?? 0 }
+    seeded(words)
+}
+
+@overflow(wrap)
+priv fn seeded(words: Vec<u32>) -> Random {
+    let state: Vec<u32> = [19650218]
+    for i in 1..SIZE {
+        let last = state[i - 1]
+        state.push(1812433253 * (last ^ last >> 30) + i.to_u32())
+    }
+    let i: u64 = 1
+    let j: u64 = 0
+    for _ in 0..std.num.max(SIZE, words.len()) {
+        let last = state[i - 1]
+        state[i] = (state[i] ^ (last ^ last >> 30) * 1664525) + words[j] + j.to_u32()
+        i += 1
+        if i == SIZE {
+            state[0] = state[SIZE - 1]
+            i = 1
+        }
+        j = (j + 1) % words.len()
+    }
+    for _ in 1..SIZE {
+        let last = state[i - 1]
+        state[i] = (state[i] ^ (last ^ last >> 30) * 1566083941) - i.to_u32()
+        i += 1
+        if i == SIZE {
+            state[0] = state[SIZE - 1]
+            i = 1
+        }
+    }
+    state[0] = 0x8000_0000
+    Random { state, next: SIZE }
+}
+
+priv fn word(mut r: Random) -> u32 {
+    if r.next == SIZE {
+        for i in 0..SIZE {
+            let both = r.state[i] & 0x8000_0000 | r.state[(i + 1) % SIZE] & 0x7fff_ffff
+            let twist: u32 = if both & 1 == 0 { 0 } else { 0x9908_b0df }
+            r.state[i] = r.state[(i + SHIFT) % SIZE] ^ both >> 1 ^ twist
+        }
+        r.next = 0
+    }
+    let x = r.state[r.next]
+    r.next += 1
+    x ^= x >> 11
+    x ^= x << 7 & 0x9d2c_5680
+    x ^= x << 15 & 0xefc6_0000
+    x ^ x >> 18
+}
+
+/// `getrandbits(count)`, for up to 64 bits.
+pub fn Random.bits(mut r: Random, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    if count <= 32 { return (word(mut r) >> (32 - count).to_u32()).to_u64() }
+    let low = word(mut r).to_u64()
+    low | (word(mut r) >> (64 - count).to_u32()).to_u64() << 32
+}
+
+/// A number from 0 to below `end`.
+pub fn Random.below(mut r: Random, end: u64) -> u64 {
+    let count: u64 = 0
+    while count < 64 && end >> count != 0 { count += 1 }
+    loop {
+        let drawn = r.bits(count)
+        if drawn < end { return drawn }
+    }
+}
+
+/// `randint(low, high)`, with both ends. `randrange(low, high)` is `within(low, high - 1)`.
+pub fn Random.within(mut r: Random, low: i64, high: i64) -> i64 {
+    low + r.below((high - low + 1).to_u64()).to_i64()
+}
+
+/// `random()`, from 0 to below 1.
+pub fn Random.fraction(mut r: Random) -> f64 {
+    let high = (word(mut r) >> 5).to_f64()
+    let low = (word(mut r) >> 6).to_f64()
+    (high * 67108864.0 + low) / 9007199254740992.0
+}
+
+/// `uniform(low, high)`.
+pub fn Random.uniform(mut r: Random, low: f64, high: f64) -> f64 {
+    low + (high - low) * r.fraction()
+}
+
+/// `choice(from)`.
+pub fn Random.choice<T: Clone>(mut r: Random, from: [T]) -> T {
+    from[r.below(from.len())].clone()
+}
+
+/// `shuffle(list)`.
+pub fn Random.shuffle<T: Clone>(mut r: Random, mut list: Vec<T>) {
+    let i = list.len()
+    while i > 1 {
+        i -= 1
+        let j = r.below(i + 1)
+        let kept = list[i].clone()
+        list[i] = list[j].clone()
+        list[j] = kept
+    }
+}
+
+/// `sample(from, count)`.
+pub fn Random.sample<T: Clone>(mut r: Random, from: [T], count: u64) -> Vec<T> {
+    let result: Vec<T> = []
+    // Python draws again after a repeated one if the list is much longer than the sample.
+    let few: u64 = 21
+    if count > 5 {
+        let power: u64 = 1
+        while power < count * 3 { power *= 4 }
+        few += power
+    }
+    if from.len() <= few {
+        let pool: Vec<T> = []
+        for x in from { pool.push(x.clone()) }
+        for i in 0..count {
+            let j = r.below(from.len() - i)
+            result.push(pool[j].clone())
+            pool[j] = pool[from.len() - i - 1].clone()
+        }
+        return result
+    }
+    let drawn: Set<u64> = Set.new()
+    for _ in 0..count {
+        let j = r.below(from.len())
+        while drawn.contains(j) { j = r.below(from.len()) }
+        let _ = drawn.insert(j)
+        result.push(from[j].clone())
+    }
+    result
+}

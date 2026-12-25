@@ -1,0 +1,331 @@
+namespace boom
+
+/// Answers function probes, see `docs/trace.md` and `docs/behaviour/drawing-probes.md`.
+priv fn probe(requests: str) -> std.bytes.Bytes fails { Error } {
+    if !requests.ends_with("\n") { fail Error { message: "no line feed at the end" } }
+    let g = play.Game {}
+    let a = App {}
+    let views: Vec<draw.View> = []
+    for size in draw.SMALLEST_VIEW..=draw.LARGEST_VIEW {
+        views.push(draw.View.new(size, false))
+        views.push(draw.View.new(size, true))
+    }
+    let out = std.bytes.Bytes.new()
+    let lines = requests.split("\n")
+    for at in 0..lines.len() - 1 {
+        let value = answer(mut g, mut a, views, lines[at]) catch {
+            Error { message } => fail Error { message: "line ${at + 1}: $message" }
+        }
+        out.push_i64(value)
+        out.push_byte('\n')
+    }
+    out
+}
+
+priv fn answer(mut g: play.Game, mut a: App, views: Vec<draw.View>, request: str) -> i64 fails { Error } {
+    let words = request.split(" ")
+    if view_values(words[0]) is .Some(count) {
+        if words.len() != count + 3 { fail Error { message: "wrong number of values" } }
+        let size = index(value(words[1])?, draw.LARGEST_VIEW + 1)?
+        if size < draw.SMALLEST_VIEW { fail Error { message: "no such view size" } }
+        let detail = index(value(words[2])?, 2)?
+        return view_answer(views[(size - draw.SMALLEST_VIEW) * 2 + detail], words)?
+    }
+    let count: u64 = match words[0] {
+        "sine" | "cosine" | "tangent" | "arctangent" | "random" => 1
+        "multiply" | "divide" | "slope" | "distance" | "floorlight" => 2
+        "angle" | "walldistance" => 4
+        _ => fail Error { message: "unknown probe" }
+    }
+    if words.len() != count + 1 { fail Error { message: "wrong number of values" } }
+    let v: Vec<i32> = []
+    for word in words[1..] { v.push(value(word)?) }
+    match words[0] {
+        "sine" => math.SINE[index(v[0], 10240)?].to_i64()
+        "cosine" => math.cosine(index(v[0], 8192)?).to_i64()
+        "tangent" => math.TANGENT[index(v[0], 4096)?].to_i64()
+        "arctangent" => math.ARCTANGENT[index(v[0], 2049)?].to_i64()
+        "random" => draw(mut g, mut a, index(v[0], 256)?)?.to_i64()
+        "multiply" => math.multiply(v[0], v[1]).to_i64()
+        "divide" => math.divide(v[0], v[1]).to_i64()
+        "slope" => {
+            let rise = index(v[0], 0x80000000)?
+            let run = index(v[1], 0x80000000)?
+            math.slope(rise.to_u32(), run.to_u32()).to_i64()
+        }
+        "distance" => math.distance(v[0], v[1]).to_i64()
+        "floorlight" => draw.floor_light(v[0], v[1]).to_i64()
+        "walldistance" => {
+            for number in v {
+                if number < -0x40000000 || number >= 0x40000000 { fail Error { message: "too far out" } }
+            }
+            draw.wall_distance(v[0], v[1], v[2], v[3]).to_i64()
+        }
+        _ => math.angle(v[0], v[1], v[2], v[3]).to_i64()
+    }
+}
+
+/// How many values a probe of the view takes after the size and detail.
+priv fn view_values(name: str) -> Option<u64> {
+    match name {
+        "windowleft" | "windowtop" | "windowwidth" | "windowheight" | "columns" | "middlecolumn" | "middlerow"
+        | "projection" | "weaponscale" | "weaponstep" => .Some(0)
+        "columnangle" | "anglecolumn" | "rowdistance" | "columnstretch" | "floorstepx" | "floorstepy" => .Some(1)
+        "walllight" => .Some(2)
+        "wallscale" => .Some(3)
+        _ => .None
+    }
+}
+
+priv fn view_answer(v: draw.View, words: Vec<str>) -> i64 fails { Error } {
+    match words[0] {
+        "windowleft" => v.left.to_i64()
+        "windowtop" => v.top.to_i64()
+        "windowwidth" => v.width.to_i64()
+        "windowheight" => v.height.to_i64()
+        "columns" => v.columns.to_i64()
+        "middlecolumn" => (v.columns / 2).to_i64()
+        "middlerow" => (v.height / 2).to_i64()
+        "projection" => v.projection.to_i64()
+        "weaponscale" => v.weapon_scale.to_i64()
+        "weaponstep" => v.weapon_step.to_i64()
+        "columnangle" => v.column_angles[index(value(words[3])?, v.columns + 1)?].to_i64()
+        "anglecolumn" => v.angle_columns[index(value(words[3])?, 4096)?].to_i64()
+        "rowdistance" => v.row_distances[index(value(words[3])?, v.height)?].to_i64()
+        "columnstretch" => v.column_stretches[index(value(words[3])?, v.columns)?].to_i64()
+        "floorstepx" => v.floor_step(angle(words[3])?).0.to_i64()
+        "floorstepy" => v.floor_step(angle(words[3])?).1.to_i64()
+        "walllight" => v.wall_light(value(words[3])?, value(words[4])?).to_i64()
+        _ => v.wall_scale(angle(words[3])?, angle(words[4])?, value(words[5])?, false).to_i64()
+    }
+}
+
+/// Reads an entry of the random numbers as the game does, by drawing from both positions until
+/// they reach it.
+priv fn draw(mut g: play.Game, mut a: App, entry: u64) -> i32 fails { Error } {
+    loop {
+        let next = g.random.wrapping_add(1)
+        let simulation = play.random(mut g)
+        let other = random(mut a)
+        if g.random != next || a.random != next || simulation != other {
+            fail Error { message: "a draw did not take the next number" }
+        }
+        if g.random.to_u64() == entry { return simulation }
+    }
+}
+
+priv fn value(word: str) -> i32 fails { Error } {
+    number(word, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())?.to_i32()
+}
+
+priv fn angle(word: str) -> u32 fails { Error } { number(word, 0, std.u32.MAX.to_i64())?.to_u32() }
+
+priv fn number(word: str, smallest: i64, largest: i64) -> i64 fails { Error } {
+    let number = std.num.parse_i64(word) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail Error { message: "'$word' is not a number" }
+    }
+    // Refuses other ways to write it, such as `+1` and `01`.
+    if "$number" != word { fail Error { message: "'$word' is not a number" } }
+    if number < smallest || number > largest { fail Error { message: "'$word' is out of range" } }
+    number
+}
+
+priv fn index(number: i32, count: u64) -> u64 fails { Error } {
+    if number < 0 || number.to_u64() >= count { fail Error { message: "negative or too large" } }
+    number.to_u64()
+}
+
+/// Plays the `opl` lines of a trace of a MUS track. Returns the chip's samples at its own rate, up
+/// to the last write, as signed 16-bit numbers with the low byte first. Every write takes one
+/// sample.
+priv fn samples(writes: str) -> std.bytes.Bytes fails { Error } {
+    let c = sound.Chip.new()
+    let out = std.bytes.Bytes.new()
+    let lines = writes.split("\n")
+    let made: u64 = 0
+    for at in 0..lines.len() {
+        if !lines[at].starts_with("opl ") { continue }
+        let words = lines[at].split(" ")
+        if words.len() != 4 { fail Error { message: "line ${at + 1}: not a write" } }
+        // MUS has 140 ticks per second.
+        let time = index(value(words[1])?, 0x80000000)? * sound.CLOCK / (72 * 140)
+        while made < time {
+            out.push_u16_le(c.sample().to_u16())
+            made += 1
+        }
+        let register = index(value(words[2])?, 256)?.to_u8()
+        c.write(sound.Write { register, value: index(value(words[3])?, 256)?.to_u8() })
+        out.push_u16_le(c.sample().to_u16())
+        made += 1
+    }
+    out
+}
+
+/// What follows `track TIC` in a trace.
+priv fn track_change(words: [str]) -> sound.TrackChange fails { Error } {
+    match (words[0], words.len()) {
+        ("start", 3) if words[1] != "" && words[1].len() <= 8 && (words[2] == "once" || words[2] == "loop") => {
+            let name: [u8; 8] = [0; 8]
+            for i in 0..words[1].len() { name[i] = words[1].byte(i) }
+            .Start { name, loops: words[2] == "loop" }
+        }
+        ("stop", 1) => .Stop
+        ("pause", 1) => .Pause
+        ("resume", 1) => .Resume
+        ("volume", 2) => .Volume { setting: ranged(words[1], 0, 15)? }
+        _ => fail Error { message: "not an event" }
+    }
+}
+
+/// Plays a list of sound effects and tracks, see `docs/trace.md`.
+priv fn mixed(w: wad.Wad, list: str) -> std.bytes.Bytes fails { Error } {
+    let m = sound.Mixer.new(8, 8)
+    let out = std.bytes.Bytes.new()
+    let made: u64 = 0
+    let lines = list.split("\n")
+    for at in 0..lines.len() {
+        let words = lines[at].split(" ")
+        let count: u64 = match (if words.len() > 1 { words[1] } else { "" }) {
+            "start" => 6
+            "update" => 5
+            "stop" => 3
+            "end" => 2
+            "track" => std.num.max(words.len(), 3)
+            _ => 0
+        }
+        if words.len() != count { fail Error { message: "line ${at + 1}: not an event" } }
+        let pair = index(value(words[0])?, 0x80000000)?
+        if pair < made { fail Error { message: "line ${at + 1}: before the last one" } }
+        let sums = Vec.filled(2 * (pair - made), 0i32)
+        out.push_bytes(m.mix(mut sums))
+        made = pair
+        if words[1] == "end" { return out }
+        if words[1] == "track" {
+            let change = try { track_change(words[2..])? } catch {
+                Error { message } => fail Error { message: "line ${at + 1}: $message" }
+            }
+            m.music.follow(w, change) catch { e => fail Error { message: "line ${at + 1}: $e" } }
+            continue
+        }
+        let channel = index(value(words[2])?, m.channels.len())?
+        if count == 3 {
+            m.stop(channel)
+            continue
+        }
+        let volume = index(value(words[count - 2])?, 121)?.to_i32()
+        let separation = index(value(words[count - 1])?, 225)?.to_i32()
+        if count == 6 {
+            let .Some(index) = w.find(std.bytes.of_str(words[3])) else {
+                fail Error { message: "${words[3]}: not in the WAD files" }
+            }
+            m.start(w, channel, index, volume, separation) catch {
+                e => fail Error { message: "${words[3]}: $e" }
+            }
+        } else {
+            m.channels[channel].volume = volume
+            m.channels[channel].separation = separation
+        }
+    }
+    fail Error { message: "no end" }
+}
+
+/// How many sectors a list of sound requests can name.
+priv const MOST_SECTORS: u64 = 8
+
+/// Plays a list of sound requests, see `docs/trace.md`. Returns the `sound` and `misc` lines.
+priv fn requested(w: wad.Wad, list: str) -> std.bytes.Bytes fails { Error } {
+    let g = play.Game {}
+    let nowhere = play.FlatId { lump: 0 }
+    g.level.subsectors.push(play.Subsector { first: 0, count: 0, sector: play.SectorId { index: 0 } })
+    for _ in 0..MOST_SECTORS {
+        g.level.sectors.push(play.Sector {
+            floor: 0
+            ceiling: 0
+            floor_flat: nowhere
+            ceiling_flat: nowhere
+            light: 0
+            special: 0
+            tag: 0
+        })
+    }
+    g.players[0].mobj = .Some(play.spawn_mobj(mut g, 0, 0, .Player))
+    let a = App { sounds: sound.Channels.new(8) }
+    let out = std.bytes.Bytes.new()
+    let records: Vec<str> = ["sound"]
+    let tic: u64 = 0
+    let lines = list.lines()
+    for at in 0..lines.len() {
+        let words = lines[at].split(" ")
+        let count: u64 = match words[0] {
+            "object" => 5
+            "sector" => 4
+            "sound" => 3
+            "map" | "setting" | "remove" => 2
+            "tic" => 1
+            _ => 0
+        }
+        if words.len() != count { fail Error { message: "line ${at + 1}: not an event" } }
+        // As in the game, the channels learn of the requests after the tic. These two change the rules
+        // for what follows.
+        if words[0] == "tic" || words[0] == "setting" || words[0] == "map" {
+            play_sounds(mut a, w, mut g, tic) catch { e => fail Error { message: "line ${at + 1}: $e" } }
+        }
+        match words[0] {
+            "object" => {
+                let i = index(value(words[1])?, g.mobjs.len() + 1)?
+                if i == g.mobjs.len() { play.spawn_mobj(mut g, 0, 0, .Barrel) }
+                g.mobjs[i].x = value(words[2])?
+                g.mobjs[i].y = value(words[3])?
+                g.mobjs[i].angle = angle(words[4])?
+            }
+            "sector" => {
+                let i = index(value(words[1])?, MOST_SECTORS)?
+                g.level.sectors[i].sound_x = value(words[2])?
+                g.level.sectors[i].sound_y = value(words[3])?
+            }
+            "sound" => play.start_sound(mut g, sound_named(words[1])?, source(g, words[2])?)
+            "map" => {
+                g.level.name = words[1].clone()
+                g.sounds.push(.StopAll)
+            }
+            "setting" => a.sounds.setting = index(value(words[1])?, 16)?.to_i32()
+            "remove" => {
+                let i = index(value(words[1])?, g.mobjs.len())?
+                // It can come back here, unlike in the game.
+                g.sounds.push(.Stop(play.MobjId { index: i.to_u32() }))
+            }
+            _ => {}
+        }
+        if words[0] != "tic" { continue }
+        trace.push_sounds(mut out, records, tic + 1, a.sounds.changes)
+        a.sounds.changes.clear()
+        tic += 1
+        out.push_str("misc $tic ${a.random}\n")
+        a.sounds.upkeep(g, tic)
+        trace.push_sounds(mut out, records, tic, a.sounds.changes)
+        a.sounds.changes.clear()
+    }
+    if !g.sounds.is_empty() { fail Error { message: "no tic after the last request" } }
+    out
+}
+
+priv fn sound_named(name: str) -> play.Sound fails { Error } {
+    for i in 0..=play.Sound.Dmact.index() {
+        let one: play.Sound = std.arena.Ordinal.of(i)
+        if sound.lump_name(one) == name { return one }
+    }
+    fail Error { message: "$name: not a sound" }
+}
+
+/// What the trace calls `FROM`. A switch also needs its number here.
+priv fn source(g: play.Game, from: str) -> play.SoundSource fails { Error } {
+    if from == "-" { return .None }
+    let words = from.split(":")
+    if words.len() != 2 { fail Error { message: "$from: not a source" } }
+    match words[0] {
+        "object" => .Mobj(play.MobjId { index: index(value(words[1])?, g.mobjs.len())?.to_u32() })
+        "sector" => .Sector(play.SectorId { index: index(value(words[1])?, MOST_SECTORS)?.to_u32() })
+        "origin" => .Switch { index: index(value(words[1])?, 16)?.to_u32() }
+        _ => fail Error { message: "$from: not a source" }
+    }
+}

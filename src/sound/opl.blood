@@ -1,0 +1,340 @@
+namespace sound
+
+/// A value for one of the chip's registers.
+@derive(Copy)
+pub struct Write {
+    pub register: u8
+    pub value: u8
+}
+
+/// Plays a track's events on the nine voices of an OPL2 chip, as `docs/behaviour/opl.md` describes.
+pub struct Opl {
+    /// In order. The caller takes them out after each call.
+    pub writes: Vec<Write>
+    /// The instrument lump, long enough for any patch number. The reference never checks it, so neither does this.
+    priv bank: Vec<u8>
+    priv voices: [Voice; 9]
+    /// Numbered as in a MUS lump, so percussion is 15.
+    priv channels: [Channel; 16]
+    /// The next note takes the first one.
+    priv free: Vec<u64>
+    /// From the oldest to the newest.
+    priv used: Vec<u64>
+    /// The music volume, 0 to 120, now and when the track started.
+    priv volume: u8
+    priv start_volume: u8
+    priv midi: bool = false
+}
+
+@derive(Copy)
+priv struct Voice {
+    /// Where the part it has loaded starts in the lump, or 0. It stays loaded after a note.
+    priv part: u64 = 0
+    /// Whether that is the second part of its entry.
+    priv second: bool = false
+    priv channel: u8 = 0
+    priv key: u8 = 0
+    priv velocity: u8 = 0
+    /// The pitch without the channel's bend, in steps of 1/32 semitone.
+    priv pitch: i32 = 0
+    /// The frequency number, with the octave above its ten bits.
+    priv frequency: u16 = 0
+    /// The level registers.
+    priv carrier: u8 = 0
+    priv modulator: u8 = 0
+}
+
+@derive(Copy)
+priv struct Channel {
+    priv patch: u8 = 0
+    /// The volume that the track wants, and the one in force.
+    priv wanted: u8 = 100
+    priv volume: u8 = 0
+    priv bend: i32 = 0
+}
+
+priv const PERCUSSION: u8 = 15
+
+/// Each voice's modulator. Its carrier is 3 higher.
+priv const MODULATORS: [u8; 9] = [0, 1, 2, 8, 9, 10, 16, 17, 18]
+
+priv const KEY_ON: u8 = 32
+
+// The instrument lump: its first bytes, then 128 entries for the patches and 47 for percussion, then
+// their names. An entry has flags, fine tuning and a fixed note in 4 bytes, then two parts of 16. A
+// part has 6 bytes for the modulator, the feedback, 6 for the carrier, a spare one and a note offset.
+priv const FIXED_NOTE: u16 = 1
+priv const TWO_VOICES: u16 = 4
+
+/// How loud a velocity or a volume is. The formulas are fitted to measured values.
+priv const LOUDNESS: [u8; 128] = loudness()
+
+/// Frequency numbers in steps of 1/32 semitone.
+priv const FREQUENCIES: [u16; 668] = frequencies()
+
+priv fn loudness() -> [u8; 128] {
+    let table: [u8; 128] = [0; 128]
+    for i in 2..table.len() {
+        let v = i.to_f64()
+        table[i] = (if i < 18 {
+            1.535 * v + 0.82
+        } else if i < 27 {
+            1.4 * v + 2.7
+        } else {
+            38.55 * std.f64.log2(v) - 141.8
+        }).to_u8()
+    }
+    table
+}
+
+priv fn frequencies() -> [u16; 668] {
+    let table: [u16; 668] = [0; 668]
+    for i in 0..table.len() {
+        table[i] = (307.245 * std.f64.exp2(i.to_f64() / 384.0)).to_u16()
+    }
+    // The one entry that does not follow the formula.
+    table[667] = 876
+    table
+}
+
+priv fn entry_at(number: u64) -> u64 { 8 + 36 * number }
+
+/// A MIDI patch can be above the last entry. It then reads the names, if the lump has them.
+priv fn bank(lump: [u8]) -> Vec<u8> {
+    let bank = lump.to_vec()
+    while bank.len() < entry_at(256) { bank.push(0) }
+    bank
+}
+
+/// Sets up the chip. The music volume is the menu's, 0 to 15.
+pub fn Opl.new(lump: [u8], volume: u8) -> Opl {
+    let o = Opl {
+        writes: []
+        bank: bank(lump)
+        voices: [Voice {}; 9]
+        channels: [Channel {}; 16]
+        free: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        used: []
+        volume: volume * 8
+        start_volume: volume * 8
+    }
+    // The search for the chip.
+    for _ in 0..2 {
+        o.write(4, 96)
+        o.write(4, 128)
+        o.write(2, 255)
+        o.write(4, 33)
+        o.write(4, 96)
+        o.write(4, 128)
+    }
+    for register in 64..=85 { o.write(register.to_u8(), 63) }
+    for register in 96..=245 { o.write(register.to_u8(), 0) }
+    for register in 1..=63 { o.write(register.to_u8(), 0) }
+    o.write(4, 96)
+    o.write(4, 128)
+    o.write(1, 32)
+    o.write(8, 64)
+    o
+}
+
+/// Prepares for the events of a track. Voices keep what they have.
+pub fn Opl.start(mut o: Opl, m: Music) {
+    o.midi = m.division.is_some()
+    o.start_volume = o.volume
+    o.channels = [Channel { volume: std.num.min(100, o.volume) }; 16]
+}
+
+pub fn Opl.event(mut o: Opl, kind: Kind) {
+    match kind {
+        .On { channel, note, velocity } => o.note_on(o.number(channel), note, velocity)
+        .Off { channel, note } => {
+            for voice in o.voices_of(o.number(channel)) {
+                if o.voices[voice].key == note { o.release(voice) }
+            }
+        }
+        .Bend { channel, high, .. } => o.bend(o.number(channel), high.to_i32() - 64)
+        .Patch { channel, number } => o.channels[o.number(channel).to_u64()].patch = number
+        .Control { channel, number: 7, value } => {
+            let channel = o.number(channel)
+            o.channels[channel.to_u64()].wanted = value
+            o.channels[channel.to_u64()].volume = std.num.min(value, std.num.min(o.volume, o.start_volume))
+            for voice in o.voices_of(channel) { o.update_level(voice) }
+        }
+        .Control { channel, number: 123, .. } => o.release_channel(o.number(channel))
+        .Control { .. } | .Tempo { .. } | .End => {}
+    }
+}
+
+/// Changes the music volume to the menu's, 0 to 15.
+priv fn set_volume(mut o: Opl, volume: u8) {
+    if volume * 8 == o.volume { return }
+    o.volume = volume * 8
+    // Percussion forgets the volume that the track gave it.
+    o.channels[PERCUSSION.to_u64()].wanted = o.volume
+    for channel in 0..16 {
+        o.channels[channel].volume = std.num.min(o.channels[channel].wanted, o.volume)
+        for voice in o.voices_of(channel.to_u8()) { o.update_level(voice) }
+    }
+}
+
+/// Silences the voices with a patch, which stay in use. Going on needs no writes.
+priv fn pause(mut o: Opl) {
+    let used = o.used.clone()
+    used.sort()
+    for voice in used {
+        if o.voices[voice].part < entry_at(128) { o.key_off(voice) }
+    }
+}
+
+/// Ends all notes.
+pub fn Opl.stop(mut o: Opl) {
+    for channel in 0..16 { o.release_channel(channel.to_u8()) }
+}
+
+/// The channel's number in a MUS lump.
+priv fn Opl.number(o: Opl, channel: u8) -> u8 {
+    match channel {
+        9 if o.midi => 15
+        15 if o.midi => 9
+        _ => channel
+    }
+}
+
+priv fn Opl.write(mut o: Opl, register: u8, value: u8) {
+    o.writes.push(Write { register, value })
+}
+
+/// The voices that play notes of the channel, from the oldest to the newest.
+priv fn Opl.voices_of(o: Opl, channel: u8) -> Vec<u64> {
+    o.used.filter { voice => o.voices[voice].channel == channel }
+}
+
+priv fn Opl.note_on(mut o: Opl, channel: u8, key: u8, velocity: u8) {
+    let entry = o.channels[channel.to_u64()].patch
+    if channel == PERCUSSION {
+        if key < 35 || key > 81 { return }
+        entry = 128 + key - 35
+    }
+    if o.free.is_empty() { o.steal() }
+    let at = entry_at(entry.to_u64())
+    let flags = std.bytes.load_u16_le(o.bank, at)
+    o.start_part(at, false, channel, key, velocity)
+    if flags & TWO_VOICES != 0 { o.start_part(at, true, channel, key, velocity) }
+}
+
+/// Plays one part of the entry on the next free voice, if there is one.
+priv fn Opl.start_part(mut o: Opl, entry: u64, second: bool, channel: u8, key: u8, velocity: u8) {
+    let .Some(voice) = o.free.try_remove(0) else { return }
+    o.used.push(voice)
+    let part = entry + if second { 20 } else { 4 }
+    let note: i32 = if channel == PERCUSSION { 60 } else { key.to_i32() }
+    if std.bytes.load_u16_le(o.bank, entry) & FIXED_NOTE != 0 {
+        note = o.bank[entry + 3].to_i32()
+    } else {
+        note += std.bytes.load_i16_le(o.bank, part + 14).to_i32()
+        while note < 0 { note += 12 }
+        while note > 95 { note -= 12 }
+    }
+    let pitch = 64 + 32 * note
+    if second { pitch += o.bank[entry + 2].to_i32() / 2 - 64 }
+    if o.voices[voice].part != part { o.load(voice, part) }
+    o.voices[voice].second = second
+    o.voices[voice].channel = channel
+    o.voices[voice].key = key
+    // Above 127 the reference reads past its table.
+    o.voices[voice].velocity = std.num.min(velocity, 127)
+    o.voices[voice].pitch = pitch
+    o.update_level(voice)
+    o.set_frequency(voice, frequency(pitch + o.channels[channel.to_u64()].bend))
+}
+
+priv fn Opl.load(mut o: Opl, voice: u64, part: u64) {
+    let modulator = MODULATORS[voice]
+    let feedback = o.bank[part + 6]
+    // With this bit both operators are heard, so both start silent.
+    let level = if feedback & 1 == 0 { o.bank[part + 5] } else { 63 }
+    o.voices[voice].part = part
+    o.voices[voice].carrier = o.bank[part + 11] | 63
+    o.voices[voice].modulator = o.bank[part + 4] | level
+    o.load_operator(modulator + 3, part + 7, o.voices[voice].carrier)
+    o.load_operator(modulator, part, o.voices[voice].modulator)
+    o.write(192 + voice.to_u8(), feedback | 48)
+}
+
+priv fn Opl.load_operator(mut o: Opl, operator: u8, at: u64, level: u8) {
+    o.write(64 + operator, level)
+    o.write(32 + operator, o.bank[at])
+    o.write(96 + operator, o.bank[at + 1])
+    o.write(128 + operator, o.bank[at + 2])
+    o.write(224 + operator, o.bank[at + 3])
+}
+
+/// Level registers hold how much quieter than the loudest an operator is, in their low six bits.
+priv fn Opl.update_level(mut o: Opl, voice: u64) {
+    let v: view Voice = o.voices[voice]
+    let velocity = LOUDNESS[v.velocity.to_u64()].to_u32()
+    let volume = LOUDNESS[o.channels[v.channel.to_u64()].volume.to_u64()].to_u32()
+    let level = 63 - (velocity * (volume + 1) / 256).to_u8()
+    if v.carrier & 63 == level { return }
+    let part = v.part
+    let carrier = v.carrier & 192 | level
+    o.voices[voice].carrier = carrier
+    o.write(64 + MODULATORS[voice] + 3, carrier)
+    if o.bank[part + 6] & 1 == 0 { return }
+    // An own level of 63 needs no exception: this is then what it already has.
+    let modulator = o.bank[part + 4] & 192 | std.num.max(o.bank[part + 5], level)
+    if modulator == o.voices[voice].modulator { return }
+    o.voices[voice].modulator = modulator
+    o.write(64 + MODULATORS[voice], modulator)
+}
+
+/// The frequency number and octave of a pitch.
+priv fn frequency(pitch: i32) -> u16 {
+    let at = std.num.max(pitch, 0).to_u64()
+    if at < 284 { return FREQUENCIES[at] }
+    let octave = std.num.min((at - 284) / 384, 7).to_u16()
+    octave << 10 | FREQUENCIES[284 + (at - 284) % 384]
+}
+
+priv fn Opl.set_frequency(mut o: Opl, voice: u64, frequency: u16) {
+    o.voices[voice].frequency = frequency
+    o.write(160 + voice.to_u8(), frequency.to_u8())
+    o.write(176 + voice.to_u8(), (frequency >> 8).to_u8() | KEY_ON)
+}
+
+priv fn Opl.bend(mut o: Opl, channel: u8, bend: i32) {
+    o.channels[channel.to_u64()].bend = bend
+    let voices = o.voices_of(channel)
+    for voice in voices {
+        let bent = frequency(o.voices[voice].pitch + bend)
+        if bent != o.voices[voice].frequency { o.set_frequency(voice, bent) }
+    }
+    // They now count as the newest.
+    o.used.retain { voice => !voices.contains(voice) }
+    o.used.append_copy(voices)
+}
+
+priv fn Opl.key_off(mut o: Opl, voice: u64) {
+    o.write(176 + voice.to_u8(), (o.voices[voice].frequency >> 8).to_u8())
+}
+
+priv fn Opl.release(mut o: Opl, voice: u64) {
+    o.key_off(voice)
+    o.used.retain { other => other != voice }
+    o.free.push(voice)
+}
+
+priv fn Opl.release_channel(mut o: Opl, channel: u8) {
+    for voice in o.voices_of(channel) { o.release(voice) }
+}
+
+/// Frees the voice that will be missed least: one with a second part, or of a high channel.
+priv fn Opl.steal(mut o: Opl) {
+    let candidate = o.used[0]
+    for voice in o.used {
+        if o.voices[voice].second || o.voices[voice].channel >= o.voices[candidate].channel {
+            candidate = voice
+        }
+    }
+    o.release(candidate)
+}

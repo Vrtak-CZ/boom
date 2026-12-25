@@ -1,0 +1,111 @@
+namespace sound
+
+/// Mixes music and sound effects by the rule in `docs/behaviour/sound.md`.
+pub struct Mixer {
+    pub channels: Vec<MixerChannel>
+    /// What was loaded, by the number of its lump.
+    priv effects: Map<u64, Effect> = Map.new()
+    pub music: MusicPlayer
+    /// Nobody hears it, so no lump is needed.
+    pub muted: bool = false
+}
+
+/// The settings say how many channels there are, and how loud the music is at first, 0 to 15.
+pub fn Mixer.new(count: u64, music_volume: u8) -> Mixer {
+    Mixer { channels: Vec.filled(count, MixerChannel {}), music: MusicPlayer.new(music_volume) }
+}
+
+/// Without a lump it is silent.
+@derive(Copy)
+pub struct MixerChannel {
+    priv lump: Option<u64> = .None
+    /// 0 to 120.
+    pub volume: i32 = 0
+    /// 33 to 224, where lower is left.
+    pub separation: i32 = 0
+    /// How many pairs it has played.
+    priv played: u64 = 0
+}
+
+/// A sound lump. A broken one has no samples.
+pub struct Effect {
+    /// Samples per second. An effect with rate 0 is silent, but never ends.
+    pub rate: u64 = 0
+    /// 128 is silence.
+    pub samples: Vec<u8> = []
+}
+
+priv const HEADER_SIZE: u64 = 8
+/// Bytes at each end of the samples that are not played.
+priv const PADDING: u64 = 16
+/// A lump that counts no more samples than this is silent.
+priv const TOO_SHORT: u64 = 48
+priv const PAIRS_PER_SECOND: u64 = 44100
+pub const PAIRS_PER_TIC: u64 = 1260
+
+/// Reads a sound lump. The reference also stops at one that does not lie inside its file, but plays
+/// one with a negative size as silence.
+pub fn effect(w: wad.Wad, index: u64) -> Effect fails { wad.Error } {
+    if w.lumps[index].size < 0 { return Effect {} }
+    let lump = w.bytes(index)?
+    if lump.len() < HEADER_SIZE || std.bytes.load_u16_le(lump, 0) != 3 { return Effect {} }
+    let count = std.bytes.load_u32_le(lump, 4).to_u64()
+    if count <= TOO_SHORT || count > lump.len() - HEADER_SIZE { return Effect {} }
+    Effect {
+        rate: std.bytes.load_u16_le(lump, 2).to_u64()
+        samples: lump[HEADER_SIZE + PADDING..HEADER_SIZE + count - PADDING].to_vec()
+    }
+}
+
+/// Does what `Channels` decided, from the next pair on.
+pub fn Mixer.follow(mut m: Mixer, w: wad.Wad, changes: [Change]) fails { LumpError } {
+    if m.muted { return }
+    for change in changes {
+        match change {
+            .Start { channel, sound, source: _, volume, separation } => {
+                let .Some(lump) = w.find(std.bytes.of_str(lump_name(sound))) else { fail .MissingLump(sound) }
+                m.start(w, channel, lump, volume, separation) catch { _ => fail .BadLump(sound) }
+            }
+            .Update { channel, volume, separation } => {
+                m.channels[channel].volume = volume
+                m.channels[channel].separation = separation
+            }
+            .Stop { channel } => m.stop(channel)
+            .Track(change) => m.music.follow(w, change)?
+        }
+    }
+}
+
+/// Plays a lump from its start, in place of what the channel had. Each lump is loaded only once.
+pub fn Mixer.start(
+    mut m: Mixer, w: wad.Wad, channel: u64, lump: u64, volume: i32, separation: i32,
+) fails { wad.Error } {
+    if !m.effects.contains(lump) { m.effects.insert(lump, effect(w, lump)?) }
+    m.channels[channel] = MixerChannel { lump: .Some(lump), volume, separation }
+}
+
+pub fn Mixer.stop(mut m: Mixer, channel: u64) { m.channels[channel] = MixerChannel {} }
+
+/// Adds the next pairs of the music and the channels to `sums`, which has left and right in turn. Returns
+/// them limited to signed 16-bit numbers with the low byte first.
+pub fn Mixer.mix(mut m: Mixer, mut sums: [i32]) -> std.bytes.Bytes {
+    m.music.play(mut sums)
+    for c in mut m.channels {
+        let .Some(lump) = c.lump else { continue }
+        let .Some(effect) = m.effects.get_view(lump) else { continue }
+        if effect.rate == 0 { continue }
+        let left = (254 - c.separation) * c.volume / 127
+        let right = c.separation * c.volume / 127
+        for i in 0..sums.len() / 2 {
+            let at = c.played * effect.rate / PAIRS_PER_SECOND
+            if at >= effect.samples.len() { break }
+            let sample = effect.samples[at].to_i32() - 128
+            sums[2 * i] += sample * left
+            sums[2 * i + 1] += sample * right
+            c.played += 1
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(sums.len() * 2)
+    for sum in sums { out.push_u16_le(std.num.clamp(sum, -32768, 32767).to_u16()) }
+    out
+}

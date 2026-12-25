@@ -1,0 +1,136 @@
+namespace wad
+
+priv fn header(magic: [u8], count: u32, directory: u32) -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(magic)
+    data.push_u32_le(count)
+    data.push_u32_le(directory)
+    data.into_vec()
+}
+
+priv fn one_lump(start: u32, size: u32) -> Vec<u8> {
+    let data = std.bytes.Bytes.from_vec(header(b"PWAD", 1, 12))
+    data.push_u32_le(start)
+    data.push_u32_le(size)
+    data.push_bytes(b"LUMP\0\0\0\0")
+    data.into_vec()
+}
+
+priv fn error_of(move data: Vec<u8>) -> Option<Error> {
+    let w = Wad.new()
+    (try w.add(move data)).err()
+}
+
+/// A file with these lumps.
+pub fn wad_of(lumps: Vec<([u8; 8], Vec<u8>)>) -> Wad {
+    let data = std.bytes.Bytes.new()
+    let directory = std.bytes.Bytes.new()
+    for (name, lump) in lumps {
+        directory.push_u32_le(12 + data.len().to_u32())
+        directory.push_u32_le(lump.len().to_u32())
+        directory.push_bytes(name)
+        data.push_bytes(lump)
+    }
+    let file = std.bytes.Bytes.from_vec(header(b"PWAD", lumps.len().to_u32(), 12 + data.len().to_u32()))
+    file.push_bytes(data)
+    file.push_bytes(directory)
+    let w = Wad.new()
+    w.add(file.into_vec()) catch { _ => assert false }
+    w
+}
+
+/// Textures 4 wide and 8 high. Each has the first picture at its top left, `count` times.
+pub fn texture_list(names: Vec<[u8; 8]>, count: u16) -> Vec<u8> {
+    let size = 22 + count.to_u64() * 10
+    let data = std.bytes.Bytes.new()
+    data.push_u32_le(names.len().to_u32())
+    for i in 0..names.len() { data.push_u32_le((4 + names.len() * 4 + i * size).to_u32()) }
+    for name in names {
+        data.push_bytes(name)
+        for number in [0u16, 0, 4, 8, 0, 0, count] { data.push_u16_le(number) }
+        for _ in 0..count { data.push_bytes(b"\0\0\0\0\0\0\0\0\0\0") }
+    }
+    data.into_vec()
+}
+
+/// The names of two pictures, of which only the first exists.
+pub fn picture_names() -> Vec<u8> { b"\x02\0\0\0picture\0MISSING\0" }
+
+priv fn textures_error(move names: Vec<u8>, move list: Vec<u8>) -> Option<Error> {
+    let w = wad_of([(b"PICTURE\0", []), (b"PNAMES\0\0", names), (b"TEXTURE1", list)])
+    (try w.textures()).err()
+}
+
+/// The error after one 16-bit number of a list with two textures is changed.
+priv fn textures_error_with(at: u64, value: u16) -> Option<Error> {
+    let list = texture_list([b"FIRST\0\0\0", b"SECOND\0\0"], 1)
+    list[at] = value.to_u8()
+    list[at + 1] = (value >> 8).to_u8()
+    textures_error(picture_names(), list)
+}
+
+test "a broken texture list is a named error" {
+    assert textures_error_with(0, 2) == .None
+    assert textures_error_with(0, 100) == .Some(.BadTextureList)
+    assert textures_error_with(3, 0xff00) == .Some(.BadTextureList)
+    assert textures_error_with(8, 0x7fff) == .Some(.BadTextureList)
+    // Width, height, number of pictures and number of the picture in the second texture.
+    assert textures_error_with(56, 0) == .None
+    assert textures_error_with(56, 0xffff) == .Some(.BadTexture(1))
+    assert textures_error_with(58, 0xffff) == .None
+    assert textures_error_with(64, 2) == .Some(.BadTexture(1))
+    assert textures_error_with(64, 0xffff) == .Some(.BadTexture(1))
+    assert textures_error_with(70, 1) == .Some(.MissingPicture(1))
+    assert textures_error_with(70, 2) == .Some(.MissingPicture(1))
+    assert textures_error_with(70, 0xffff) == .Some(.MissingPicture(1))
+}
+
+test "texture lists cut anywhere before the bytes that count are named errors" {
+    let list = texture_list([b"FIRST\0\0\0", b"SECOND\0\0"], 1)
+    for size in 0..=list.len() {
+        let cut = list.clone()
+        cut.truncate(size)
+        assert textures_error(picture_names(), cut).is_none() == (size >= list.len() - 4)
+    }
+    // Both textures use only the first name, which ends with the zero at 11.
+    for size in 0..=picture_names().len() {
+        let cut = picture_names()
+        cut.truncate(size)
+        let expected: Option<Error> = if size < 4 { .Some(.BadPictureNames) }
+            else if size < 12 { .Some(.MissingPicture(0)) } else { .None }
+        assert textures_error(cut, list.clone()) == expected
+    }
+    assert (try wad_of([(b"PNAMES\0\0", picture_names())]).textures()).err() == .Some(.MissingTextureList)
+    assert (try wad_of([(b"TEXTURE1", list)]).textures()).err() == .Some(.BadPictureNames)
+}
+
+test "a broken header or directory is a named error" {
+    let max: u32 = 0x7fffffff
+    assert error_of([]) == .Some(.TruncatedHeader)
+    assert error_of(b"IWAD\0\0\0\0\0\0\0") == .Some(.TruncatedHeader)
+    assert error_of(header(b"WAD2", 0, 12)) == .Some(.BadMagic)
+    assert error_of(header(b"IWAD", 0xffffffff, 12)) == .Some(.NegativeCount)
+    assert error_of(header(b"IWAD", 1, 12)) == .Some(.TruncatedDirectory)
+    assert error_of(header(b"IWAD", 0, 13)) == .Some(.TruncatedDirectory)
+    assert error_of(header(b"IWAD", 1, 0xffffffff)) == .Some(.TruncatedDirectory)
+    assert error_of(header(b"IWAD", max, max)) == .Some(.TruncatedDirectory)
+}
+
+test "a lump outside the file loads, and is a named error only when read" {
+    let max: u32 = 0x7fffffff
+    let negative: u32 = 0xffffffff
+    let entries: Vec<(u32, u32)> = [(0, 29), (28, 1), (negative, 1), (12, negative), (max, max)]
+    for (start, size) in entries {
+        let w = Wad.new()
+        w.add(one_lump(start, size))?
+        assert (try w.bytes(0)).err() == .Some(.LumpOutsideFile(0))
+    }
+}
+
+test "an empty lump may point anywhere, and lookup finds it" {
+    let w = Wad.new()
+    w.add(one_lump(0xffffffff, 0))?
+    assert w.bytes(0)?.len() == 0
+    assert w.find(b"lump") == .Some(0)
+    assert w.find(b"MISS") == .None
+}

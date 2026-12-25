@@ -1,0 +1,39 @@
+namespace limits
+
+const LIMITS: str = """
+# Limits
+### Maps
+
+**`one` and `two`:** a map.
+
+```
+line 7-9,12 tag=1,2 special=5
+2 times: thing new number=9 x=1
+two, three: line special=5 gone
+```
+
+## Next
+"""
+const COVERAGE: str = """
+### Maps
+
+```
+# dark: a map
+clear
+new 1 x=5
+
+# one more: another
+new 2 x=6
+```
+"""
+
+test "the abbreviations of the notes" {
+    let numbered: Vec<str> = ["line 7 tag=1 special=5", "line 8 tag=2 special=5", "line 9 tag=1 special=5", "line 12 tag=2 special=5"]
+    let twice: Vec<str> = ["thing new number=9 x=1", "thing new number=9 x=1"]
+    assert changes("one", LIMITS, COVERAGE)? == edits.flat<str>([numbered.clone(), twice.clone()])
+    assert changes("two", LIMITS, COVERAGE)? == edits.flat<str>([numbered, twice, ["line special=5 gone"]])
+    assert changes("dark", LIMITS, COVERAGE)?
+        == ["thing all gone", "line all special=0 tag=0", "sector all special=0 tag=0", "thing new number=1 x=5"]
+    // A name that only stands in a list is no case.
+    assert (try changes("three", LIMITS, COVERAGE)).is_err()
+}

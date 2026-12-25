@@ -1,0 +1,116 @@
+namespace copies
+
+pub const HELP: str = """
+Finds bindings that silently copy a struct or an array out of a vector, an array or a field.
+
+    build/tools copies FOLDER
+
+`let m = g.mobjs[i]` copies the object, so writing to `m` changes nothing in the game.
+Write through the path, or bind it as `let m: view Mobj = g.mobjs[i]`.
+
+This works on names, without types: a name counts if any struct has a field of that name whose
+type is a fixed array or mentions a struct. Structs named `...Id` are values and do not count.
+Where such a name also holds a plain number, `let y: i32 = box.bottom` says so.
+"""
+
+priv const STRUCT: str = r"\bstruct (\w+)"
+/// The fields of a struct, which may have defaults in braces.
+priv const FIELDS: str = r"\bstruct \w+\s*\{((?:[^{}]|\{[^{}]*\})*)\}"
+priv const ARRAY: str = r"\b([a-z_]\w*): *\[[^\]\n]*;"
+/// A field and its type.
+priv const TYPED: str = r"\b([a-z_]\w*): *((?:[^=,\n{}()<\[]|<[^\n=]*?>|\[[^\n]*?\]|\([^\n]*?\))+)"
+/// The type of a binding, if it has one, and the path that it copies.
+priv const BINDING: str = r"(?m)\blet \w+\s*(?::([^=\n]+))?=\s*(?:if .*?\{ )?([a-z_]\w*(?:\.\w+|\[[^\n]*\])+)(?:[ ;]*$| \} else\b)"
+/// The types of bindings that copy on purpose, or not at all.
+priv const MEANT: str = r"^\s*(?:view|i32)\b"
+
+/// `g.mobjs[g.order[i]]` gives `mobjs`.
+priv fn last_name(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == ']' {
+        let depth: i64 = 0
+        loop {
+            end -= 1
+            if path.byte(end) == ']' { depth += 1 }
+            if path.byte(end) == '[' { depth -= 1 }
+            if depth == 0 || end == 0 { break }
+        }
+    }
+    let start = end
+    while start > 0 && (std.text.is_ascii_alnum(path.byte(start - 1)) || path.byte(start - 1) == '_') { start -= 1 }
+    path[start..end].clone()
+}
+
+pub struct Source {
+    pub path: str
+    pub text: str
+}
+
+/// A line for each binding that copies.
+pub fn found(sources: [Source]) -> Vec<str> fails { tools.Error } {
+    let texts: Vec<str> = []
+    for source in sources {
+        let lines = [line[0..line.find("//") ?? line.len()].clone() for line in source.text.split("\n")]
+        texts.push(std.text.join(lines, "\n"))
+    }
+    let code = std.text.join(texts, "\n")
+    let structs: Set<str> = Set.new()
+    for name in patterns.groups(STRUCT, code)? {
+        if !name[1].ends_with("Id") { let _ = structs.insert(name[1].clone()) }
+    }
+    let fields = std.text.join([body[1].clone() for body in patterns.groups(FIELDS, code)?], "\n")
+    let arrays: Set<str> = Set.new()
+    for field in patterns.groups(ARRAY, fields)? { let _ = arrays.insert(field[1].clone()) }
+    let holders: Set<str> = Set.new()
+    for field in patterns.groups(TYPED, fields)? {
+        for word in patterns.groups(r"\w+", field[2])? {
+            if structs.contains(word[0]) { let _ = holders.insert(field[1].clone()) }
+        }
+    }
+    let binding = patterns.compile(BINDING)?
+    let meant = patterns.compile(MEANT)?
+    let result: Vec<str> = []
+    for i in 0..sources.len() {
+        let from: u64 = 0
+        while binding.captures_at(texts[i], from) is .Some(copy) {
+            let .Some(whole) = copy.get(0) else { break }
+            // Python's pattern refuses these types itself, and goes on behind the `let`.
+            if regex.is_match(meant, copy.text(texts[i], 1) ?? "") {
+                from = whole.lo + 1
+                continue
+            }
+            from = whole.hi
+            let path = copy.text(texts[i], 2) ?? ""
+            let name = last_name(path)
+            if holders.contains(name) || arrays.contains(name) && !path.ends_with("]") {
+                let line = std.bytes.count_byte(texts[i][0..whole.lo], '\n') + 1
+                result.push("${sources[i].path}:$line: copies, bind it with `view`: ${texts[i][whole.lo..whole.hi]}")
+            }
+        }
+    }
+    result
+}
+
+/// The sources in a folder and in those in it, in the order of their names.
+priv fn read(folder: str, mut into: Vec<Source>) needs { std.sys.Fs } fails { tools.Error } {
+    let entries = std.sys.Fs.list(folder) catch { e => fail files.failure(e) }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for entry in entries {
+        let path = std.path.join(folder, entry.name)
+        if entry.kind is .Dir {
+            read(path, mut into)?
+        } else if entry.name.ends_with(".blood") && entry.name != ".blood" {
+            into.push(Source { path, text: files.read_text(path)? })
+        }
+    }
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 1 { fail tools.usage(HELP) }
+    let sources: Vec<Source> = []
+    read(std.path.normalize(args[0]), mut sources)?
+    let lines = found(sources)?
+    if lines.is_empty() { return }
+    files.print("${std.text.join(lines, "\n")}\n")?
+    fail tools.Error { message: "${lines.len()} copies" }
+}

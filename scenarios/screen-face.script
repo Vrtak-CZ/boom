@@ -1,0 +1,645 @@
+17 down ctrl
+92 up ctrl
+122 cmd 1 0 0 0 1
+123 cmd 1 0 0 0 1
+124 cmd 1 0 0 0 1
+125 cmd 1 0 0 0 1
+126 cmd 1 0 0 0 1
+127 cmd 1 0 0 0 1
+128 cmd 1 0 0 0 1
+129 cmd 1 0 0 0 1
+130 cmd 1 0 0 0 1
+131 cmd 1 0 0 0 1
+132 cmd 1 0 0 0 1
+133 cmd 1 0 0 0 1
+134 cmd 1 0 0 0 1
+135 cmd 1 0 0 0 1
+136 cmd 1 0 0 0 1
+137 cmd 1 0 0 0 1
+138 cmd 1 0 0 0 1
+139 cmd 1 0 0 0 1
+140 cmd 1 0 0 0 1
+141 cmd 1 0 0 0 1
+142 cmd 1 0 0 0 1
+143 cmd 1 0 0 0 1
+144 cmd 1 0 0 0 1
+145 cmd 1 0 0 0 1
+146 cmd 1 0 0 0 1
+147 cmd 1 0 0 0 1
+148 cmd 1 0 0 0 1
+149 cmd 1 0 0 0 1
+150 cmd 1 0 0 0 1
+151 cmd 1 0 0 0 1
+152 cmd 1 0 0 0 1
+153 cmd 1 0 0 0 1
+154 cmd 1 0 0 0 1
+155 cmd 1 0 0 0 1
+156 cmd 1 0 0 0 1
+157 cmd 1 0 0 0 1
+158 cmd 1 0 0 0 1
+159 cmd 1 0 0 0 1
+160 cmd 1 0 0 0 1
+161 cmd 1 0 0 0 1
+162 cmd 1 0 0 0 1
+163 cmd 1 0 0 0 1
+164 cmd 1 0 0 0 1
+165 cmd 1 0 0 0 1
+166 cmd 1 0 0 0 1
+167 cmd 1 0 0 0 1
+168 cmd 1 0 0 0 1
+169 cmd 1 0 0 0 1
+170 cmd 1 0 0 0 1
+171 cmd 1 0 0 0 1
+172 cmd 1 0 0 0 1
+173 cmd 1 0 0 0 1
+174 cmd 1 0 0 0 1
+175 cmd 1 0 0 0 1
+176 cmd 1 0 0 0 1
+177 cmd 1 0 0 0 1
+178 cmd 1 0 0 0 1
+179 cmd 1 0 0 0 1
+180 cmd 1 0 0 0 1
+181 cmd 1 0 0 0 1
+182 cmd 1 0 0 0 1
+183 cmd 1 0 0 0 1
+184 cmd 1 0 0 0 1
+185 cmd 1 0 0 0 1
+186 cmd 1 0 0 0 1
+187 cmd 1 0 0 0 1
+191 cmd 1 0 0 0 1
+192 cmd 1 0 0 0 1
+193 cmd 1 0 0 0 1
+194 cmd 1 0 0 0 1
+195 cmd 1 0 0 0 1
+196 cmd 1 0 0 0 1
+197 cmd 1 0 0 0 1
+198 cmd 1 0 0 0 1
+199 cmd 1 0 0 0 1
+200 cmd 1 0 0 0 1
+201 cmd 1 0 0 0 1
+202 cmd 1 0 0 0 1
+203 cmd 1 0 0 0 1
+204 cmd 1 0 0 0 1
+205 cmd 1 0 0 0 1
+206 cmd 1 0 0 0 1
+207 cmd 1 0 0 0 1
+208 cmd 1 0 0 0 1
+209 cmd 1 0 0 0 1
+210 cmd 1 0 0 0 1
+211 cmd 1 0 0 0 1
+212 cmd 1 0 0 0 1
+213 cmd 1 0 0 0 1
+214 cmd 1 0 0 0 1
+215 cmd 1 0 0 0 1
+216 cmd 1 0 0 0 1
+217 cmd 1 0 0 0 1
+218 cmd 1 0 0 0 1
+219 cmd 1 0 0 0 1
+220 cmd 1 0 0 0 1
+221 cmd 1 0 0 0 1
+222 cmd 1 0 0 0 1
+223 cmd 1 0 0 0 1
+224 cmd 1 0 0 0 1
+225 cmd 1 0 0 0 1
+226 cmd 1 0 0 0 1
+227 cmd 1 0 0 0 1
+228 cmd 1 0 0 0 1
+229 cmd 1 0 0 0 1
+230 cmd 1 0 0 0 1
+231 cmd 1 0 0 0 1
+232 cmd 1 0 0 0 1
+233 cmd 1 0 0 0 1
+234 cmd 1 0 0 0 1
+235 cmd 1 0 0 0 1
+236 cmd 1 0 0 0 1
+237 cmd 1 0 0 0 1
+238 cmd 1 0 0 0 1
+239 cmd 1 0 0 0 1
+240 cmd 1 0 0 0 1
+241 cmd 1 0 0 0 1
+242 cmd 1 0 0 0 1
+243 cmd 1 0 0 0 1
+244 cmd 1 0 0 0 1
+245 cmd 1 0 0 0 1
+246 cmd 1 0 0 0 1
+247 cmd 1 0 0 0 1
+248 cmd 1 0 0 0 1
+249 cmd 1 0 0 0 1
+250 cmd 1 0 0 0 1
+251 cmd 1 0 0 0 1
+252 cmd 1 0 0 0 1
+253 cmd 1 0 0 0 1
+254 cmd 1 0 0 0 1
+255 cmd 1 0 0 0 1
+256 cmd 1 0 0 0 1
+257 cmd 1 0 0 0 1
+258 cmd 1 0 0 0 1
+259 cmd 1 0 0 0 1
+260 cmd 1 0 0 0 1
+261 cmd 1 0 0 0 1
+262 cmd 1 0 0 0 1
+263 cmd 1 0 0 0 1
+264 cmd 1 0 0 0 1
+265 cmd 1 0 0 0 1
+266 cmd 1 0 0 0 1
+267 cmd 1 0 0 0 1
+268 cmd 1 0 0 0 1
+269 cmd 1 0 0 0 1
+270 cmd 1 0 0 0 1
+271 cmd 1 0 0 0 1
+272 cmd 1 0 0 0 1
+273 cmd 1 0 0 0 1
+274 cmd 1 0 0 0 1
+275 cmd 1 0 0 0 1
+276 cmd 1 0 0 0 1
+277 cmd 1 0 0 0 1
+278 cmd 1 0 0 0 1
+279 cmd 1 0 0 0 1
+280 cmd 1 0 0 0 1
+301 down i
+302 up i
+303 down d
+304 up d
+305 down k
+306 up k
+307 down f
+308 up f
+309 down a
+310 up a
+323 down i
+324 up i
+325 down d
+326 up d
+327 down s
+328 up s
+329 down p
+330 up p
+331 down i
+332 up i
+333 down s
+334 up s
+335 down p
+336 up p
+337 down o
+338 up o
+339 down p
+340 up p
+341 down d
+342 up d
+346 cmd 1 0 0 -12642 0
+347 cmd 1 50 0 0 0
+348 cmd 1 50 0 0 0
+349 cmd 1 50 0 0 0
+350 cmd 1 50 0 0 0
+351 cmd 1 50 0 0 0
+352 cmd 1 50 0 0 0
+353 cmd 1 50 0 0 0
+354 cmd 1 50 0 0 0
+355 cmd 1 50 0 0 0
+356 cmd 1 50 0 0 0
+369 cmd 1 0 0 2 0
+370 cmd 1 25 0 0 0
+371 cmd 1 25 0 0 0
+372 cmd 1 25 0 0 0
+373 cmd 1 25 0 0 0
+374 cmd 1 25 0 0 0
+375 cmd 1 25 0 0 0
+376 cmd 1 25 0 0 0
+377 cmd 1 25 0 0 0
+378 cmd 1 25 0 0 0
+379 cmd 1 25 0 0 0
+380 cmd 1 25 0 0 0
+381 cmd 1 25 0 0 0
+382 cmd 1 25 0 0 0
+383 cmd 1 25 0 0 0
+384 cmd 1 25 0 0 0
+492 down i
+493 up i
+494 down d
+495 up d
+496 down s
+497 up s
+498 down p
+499 up p
+500 down i
+501 up i
+502 down s
+503 up s
+504 down p
+505 up p
+506 down o
+507 up o
+508 down p
+509 up p
+510 down d
+511 up d
+512 down 5
+513 up 5
+559 cmd 1 0 0 -20159 0
+560 cmd 1 50 0 0 0
+561 cmd 1 50 0 0 0
+562 cmd 1 50 0 0 0
+563 cmd 1 50 0 0 0
+564 cmd 1 50 0 0 0
+565 cmd 1 50 0 0 0
+566 cmd 1 50 0 0 0
+567 cmd 1 50 0 0 0
+568 cmd 1 50 0 0 0
+569 cmd 1 50 0 0 0
+570 cmd 1 50 0 0 0
+571 cmd 1 50 0 0 0
+572 cmd 1 50 0 0 0
+573 cmd 1 50 0 0 0
+574 cmd 1 50 0 0 0
+575 cmd 1 50 0 0 0
+576 cmd 1 50 0 0 0
+577 cmd 1 50 0 0 0
+578 cmd 1 50 0 0 0
+579 cmd 1 50 0 0 0
+580 cmd 1 50 0 0 0
+581 cmd 1 50 0 0 0
+582 cmd 1 50 0 0 0
+583 cmd 1 50 0 0 0
+584 cmd 1 50 0 0 0
+585 cmd 1 50 0 0 0
+586 cmd 1 50 0 0 0
+587 cmd 1 50 0 0 0
+588 cmd 1 50 0 0 0
+589 cmd 1 50 0 0 0
+590 cmd 1 50 0 0 0
+591 cmd 1 50 0 0 0
+592 cmd 1 50 0 0 0
+593 cmd 1 50 0 0 0
+594 cmd 1 50 0 0 0
+595 cmd 1 50 0 0 0
+596 cmd 1 50 0 0 0
+597 cmd 1 50 0 0 0
+598 cmd 1 50 0 0 0
+599 cmd 1 50 0 0 0
+600 cmd 1 50 0 0 0
+601 cmd 1 50 0 0 0
+602 cmd 1 50 0 0 0
+603 cmd 1 50 0 0 0
+604 cmd 1 50 0 0 0
+617 cmd 1 0 0 0 1
+618 cmd 1 0 0 0 1
+619 cmd 1 0 0 0 1
+620 cmd 1 0 0 0 1
+635 down i
+636 up i
+637 down d
+638 up d
+639 down b
+640 up b
+641 down e
+642 up e
+643 down h
+644 up h
+645 down o
+646 up o
+647 down l
+648 up l
+649 down d
+650 up d
+651 down s
+652 up s
+683 down f11
+684 up f11
+710 down f11
+711 up f11
+714 down f11
+715 up f11
+716 down f11
+717 up f11
+718 down f11
+719 up f11
+760 down i
+761 up i
+762 down d
+763 up d
+764 down d
+765 up d
+766 down q
+767 up q
+768 down d
+769 up d
+800 cmd 1 0 0 0 1
+801 cmd 1 0 0 0 1
+802 cmd 1 0 0 0 1
+803 cmd 1 0 0 0 1
+804 cmd 1 0 0 0 1
+805 cmd 1 0 0 0 1
+806 cmd 1 0 0 0 1
+807 cmd 1 0 0 0 1
+808 cmd 1 0 0 0 1
+809 cmd 1 0 0 0 1
+810 cmd 1 0 0 0 1
+811 cmd 1 0 0 0 1
+812 cmd 1 0 0 0 1
+813 cmd 1 0 0 0 1
+814 cmd 1 0 0 0 1
+815 cmd 1 0 0 0 1
+816 cmd 1 0 0 0 1
+817 cmd 1 0 0 0 1
+818 cmd 1 0 0 0 1
+819 cmd 1 0 0 0 1
+820 cmd 1 0 0 0 1
+821 cmd 1 0 0 0 1
+822 cmd 1 0 0 0 1
+823 cmd 1 0 0 0 1
+824 cmd 1 0 0 0 1
+825 cmd 1 0 0 0 1
+826 cmd 1 0 0 0 1
+827 cmd 1 0 0 0 1
+828 cmd 1 0 0 0 1
+829 cmd 1 0 0 0 1
+830 cmd 1 0 0 0 1
+831 cmd 1 0 0 0 1
+832 cmd 1 0 0 0 1
+833 cmd 1 0 0 0 1
+834 cmd 1 0 0 0 1
+835 cmd 1 0 0 0 1
+836 cmd 1 0 0 0 1
+837 cmd 1 0 0 0 1
+838 cmd 1 0 0 0 1
+839 cmd 1 0 0 0 1
+840 cmd 1 0 0 0 1
+841 cmd 1 0 0 0 1
+842 cmd 1 0 0 0 1
+843 cmd 1 0 0 0 1
+844 cmd 1 0 0 0 1
+845 cmd 1 0 0 0 1
+846 cmd 1 0 0 0 1
+847 cmd 1 0 0 0 1
+848 cmd 1 0 0 0 1
+849 cmd 1 0 0 0 1
+850 cmd 1 0 0 0 1
+851 cmd 1 0 0 0 1
+852 cmd 1 0 0 0 1
+853 cmd 1 0 0 0 1
+854 cmd 1 0 0 0 1
+855 cmd 1 0 0 0 1
+856 cmd 1 0 0 0 1
+857 cmd 1 0 0 0 1
+858 cmd 1 0 0 0 1
+859 cmd 1 0 0 0 1
+890 down i
+891 up i
+892 down d
+893 up d
+894 down d
+895 up d
+896 down q
+897 up q
+898 down d
+899 up d
+925 down i
+926 up i
+927 down d
+928 up d
+929 down b
+930 up b
+931 down e
+932 up e
+933 down h
+934 up h
+935 down o
+936 up o
+937 down l
+938 up l
+939 down d
+940 up d
+941 down v
+942 up v
+973 down i
+974 up i
+975 down d
+976 up d
+977 down b
+978 up b
+979 down e
+980 up e
+981 down h
+982 up h
+983 down o
+984 up o
+985 down l
+986 up l
+987 down d
+988 up d
+989 down v
+990 up v
+1021 down i
+1022 up i
+1023 down d
+1024 up d
+1025 down b
+1026 up b
+1027 down e
+1028 up e
+1029 down h
+1030 up h
+1031 down o
+1032 up o
+1033 down l
+1034 up l
+1035 down d
+1036 up d
+1037 down r
+1038 up r
+1044 down i
+1045 up i
+1046 down d
+1047 up d
+1048 down b
+1049 up b
+1050 down e
+1051 up e
+1052 down h
+1053 up h
+1054 down o
+1055 up o
+1056 down l
+1057 up l
+1058 down d
+1059 up d
+1060 down r
+1061 up r
+1082 cmd 1 50 0 0 0
+1083 cmd 1 50 0 0 0
+1084 cmd 1 50 0 0 0
+1085 cmd 1 50 0 0 0
+1086 cmd 1 50 0 0 0
+1087 cmd 1 50 0 0 0
+1088 cmd 1 50 0 0 0
+1089 cmd 1 50 0 0 0
+1090 cmd 1 50 0 0 0
+1091 cmd 1 50 0 0 0
+1092 cmd 1 50 0 0 0
+1093 cmd 1 50 0 0 0
+1094 cmd 1 50 0 0 0
+1095 cmd 1 50 0 0 0
+1096 cmd 1 50 0 0 0
+1097 cmd 1 50 0 0 0
+1098 cmd 1 50 0 0 0
+1099 cmd 1 50 0 0 0
+1100 cmd 1 50 0 0 0
+1101 cmd 1 50 0 0 0
+1102 cmd 1 50 0 0 0
+1103 cmd 1 50 0 0 0
+1104 cmd 1 50 0 0 0
+1105 cmd 1 50 0 0 0
+1106 cmd 1 50 0 0 0
+1112 cmd 1 0 0 0 1
+1113 cmd 1 0 0 0 1
+1114 cmd 1 0 0 0 1
+1145 cmd 1 50 0 0 0
+1146 cmd 1 50 0 0 0
+1147 cmd 1 50 0 0 0
+1148 cmd 1 50 0 0 0
+1149 cmd 1 50 0 0 0
+1150 cmd 1 50 0 0 0
+1151 cmd 1 50 0 0 0
+1152 cmd 1 50 0 0 0
+1153 cmd 1 50 0 0 0
+1154 cmd 1 50 0 0 0
+1155 cmd 1 50 0 0 0
+1156 cmd 1 50 0 0 0
+1157 cmd 1 50 0 0 0
+1158 cmd 1 50 0 0 0
+1159 cmd 1 50 0 0 0
+1160 cmd 1 50 0 0 0
+1161 cmd 1 50 0 0 0
+1162 cmd 1 50 0 0 0
+1163 cmd 1 50 0 0 0
+1164 cmd 1 50 0 0 0
+1165 cmd 1 50 0 0 0
+1166 cmd 1 50 0 0 0
+1167 cmd 1 50 0 0 0
+1168 cmd 1 50 0 0 0
+1169 cmd 1 50 0 0 0
+1175 cmd 1 0 0 0 1
+1176 cmd 1 0 0 0 1
+1177 cmd 1 0 0 0 1
+1208 cmd 1 50 0 0 0
+1209 cmd 1 50 0 0 0
+1210 cmd 1 50 0 0 0
+1211 cmd 1 50 0 0 0
+1212 cmd 1 50 0 0 0
+1213 cmd 1 50 0 0 0
+1214 cmd 1 50 0 0 0
+1215 cmd 1 50 0 0 0
+1216 cmd 1 50 0 0 0
+1217 cmd 1 50 0 0 0
+1218 cmd 1 50 0 0 0
+1219 cmd 1 50 0 0 0
+1220 cmd 1 50 0 0 0
+1221 cmd 1 50 0 0 0
+1222 cmd 1 50 0 0 0
+1223 cmd 1 50 0 0 0
+1224 cmd 1 50 0 0 0
+1225 cmd 1 50 0 0 0
+1226 cmd 1 50 0 0 0
+1227 cmd 1 50 0 0 0
+1228 cmd 1 50 0 0 0
+1229 cmd 1 50 0 0 0
+1230 cmd 1 50 0 0 0
+1231 cmd 1 50 0 0 0
+1232 cmd 1 50 0 0 0
+1238 cmd 1 0 0 0 1
+1239 cmd 1 0 0 0 1
+1240 cmd 1 0 0 0 1
+1346 down space
+1347 up space
+1428 down i
+1429 up i
+1430 down d
+1431 up d
+1432 down f
+1433 up f
+1434 down a
+1435 up a
+1436 down i
+1437 up i
+1438 down d
+1439 up d
+1440 down s
+1441 up s
+1442 down p
+1443 up p
+1444 down i
+1445 up i
+1446 down s
+1447 up s
+1448 down p
+1449 up p
+1450 down o
+1451 up o
+1452 down p
+1453 up p
+1454 down d
+1455 up d
+1456 cmd 1 0 0 -12642 0
+1457 cmd 1 50 0 0 0
+1458 cmd 1 50 0 0 0
+1459 cmd 1 50 0 0 0
+1460 cmd 1 50 0 0 0
+1461 cmd 1 50 0 0 0
+1462 cmd 1 50 0 0 0
+1463 cmd 1 50 0 0 0
+1464 cmd 1 50 0 0 0
+1465 cmd 1 50 0 0 0
+1466 cmd 1 50 0 0 0
+1479 cmd 1 0 0 2 0
+1480 cmd 1 25 0 0 0
+1481 cmd 1 25 0 0 0
+1482 cmd 1 25 0 0 0
+1483 cmd 1 25 0 0 0
+1484 cmd 1 25 0 0 0
+1485 cmd 1 25 0 0 0
+1486 cmd 1 25 0 0 0
+1487 cmd 1 25 0 0 0
+1488 cmd 1 25 0 0 0
+1489 cmd 1 25 0 0 0
+1490 cmd 1 25 0 0 0
+1491 cmd 1 25 0 0 0
+1492 cmd 1 25 0 0 0
+1493 cmd 1 25 0 0 0
+1494 cmd 1 25 0 0 0
+1507 down i
+1508 up i
+1509 down d
+1510 up d
+1511 down s
+1512 up s
+1513 down p
+1514 up p
+1515 down i
+1516 up i
+1517 down s
+1518 up s
+1519 down p
+1520 up p
+1521 down o
+1522 up o
+1523 down p
+1524 up p
+1525 down d
+1526 up d
+1527 down i
+1528 up i
+1529 down d
+1530 up d
+1531 down c
+1532 up c
+1533 down l
+1534 up l
+1535 down e
+1536 up e
+1537 down v
+1538 up v
+1539 down 1
+1540 up 1
+1541 down 2
+1542 up 2
+1633 end

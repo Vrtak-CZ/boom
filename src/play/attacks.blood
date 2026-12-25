@@ -1,0 +1,224 @@
+namespace play
+
+// The rules are those of "Attacks", "Boss death" and "Respawning" in docs/behaviour/monsters.md, and of
+// docs/behaviour/monsters-later.md.
+
+/// The sectors with this tag open when the last baron dies, and on `MAP07` those with the next one rise when
+/// the last arachnotron does.
+priv const BOSS_TAG: i32 = 666
+/// How far apart the missiles of a mancubus fly, 11.25 degrees.
+priv const PAIR_TURN: i32 = 1 << 27
+/// How far a charging skull flies in a tic.
+priv const CHARGE_SPEED: i32 = 20 * UNIT
+/// With more skulls than this in the level, no other one comes out.
+priv const MOST_SKULLS: u64 = 20
+/// How far from its middle a pain elemental lets one out, 74.5 units.
+priv const SKULL_GAP: i32 = 4882432
+
+// A monster without a target does nothing in the states of its attack.
+
+/// Turns a monster to its target. One that is hard to see makes it look a bit to the side.
+@overflow(wrap)
+priv fn face_target(mut g: Game, id: MobjId) {
+    let .Some(target) = g.mobjs[id.index.to_u64()].target else { return }
+    let at = id.index.to_u64()
+    let to = target.index.to_u64()
+    g.mobjs[at].flags.ambush = false
+    g.mobjs[at].angle = math.angle(g.mobjs[at].x, g.mobjs[at].y, g.mobjs[to].x, g.mobjs[to].y)
+    if g.mobjs[to].flags.shadow { g.mobjs[at].angle += spread(mut g).to_u32() << 21 }
+}
+
+priv fn shoot_pistol(mut g: Game, id: MobjId) {
+    if g.mobjs[id.index.to_u64()].target is .None { return }
+    face_target(mut g, id)
+    let slope = slope_ahead(mut g, id)
+    start_sound(mut g, .Pistol, .Mobj(id))
+    shoot_bullet(mut g, id, slope)
+}
+
+/// All bullets have the sound and the slope of the first one.
+priv fn shoot_loudly(mut g: Game, id: MobjId, count: i32) {
+    if g.mobjs[id.index.to_u64()].target is .None { return }
+    start_sound(mut g, .Shotgn, .Mobj(id))
+    face_target(mut g, id)
+    let slope = slope_ahead(mut g, id)
+    for _ in 0..count { shoot_bullet(mut g, id, slope) }
+}
+
+/// Unlike a player, a monster aims as far as it shoots, and only straight ahead.
+priv fn slope_ahead(mut g: Game, id: MobjId) -> i32 {
+    let ahead = g.mobjs[id.index.to_u64()].angle
+    if aim(mut g, id, ahead, SHOT_RANGE) is .Some(found) { found.slope } else { 0 }
+}
+
+@overflow(wrap)
+priv fn shoot_bullet(mut g: Game, id: MobjId, slope: i32) {
+    let angle = g.mobjs[id.index.to_u64()].angle + (spread(mut g).to_u32() << 20)
+    let points = (random(mut g) % 5 + 1) * 3
+    shoot(mut g, id, angle, SHOT_RANGE, slope, points)
+}
+
+priv fn claw_or_throw(mut g: Game, id: MobjId, most: i32, missile: Kind) {
+    let .Some(target) = g.mobjs[id.index.to_u64()].target else { return }
+    if !reaches(g, id, target) {
+        throw_missile(mut g, id, .Some(target), missile)
+        return
+    }
+    start_sound(mut g, .Claw, .Mobj(id))
+    let points = (random(mut g) % 8 + 1) * most
+    damage_mobj(mut g, target, .Some(id), .Some(id), points)
+}
+
+priv fn bite(mut g: Game, id: MobjId) {
+    let .Some(target) = g.mobjs[id.index.to_u64()].target else { return }
+    face_target(mut g, id)
+    if !reaches(g, id, target) { return }
+    let points = (random(mut g) % 10 + 1) * 4
+    damage_mobj(mut g, target, .Some(id), .Some(id), points)
+}
+
+priv fn bite_or_throw(mut g: Game, id: MobjId) {
+    let .Some(target) = g.mobjs[id.index.to_u64()].target else { return }
+    face_target(mut g, id)
+    if !reaches(g, id, target) {
+        throw_missile(mut g, id, .Some(target), .Headshot)
+        return
+    }
+    let points = (random(mut g) % 6 + 1) * 10
+    damage_mobj(mut g, target, .Some(id), .Some(id), points)
+}
+
+priv fn throw_at_target(mut g: Game, id: MobjId, missile: Kind) {
+    let target = g.mobjs[id.index.to_u64()].target
+    if target is .None { return }
+    face_target(mut g, id)
+    let _ = throw_missile(mut g, id, target, missile)
+}
+
+/// Ends a burst of shots if the target is dead or out of sight. Now and then it goes on all the same.
+priv fn keep_firing(mut g: Game, id: MobjId, chance: i32) {
+    face_target(mut g, id)
+    if random(mut g) < chance { return }
+    let at = id.index.to_u64()
+    if g.mobjs[at].target is .Some(target) && g.mobjs[target.index.to_u64()].health > 0
+        && sees(g.level, g.mobjs[at], g.mobjs[target.index.to_u64()]) {
+        return
+    }
+    set_mobj_state(mut g, id, KINDS[g.mobjs[at].kind.index()].see)
+}
+
+/// Fires two missiles, each turned a bit after its start. This also happens without a target, which a loaded
+/// game forgets.
+@overflow(wrap)
+priv fn throw_pair(mut g: Game, id: MobjId, own_turn: i32, first_turn: i32, second_turn: i32) {
+    face_target(mut g, id)
+    g.mobjs[id.index.to_u64()].angle += own_turn.to_u32()
+    let target = g.mobjs[id.index.to_u64()].target
+    for turn in [first_turn, second_turn] {
+        let missile = throw_missile(mut g, id, target, .MancubusFireball)
+        // Also if it has exploded, which moves the explosion on.
+        if turn != 0 { turn_missile(mut g, missile, turn.to_u32()) }
+    }
+}
+
+/// Starts the flight of a skull at the middle of its target.
+@overflow(wrap)
+priv fn charge(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    let .Some(target) = g.mobjs[at].target else { return }
+    let to = target.index.to_u64()
+    g.mobjs[at].flags.skull_fly = true
+    start_sound(mut g, .Sklatk, .Mobj(id))
+    face_target(mut g, id)
+    fly_ahead(mut g.mobjs[at], CHARGE_SPEED)
+    let flight = std.num.max(distance_between(g.mobjs[at], g.mobjs[to]) / CHARGE_SPEED, 1)
+    g.mobjs[at].momz = (g.mobjs[to].z + (g.mobjs[to].height >> 1) - g.mobjs[at].z) / flight
+}
+
+/// Lets a skull out at an angle from the one in which a monster looks. It dies at once if it has no room.
+@overflow(wrap)
+priv fn spit_skull(mut g: Game, id: MobjId, turn: u32) {
+    if count_skulls(g) > MOST_SKULLS { return }
+    let at = id.index.to_u64()
+    let direction = table_index(g.mobjs[at].angle + turn)
+    let x = g.mobjs[at].x + math.multiply(SKULL_GAP, math.cosine(direction))
+    let y = g.mobjs[at].y + math.multiply(SKULL_GAP, math.SINE[direction])
+    let skull = spawn_mobj(mut g, x, y, .Skull)
+    g.mobjs[skull.index.to_u64()].z = g.mobjs[at].z + 8 * UNIT
+    if !try_move(mut g, skull, x, y).free {
+        damage_mobj(mut g, skull, .Some(id), .Some(id), TELEPORT_DAMAGE)
+        return
+    }
+    g.mobjs[skull.index.to_u64()].target = g.mobjs[at].target
+    charge(mut g, skull)
+}
+
+priv fn count_skulls(g: Game) -> u64 { g.mobjs.count({ m => m.kind == .Skull && !m.removed }) }
+
+/// What a charging skull does to an object in its way.
+priv fn bash(mut g: Game, id: MobjId, other: MobjId) {
+    let points = (random(mut g) % 8 + 1) * KINDS[g.mobjs[id.index.to_u64()].kind.index()].damage
+    damage_mobj(mut g, other, .Some(id), .Some(id), points)
+    // A mistake in v1.9: if the hit made the other one step, its charge ends, and the skull flies on.
+    let tested = g.last_tested
+    end_charge(mut g, tested)
+}
+
+priv fn end_charge(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    g.mobjs[at].flags.skull_fly = false
+    g.mobjs[at].momx = 0
+    g.mobjs[at].momy = 0
+    g.mobjs[at].momz = 0
+    set_mobj_state(mut g, id, KINDS[g.mobjs[at].kind.index()].spawn)
+}
+
+/// What the death of the last boss of its kind changes on its map, if a player lives to see it.
+priv fn end_boss(mut g: Game, id: MobjId) {
+    let kind = g.mobjs[id.index.to_u64()].kind
+    let ends_episode = g.level.name == "E2M8" || g.level.name == "E3M8"
+    let counts = is_huge(kind) && ends_episode || (is_huge(kind) || kind == .Bruiser) && g.level.name == "E1M8"
+        || kind is .Mancubus | .Arachnotron && g.level.name == "MAP07"
+    if !counts { return }
+    let lives = false
+    for i in 0u64..4 {
+        if g.playing[i] && g.players[i].health > 0 { lives = true }
+    }
+    if !lives || g.mobjs.any({ m => m.kind == kind && m.health > 0 && !m.removed }) { return }
+    if ends_episode {
+        g.level.exit = .Some(.Normal)
+        return
+    }
+    let rises = kind == .Arachnotron
+    for sector in tagged_sectors(g.level, if rises { BOSS_TAG + 1 } else { BOSS_TAG }) {
+        if g.level.sectors[sector.index.to_u64()].mover is .Some(_) { continue }
+        let floor = new_floor(mut g, sector, if rises { .UpByTexture } else { .DownToLowest })
+        add_floor(mut g, move floor)
+    }
+}
+
+/// Opens the doors that the last hanging commander kept shut, on any map.
+priv fn end_keen(mut g: Game, id: MobjId) {
+    g.mobjs[id.index.to_u64()].flags.solid = false
+    if g.mobjs.any({ m => m.kind == .CommanderKeen && m.health > 0 && !m.removed }) { return }
+    let _ = start_doors(mut g, BOSS_TAG, .Open, DOOR_SPEED)
+}
+
+/// Puts a new monster where the map placed a dead one, unless something is in the way, and takes the body
+/// away.
+priv fn respawn_monster(mut g: Game, id: MobjId) {
+    let at = id.index.to_u64()
+    let x = g.mobjs[at].spot.x << 16
+    let y = g.mobjs[at].spot.y << 16
+    if !test_place(mut g, id, x, y).free { return }
+    for (fog_x, fog_y) in [(g.mobjs[at].x, g.mobjs[at].y), (x, y)] {
+        let fog = spawn_mobj(mut g, fog_x, fog_y, .Tfog)
+        start_sound(mut g, .Telept, .Mobj(fog))
+    }
+    let monster = spawn_mobj(mut g, x, y, g.mobjs[at].kind).index.to_u64()
+    g.mobjs[monster].spot = g.mobjs[at].spot
+    g.mobjs[monster].angle = thing_angle(g.mobjs[at].spot)
+    g.mobjs[monster].flags.ambush = g.mobjs[at].spot.options & 8 != 0
+    g.mobjs[monster].reaction = 18
+    remove_mobj(mut g, id)
+}

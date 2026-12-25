@@ -1,0 +1,307 @@
+namespace sound
+
+/// The FM chip of an AdLib card, a YM3812 or OPL2, with the rounding of the card's converter.
+/// Derived from ymfm, see `LICENSE-ymfm` and `docs/research/opl.md`.
+///
+/// It has what the instrument driver uses. Writes to the timers and to the switch for waveforms,
+/// which counts as on, do nothing.
+pub struct Chip {
+    priv registers: [u8; 256] = [0; 256]
+    /// The writes that no sample has taken yet, in order.
+    priv due: Vec<Write> = []
+    priv voices: [ChipVoice; 9] = [ChipVoice {}; 9]
+    /// How many samples it has made.
+    priv made: u64 = 0
+    /// The last samples, of which the next one replaces number `made % 16`.
+    priv recent: [i32; 16] = [0; 16]
+    /// How far the last output is after the last sample. OUTPUT_RATE is the time between samples.
+    priv ahead: u64 = 0
+}
+
+@derive(Copy)
+priv struct ChipVoice {
+    priv modulator: Operator = Operator {}
+    priv carrier: Operator = Operator {}
+    priv key: bool = false
+    /// Three bits of octave, then ten of the frequency number.
+    priv pitch: u32 = 0
+    priv feedback: i32 = 0
+    /// Both operators are heard, and the modulator does not change the carrier.
+    priv additive: bool = false
+    /// The modulator's last two values, the older one first.
+    priv past: [i32; 2] = [0; 2]
+}
+
+@derive(Copy)
+priv struct Operator {
+    /// 1,048,576 is a full turn.
+    priv phase: u32 = 0
+    /// Twice the factor on the voice's frequency.
+    priv multiple: u32 = 0
+    priv vibrato: bool = false
+    priv tremolo: bool = false
+    priv waveform: u64 = 0
+    /// The envelope's part of the attenuation. 1,023 is silent, and 64 halve the value.
+    priv envelope: i32 = 1023
+    priv stage: Stage = .Release
+    /// The other part, from the level and key scaling.
+    priv level: i32 = 0
+    /// The envelope at which the decay ends.
+    priv sustain: i32 = 0
+    /// Of the stages in order, 0 to 63.
+    priv rates: [u32; 4] = [0; 4]
+}
+
+@derive(Copy, Eq, std.arena.Ordinal)
+priv enum Stage {
+    Attack
+    Decay
+    Sustain
+    Release
+}
+
+/// Samples per 72 seconds.
+pub const CLOCK: u64 = 3579545
+priv const OUTPUT_RATE: u64 = 72 * 44100
+
+priv const MULTIPLES: [u32; 16] = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 24, 24, 30, 30]
+
+/// Key scaling in the highest octave for the top four bits of the frequency number.
+priv const KEY_SCALING: [i32; 16] = [0, 24, 32, 37, 40, 43, 45, 47, 48, 50, 51, 52, 53, 54, 55, 56]
+
+priv const VIBRATO: [i32; 8] = [4, 2, 0, -2, -4, -2, 0, 2]
+
+/// By how much an envelope moves at each rate, one digit for each of eight turns, last one first.
+priv const STEPS: [u32; 64] = [
+    0x00000000, 0x00000000, 0x10101010, 0x10101010, 0x10101010, 0x10101010, 0x11101110, 0x11101110,
+    0x10101010, 0x10111010, 0x11101110, 0x11111110, 0x10101010, 0x10111010, 0x11101110, 0x11111110,
+    0x10101010, 0x10111010, 0x11101110, 0x11111110, 0x10101010, 0x10111010, 0x11101110, 0x11111110,
+    0x10101010, 0x10111010, 0x11101110, 0x11111110, 0x10101010, 0x10111010, 0x11101110, 0x11111110,
+    0x10101010, 0x10111010, 0x11101110, 0x11111110, 0x10101010, 0x10111010, 0x11101110, 0x11111110,
+    0x10101010, 0x10111010, 0x11101110, 0x11111110, 0x10101010, 0x10111010, 0x11101110, 0x11111110,
+    0x11111111, 0x21112111, 0x21212121, 0x22212221, 0x22222222, 0x42224222, 0x42424242, 0x44424442,
+    0x44444444, 0x84448444, 0x84848484, 0x88848884, 0x88888888, 0x88888888, 0x88888888, 0x88888888,
+]
+
+/// The attenuation along each of the four waveforms, 256 for every halving. The top bit is the sign.
+priv const WAVES: [u16; 4096] = waves()
+
+/// The value for the low byte of an attenuation. The rest of it halves the value.
+priv const POWERS: [i32; 256] = powers()
+
+/// 256 positions between two samples, each with the weights of 16 samples.
+priv const FILTER: [i32; 4096] = filter()
+
+/// With more writes than this, a sample takes all of them. The tracks of the game never have as many. One that
+/// does could write faster than the chip takes, without an end.
+priv const MOST_DUE: u64 = 512
+
+pub fn Chip.new() -> Chip { Chip {} }
+
+/// Each sample takes one write, the oldest. The chip looks at its registers only once per sample, so
+/// it would miss a key that goes up and down again between two.
+pub fn Chip.write(mut c: Chip, write: Write) {
+    if write.register == 189 && write.value != 0 { percussion_or_depth() }
+    c.due.push(write)
+}
+
+/// Percussion mode, and the deeper tremolo and vibrato. The instrument driver uses neither.
+priv fn percussion_or_depth() { assert false }
+
+/// The next sample at the chip's own rate, `CLOCK` / 72 per second.
+pub fn Chip.sample(mut c: Chip) -> i16 {
+    if !c.due.is_empty() {
+        let taken = if c.due.len() > MOST_DUE { c.due.len() } else { 1 }
+        for i in 0..taken { c.registers[c.due[i].register.to_u64()] = c.due[i].value }
+        if taken > 1 { c.due.clear() } else { c.due.try_remove(0) }
+        for i in 0..9 { latch(mut c.voices[i], c.registers, i) }
+    }
+    let turn = c.made % 13440
+    let tremolo = (if turn < 6720 { turn } else { 13503 - turn }).to_i32() >> 9
+    let vibrato = VIBRATO[(c.made >> 10) & 7]
+    c.made += 1
+    let sum: i32 = 0
+    for v in mut c.voices { sum += play(mut v, c.made, tremolo, vibrato) }
+    let value = converted(sum)
+    c.recent[(c.made - 1) % 16] = value
+    value.to_i16()
+}
+
+/// The next sample at 44,100 per second. It takes one or two of the chip's own, and is 8 of them
+/// late.
+priv fn output(mut c: Chip) -> i16 {
+    c.ahead += CLOCK
+    while c.ahead >= OUTPUT_RATE {
+        c.ahead -= OUTPUT_RATE
+        c.sample()
+    }
+    let row = c.ahead * 256 / OUTPUT_RATE * 16
+    let sum: i32 = 0
+    for i in 0..16 { sum += FILTER[row + i] * c.recent[(c.made + i) % 16] }
+    std.num.clamp(sum >> 14, -32768, 32767).to_i16()
+}
+
+/// Takes over what the registers say about a voice.
+priv fn latch(mut v: ChipVoice, registers: [u8; 256], number: u64) {
+    let high = registers[176 + number].to_u32()
+    v.pitch = (high & 31) << 8 | registers[160 + number].to_u32()
+    v.feedback = (registers[192 + number].to_i32() >> 1) & 7
+    v.additive = registers[192 + number] & 1 != 0
+    let key = high & 32 != 0
+    let struck = key && !v.key
+    let released = v.key && !key
+    v.key = key
+    let modulator = MODULATORS[number].to_u64()
+    latch_operator(mut v.modulator, registers, modulator, v.pitch, struck, released)
+    latch_operator(mut v.carrier, registers, modulator + 3, v.pitch, struck, released)
+}
+
+priv fn latch_operator(mut o: Operator, registers: [u8; 256], offset: u64, pitch: u32, struck: bool, released: bool) {
+    let flags = registers[32 + offset]
+    let level = registers[64 + offset].to_i32()
+    let attack_decay = registers[96 + offset].to_u32()
+    let sustain_release = registers[128 + offset].to_u32()
+    o.tremolo = flags & 128 != 0
+    o.vibrato = flags & 64 != 0
+    o.multiple = MULTIPLES[(flags & 15).to_u64()]
+    o.waveform = (registers[224 + offset] & 3).to_u64()
+
+    let octave = pitch >> 10
+    o.level = (level & 63) << 3
+    if level > 63 {
+        let scaling = KEY_SCALING[((pitch >> 6) & 15).to_u64()] - 8 * (7 - octave.to_i32())
+        // The two bits are in the wrong order: 1 is stronger than 2.
+        o.level += std.num.max(scaling, 0) << (level >> 7 | (level >> 5) & 2)
+    }
+
+    let last = sustain_release.to_i32() >> 4
+    o.sustain = (if last == 15 { 31 } else { last }) << 5
+    // The bit of the frequency number that raises the rates depends on the note select bit.
+    let split = 9 - ((registers[8].to_u32() >> 6) & 1)
+    let key = octave << 1 | (pitch >> split) & 1
+    let faster = if flags & 16 != 0 { key } else { key >> 2 }
+    let release = rate(sustain_release & 15, faster)
+    o.rates = [
+        rate(attack_decay >> 4, faster),
+        rate(attack_decay & 15, faster),
+        if flags & 32 != 0 { 0 } else { release },
+        release,
+    ]
+
+    if struck {
+        o.stage = .Attack
+        o.phase = 0
+        if o.rates[0] >= 62 { o.envelope = 0 }
+    }
+    if released { o.stage = .Release }
+}
+
+priv fn rate(value: u32, faster: u32) -> u32 {
+    if value == 0 { 0 } else { std.num.min(value * 4 + faster, 63) }
+}
+
+/// A voice's next value.
+priv fn play(mut v: ChipVoice, time: u64, tremolo: i32, vibrato: i32) -> i32 {
+    advance(mut v.modulator, v.pitch, time, vibrato)
+    advance(mut v.carrier, v.pitch, time, vibrato)
+    let fed = if v.feedback == 0 { 0 } else { (v.past[0] + v.past[1]) >> (10 - v.feedback) }
+    let modulator = value(v.modulator, fed, tremolo)
+    // The carrier hears the modulator one sample late.
+    let late = v.past[1] >> 1
+    v.past = [v.past[1], modulator]
+    if v.additive {
+        late + (value(v.carrier, 0, tremolo) >> 1)
+    } else {
+        value(v.carrier, late, tremolo) >> 1
+    }
+}
+
+/// Moves the envelope and the phase on by one sample.
+priv fn advance(mut o: Operator, pitch: u32, time: u64, vibrato: i32) {
+    if o.stage == .Attack && o.envelope == 0 { o.stage = .Decay }
+    if o.stage == .Decay && o.envelope >= o.sustain { o.stage = .Sustain }
+    let rate = o.rates[o.stage.index()]
+    // Each 4 rates double the speed, up to one step per sample.
+    let shift = (rate >> 2).to_u64()
+    let steps = time << shift
+    if steps & 2047 == 0 {
+        let turn = (steps >> std.num.max(shift, 11)) & 7
+        let step = ((STEPS[rate.to_u64()] >> (turn * 4).to_u32()) & 15).to_i32()
+        if o.stage != .Attack {
+            o.envelope = std.num.min(o.envelope + step, 1023)
+        } else if rate < 62 {
+            o.envelope += (-(o.envelope + 1) * step) >> 4
+        }
+    }
+
+    let frequency = (pitch & 1023) << 2
+    if o.vibrato {
+        let change = (vibrato * ((pitch >> 7) & 7).to_i32()) >> 1
+        frequency = (frequency.to_i32() + change).to_u32() & 4095
+    }
+    o.phase = (o.phase + (((frequency << (pitch >> 10)) >> 2) * o.multiple >> 1)) & 0xfffff
+}
+
+/// An operator's value, -8168 to 8168, with its phase moved by 1/1024 turns.
+priv fn value(o: Operator, moved: i32, tremolo: i32) -> i32 {
+    let at = ((o.phase >> 10).to_i32() + moved) & 1023
+    let wave = WAVES[o.waveform * 1024 + at.to_u64()].to_i32()
+    let quieter = o.envelope + o.level + (if o.tremolo { tremolo } else { 0 })
+    let attenuation = (wave & 0x7fff) + (std.num.min(quieter, 1023) << 2)
+    let value = POWERS[(attenuation & 255).to_u64()] >> (attenuation >> 8)
+    if wave > 0x7fff { -value } else { value }
+}
+
+/// What the converter behind the chip makes of a sample: it keeps the sign and nine bits.
+priv fn converted(sum: i32) -> i32 {
+    if sum < -32768 { return -32768 }
+    if sum > 32767 { return 32767 }
+    let magnitude = if sum < 0 { -1 - sum } else { sum }
+    let lost: i32 = 0
+    while magnitude >> lost > 511 { lost += 1 }
+    sum >> lost << lost
+}
+
+priv const PI: f64 = 3.14159265358979323846
+
+priv fn waves() -> [u16; 4096] {
+    let table: [u16; 4096] = [0; 4096]
+    for i in 0..1024 {
+        let quarter = if i & 256 == 0 { i & 255 } else { 255 - (i & 255) }
+        let sine = std.f64.sin((quarter.to_f64() + 0.5) * PI / 512.0)
+        let attenuation = (0.5 - 256.0 * std.f64.log2(sine)).to_u16()
+        // Where a waveform is flat, the chip plays the start of the sine.
+        let flat: u16 = 2137
+        table[i] = if i < 512 { attenuation } else { attenuation | 0x8000 }
+        table[1024 + i] = if i < 512 { attenuation } else { flat }
+        table[2048 + i] = attenuation
+        table[3072 + i] = if i & 256 == 0 { attenuation } else { flat }
+    }
+    table
+}
+
+priv fn powers() -> [i32; 256] {
+    let table: [i32; 256] = [0; 256]
+    for i in 0..256 {
+        table[i] = (1024.0 * std.f64.exp2((255 - i).to_f64() / 256.0) + 0.5).to_i32() << 2
+    }
+    table
+}
+
+/// A sinc that ends at half the output rate, under a Blackman window.
+priv fn filter() -> [i32; 4096] {
+    let table: [i32; 4096] = [0; 4096]
+    for row in 0..256 {
+        let weights: [f64; 16] = [0.0; 16]
+        let sum = 0.0
+        for i in 0..16 {
+            let x = (7.0 + row.to_f64() / 256.0 - i.to_f64()) * PI
+            let angle = x * OUTPUT_RATE.to_f64() / CLOCK.to_f64()
+            let sinc = if angle == 0.0 { 1.0 } else { std.f64.sin(angle) / angle }
+            weights[i] = sinc * (0.42 + 0.5 * std.f64.cos(x / 8.0) + 0.08 * std.f64.cos(x / 4.0))
+            sum += weights[i]
+        }
+        for i in 0..16 { table[row * 16 + i] = std.f64.round(weights[i] / sum * 16384.0).to_i32() }
+    }
+    table
+}

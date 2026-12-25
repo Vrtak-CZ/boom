@@ -1,0 +1,116 @@
+namespace ui
+
+/// A WAD with nothing but letters, whose first pixel has the colour of their character. `I` has 4 columns, the
+/// others 8, and all have 7 rows.
+priv fn letters() -> wad.Wad {
+    let pictures = std.bytes.Bytes.new()
+    let entries = std.bytes.Bytes.new()
+    for c in 33u8..=95 {
+        let width: u64 = if c == 'I' { 4 } else { 8 }
+        let start = pictures.len()
+        pictures.push_u16_le(width.to_u16())
+        pictures.push_u16_le(7)
+        pictures.push_u32_le(0)
+        let table = 8 + width * 4
+        for column in 0..width { pictures.push_u32_le((if column == 0 { table } else { table + 5 }).to_u32()) }
+        pictures.push_bytes([0, 1, 0, c, 0, 255])
+        entries.push_u32_le((12 + start).to_u32())
+        entries.push_u32_le((pictures.len() - start).to_u32())
+        entries.push_str("STCFN0$c")
+    }
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"PWAD")
+    data.push_u32_le(63)
+    data.push_u32_le((12 + pictures.len()).to_u32())
+    data.push_bytes(pictures.view_of())
+    data.push_bytes(entries.view_of())
+    let w = wad.Wad.new()
+    w.add(data.into_vec()) catch { _ => assert false }
+    w
+}
+
+/// Where the first letter with a colour is on a screen: column and row.
+priv fn first_of(screen: Vec<u8>, colour: u8) -> Option<(u64, u64)> {
+    for at in 0..screen.len() {
+        if screen[at] == colour { return .Some((at % draw.WIDTH, at / draw.WIDTH)) }
+    }
+    .None
+}
+
+test "the lines of a prompt stand in the middle, 7 rows apart" {
+    let screen = draw.blank_screen()
+    let w = letters()
+    draw_prompt(mut screen, w, Letters.new(w)?, ["AI", "", "B C"])?
+    // 100 - 3 * 7 / 2, rounded down after the whole product, and 160 less half of 12 and of 20.
+    assert first_of(screen, 'A') == .Some((154, 90))
+    assert first_of(screen, 'I') == .Some((162, 90))
+    assert first_of(screen, 'B') == .Some((150, 104))
+    assert first_of(screen, 'C') == .Some((162, 104))
+}
+
+test "each prompt has as many lines as in v1.9, and all fit on the screen" {
+    let names: [str; 6] = ["AN OLD NAME", "", "", "", "", ""]
+    let prompts: [(Prompt, u64); 11] = [
+        (.NoGame, 3), (.FullVersion, 5), (.NoQuickSlot, 3), (.NoLoad, 3), (.NoQuickLoad, 3), (.Nightmare, 4), (.EndGame, 3)
+        (.NoNewGame, 4), (.NoEnd, 3)
+        (.QuickSave { slot: 0 }, 5), (.QuickLoad { slot: 0 }, 5)
+    ]
+    let w = letters()
+    for (prompt, count) in prompts {
+        let lines = lines_of(prompt, names)
+        assert lines.len() == count
+        for line in lines { assert text_width(Letters.new(w)?, w, line)? <= draw.WIDTH }
+    }
+    // Below the question come a blank line and the hint.
+    let quits: [(bool, [u64; 8]); 2] = [(false, [2, 2, 2, 2, 2, 2, 2, 1]), (true, [2, 2, 3, 2, 2, 2, 2, 2])]
+    for (doom2, counts) in quits {
+        for text in 0..counts.len() {
+            let lines = lines_of(.Quit { text, doom2 }, names)
+            assert lines.len() == counts[text] + 2
+            for line in lines { assert text_width(Letters.new(w)?, w, line)? <= draw.WIDTH }
+        }
+    }
+    assert lines_of(.QuickLoad { slot: 0 }, names)[2] == "\"AN OLD NAME\"?"
+}
+
+/// Presses keys one after the other in a level, and gives what the menus ask for.
+priv fn ask(mut m: Menu, keys: [MenuKey]) -> Vec<Wish> fails { Error } {
+    for key in keys { m.press(letters(), play.Game {}, key, .InLevel, false)? }
+    std.mem.take(mut m.wishes)
+}
+
+test "the first save after a wish for a quick save chooses its slot, however much later" {
+    let m = Menu.new()
+    ask(mut m, [.Function(6), .Escape, .Function(2), .Down, .Enter, .Character('A'), .Enter])?
+    assert m.save == .Some((1, "A")) && !m.open
+    m.save = .None
+    ask(mut m, [.Function(6)])?
+    assert m.prompt == .Some(.QuickSave { slot: 1 }) && m.names[1] == "A"
+    assert ask(mut m, [.Character('Y')])? == [.Sound(.Swtchx), .Sound(.Swtchx)]
+    assert m.save == .Some((1, "A"))
+    assert ask(mut m, [.Function(9), .Character('Y')])?
+        == [.Sound(.Swtchn), .Load { slot: 1 }, .Sound(.Swtchx), .Sound(.Swtchx)]
+}
+
+test "a save keeps its name if another menu reads the slots in the same tic" {
+    let m = Menu.new()
+    ask(mut m, [.Function(2), .Enter, .Character('B'), .Enter, .Function(3), .Escape])?
+    assert m.opens_slots
+    m.name_slots([.None, .None, .None, .None, .None, .None])
+    assert m.save == .Some((0, "B"))
+}
+
+test "a save that no quick save waits for leaves the quick slot unknown" {
+    let m = Menu.new()
+    ask(mut m, [.Function(2), .Enter, .Character('A'), .Enter, .Function(9)])?
+    assert m.prompt == .Some(.NoQuickSlot)
+}
+
+test "the tic chooses the text and the last sound" {
+    let m = Menu.new()
+    // Tic 12 of the program.
+    for _ in 0..11 { m.update() }
+    ask(mut m, [.Function(10)])?
+    assert m.prompt == .Some(.Quit { text: 3, doom2: false })
+    assert ask(mut m, [.Character('Y')])?[..2] == [.Sound(.Popain), .Quit]
+}

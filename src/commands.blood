@@ -1,0 +1,57 @@
+namespace boom
+
+/// Adds the commands of a script that starts in a level with one player. If it fails, they reach up
+/// to the tic before.
+priv fn script_commands(w: wad.Wad, script: Script, mut commands: Vec<play.Command>) needs { std.sys.Fs } fails { Error } {
+    let a = new_app(default_settings())
+    let g = play.Game { doom2: is_doom2(w) }
+    let at: u64 = 0
+    for tic in 1..=script.tics {
+        commands.push(script_command(mut a, w, g, script, mut at, tic)?)
+        // The level stands still under it, or another one starts, also by a code.
+        if a.menu.open || a.menu.wishes.any({ wish => wish.starts() }) {
+            fail Error { message: "tic $tic: a menu has no place in a list of commands" }
+        }
+    }
+}
+
+/// The command of a script's next tic. `at` is its next event.
+priv fn script_command(mut a: App, w: wad.Wad, g: play.Game, script: Script, mut at: u64, tic: i32) -> play.Command needs { std.sys.Fs } fails { Error } {
+    let replacement: Option<play.Command> = .None
+    while at < script.events.len() && script.events[at].tic == tic {
+        match script.events[at].event {
+            .Down(key) => change(mut a, w, g, key, true)?
+            .Up(key) => change(mut a, w, g, key, false)?
+            .Mouse { x, y } => a.mouse = Mouse { used: true, x, y, pressed: a.mouse.pressed }
+            .Command { player, command } => {
+                // What is chosen in the menu starts in this tic, and then follows it.
+                if a.title.on && !a.menu.wishes.any({ wish => wish.starts() }) { fail Error { message: "tic $tic: a command has no place in the title sequence" } }
+                if player != 1 { fail Error { message: "tic $tic: player $player is not in the game" } }
+                replacement = .Some(command)
+            }
+        }
+        at += 1
+    }
+    let built = next_command(mut a, w, g, tic.to_u64())?
+    replacement ?? built
+}
+
+/// The list that `--commands` writes. Players count from 0 here.
+priv fn command_list(commands: Vec<play.Command>, players: Vec<u8>) -> std.bytes.Bytes fails { Error } {
+    let out = std.bytes.Bytes.new()
+    // The run ends at the end marker, so an incomplete tic does not run.
+    for at in 0..commands.len() / players.len() * players.len() {
+        let player = players[at % players.len()].to_i32() + 1
+        push_command(mut out, (at / players.len()).to_i32() + 1, player, commands[at])?
+    }
+    out
+}
+
+priv fn push_command(mut out: std.bytes.Bytes, tic: i32, player: i32, c: play.Command) fails { Error } {
+    match c.buttons & 0x83 {
+        PAUSE => fail Error { message: "tic $tic: a pause has no place in a list of commands" }
+        0x82 => fail Error { message: "tic $tic: a save has no place in a list of commands" }
+        _ => {}
+    }
+    out.push_str("$tic player $player forward=${c.forward} side=${c.side} turn=${c.turn} buttons=${c.buttons}\n")
+}

@@ -1,0 +1,182 @@
+namespace play
+
+// The rules are those of docs/behaviour/movers.md.
+
+/// How fast a lift moves in a tic.
+priv const LIFT_SPEED: i32 = 4 * UNIT
+priv const FAST_LIFT_SPEED: i32 = 8 * UNIT
+priv const CYCLE_SPEED: i32 = UNIT
+priv const RAISE_SPEED: i32 = UNIT / 2
+/// Tics that a lift waits at an end.
+priv const LIFT_TICS: i32 = 3 * 35
+/// How many lifts v1.9 has room for, with those that are stopped.
+priv const MOST_LIFTS: u64 = 30
+
+@derive(play.Kept)
+pub struct Lift {
+    pub sector: SectorId
+    /// Of the line that started it. Lines with the same tag stop it and let it go on.
+    pub tag: i32
+    pub kind: LiftKind
+    pub motion: LiftMotion
+    pub stopped: bool = false
+    pub speed: i32
+    /// v1.9 never sets it for one that only rises.
+    pub low: i32 = 0
+    pub high: i32
+    pub wait: i32 = 0
+    /// Tics until it moves.
+    pub left: i32 = 0
+    /// It keeps its slot, but no longer exists.
+    pub removed: bool = false
+}
+
+@derive(Copy, Eq, play.Kept)
+pub enum LiftKind {
+    /// Goes down, waits and returns.
+    DownUp
+    /// Goes up and down until a line stops it.
+    Cycle
+    Raise
+    /// Rises to the next higher floor.
+    RaiseNext
+}
+
+@derive(Copy, Eq, play.Kept)
+pub enum LiftMotion { Up, Down, Hold }
+
+@derive(Copy)
+priv enum LiftStart {
+    DownUp { speed: i32 }
+    Cycle
+    /// By a number of units.
+    Raise { by: i32 }
+    RaiseNext
+}
+
+/// Starts a lift in each sector with the tag of a line, unless something moves it. Returns whether any
+/// started.
+priv fn start_lifts(mut g: Game, line: u64, start: LiftStart) -> bool {
+    let tag = g.level.lines[line].tag
+    if start is .Cycle { wake_lifts(mut g, tag) }
+    let started = false
+    for sector in tagged_sectors(g.level, tag) {
+        if g.level.sectors[sector.index.to_u64()].mover is .Some(_) { continue }
+        started = true
+        let lift = new_lift(mut g, sector, tag, start)
+        if lift.kind == .Raise || lift.kind == .RaiseNext {
+            let front = surface(g.level, g.level.lines[line].front_sector)
+            let special = if lift.kind == .Raise { g.level.sectors[sector.index.to_u64()].special } else { 0 }
+            set_surface(mut g, sector, Surface { special, ..front })
+            start_sound(mut g, .Stnmov, .Sector(sector))
+        } else {
+            start_sound(mut g, .Pstart, .Sector(sector))
+        }
+        add_lift(mut g, move lift)
+    }
+    started
+}
+
+@overflow(wrap)
+priv fn new_lift(mut g: Game, sector: SectorId, tag: i32, start: LiftStart) -> Lift {
+    let height = g.level.sectors[sector.index.to_u64()].floor
+    let raise = Lift { sector, tag, kind: .Raise, motion: .Up, speed: RAISE_SPEED, high: height }
+    match start {
+        .DownUp(speed) => Lift {
+            kind: .DownUp
+            motion: .Down
+            speed
+            low: lowest_floor(g.level, sector)
+            wait: LIFT_TICS
+            ..raise
+        }
+        .Cycle => Lift {
+            kind: .Cycle
+            motion: if random(mut g) & 1 == 0 { .Up } else { .Down }
+            speed: CYCLE_SPEED
+            low: lowest_floor(g.level, sector)
+            high: std.num.max(highest_floor(g.level, sector), height)
+            wait: LIFT_TICS
+            ..raise
+        }
+        .Raise(by) => Lift { high: height + by * UNIT, ..raise }
+        .RaiseNext => Lift { kind: .RaiseNext, high: next_floor(mut g, sector), ..raise }
+    }
+}
+
+priv fn add_lift(mut g: Game, move lift: Lift) {
+    let count: u64 = 0
+    for other in g.lifts {
+        if !other.removed { count += 1 }
+    }
+    if count == MOST_LIFTS { g.refused = "more than $MOST_LIFTS lifts" }
+    let thinker = Thinker.Lift { index: g.lifts.len().to_u32() }
+    g.level.sectors[lift.sector.index.to_u64()].mover = .Some(thinker)
+    g.order.push(thinker)
+    g.lifts.push(lift)
+}
+
+/// Stops all lifts that lines with a tag have started.
+priv fn stop_lifts(mut g: Game, tag: i32) {
+    for lift in mut g.lifts {
+        if lift.tag == tag { lift.stopped = true }
+    }
+}
+
+priv fn wake_lifts(mut g: Game, tag: i32) {
+    for lift in mut g.lifts {
+        if lift.tag == tag { lift.stopped = false }
+    }
+}
+
+priv fn lift_turn(mut g: Game, index: u64) {
+    if g.lifts[index].stopped { return }
+    match g.lifts[index].motion {
+        .Up => raise_lift(mut g, index)
+        .Down => lower_lift(mut g, index)
+        .Hold => {
+            g.lifts[index].left -= 1
+            if g.lifts[index].left != 0 { return }
+            let sector = g.lifts[index].sector
+            let height: i32 = g.level.sectors[sector.index.to_u64()].floor
+            g.lifts[index].motion = if height == g.lifts[index].low { .Up } else { .Down }
+            start_sound(mut g, .Pstart, .Sector(sector))
+        }
+    }
+}
+
+priv fn raise_lift(mut g: Game, index: u64) {
+    let sector = g.lifts[index].sector
+    let kind = g.lifts[index].kind
+    let step = move_floor(mut g, sector, true, g.lifts[index].speed, g.lifts[index].high, .Never)
+    if (kind == .Raise || kind == .RaiseNext) && g.level.time % 8 == 0 { start_sound(mut g, .Stnmov, .Sector(sector)) }
+    match step {
+        .Moved => {}
+        .Blocked => {
+            g.lifts[index].motion = .Down
+            start_sound(mut g, .Pstart, .Sector(sector))
+        }
+        .Arrived => {
+            start_sound(mut g, .Pstop, .Sector(sector))
+            if kind == .Cycle {
+                hold_lift(mut g, index)
+            } else {
+                g.level.sectors[sector.index.to_u64()].mover = .None
+                g.lifts[index].removed = true
+            }
+        }
+    }
+}
+
+/// One that is in the way of something stays where it is and tries again.
+priv fn lower_lift(mut g: Game, index: u64) {
+    let sector = g.lifts[index].sector
+    if move_floor(mut g, sector, false, g.lifts[index].speed, g.lifts[index].low, .Never) != .Arrived { return }
+    hold_lift(mut g, index)
+    start_sound(mut g, .Pstop, .Sector(sector))
+}
+
+priv fn hold_lift(mut g: Game, index: u64) {
+    g.lifts[index].motion = .Hold
+    g.lifts[index].left = g.lifts[index].wait
+}

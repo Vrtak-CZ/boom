@@ -1,0 +1,31 @@
+namespace episode_pictures
+
+pub const HELP: str = """
+Writes an IWAD in which each moving picture, the pointer and the mark of the episode map look different.
+
+    build/tools episode-pictures IWAD OUT
+
+In Freedoom all of them are the same single pixel, so nothing would show which one is drawn.
+"""
+
+pub fn changed(iwad: [u8]) -> Vec<u8> fails { tools.Error } {
+    let entries = wad.open(iwad)?
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(iwad)
+    for number in 0..entries.len() {
+        let name = entries[number].name[..]
+        if [b"WIA"[..], b"WISPLAT"[..], b"WIURH"[..]].any({ start => std.bytes.starts_with(name, start) }) {
+            entries[number].start = data.len().to_i32()
+            entries[number].size = 24
+            // 2 x 2 pixels of the colour of this lump, in columns that share one post.
+            let colour = (number % 256).to_u8()
+            data.push_bytes([2, 0, 2, 0, 0, 0, 0, 0, 16, 0, 0, 0, 16, 0, 0, 0, 0, 2, 0, colour, colour, 0, 255, 0])
+        }
+    }
+    wad.close(move data, entries)
+}
+
+pub fn run(args: [str]) needs { std.sys.Host } fails { tools.Error } {
+    if args.len() != 2 { fail tools.usage(HELP) }
+    files.write(args[1], changed(files.read(args[0])?)?)?
+}
